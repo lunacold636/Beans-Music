@@ -449,12 +449,14 @@ struct LocalPlaylistDetailSheet: View {
                                         .onTapGesture {
                                             toggleSelection(song)
                                         }
+                                        .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                         .listRowBackground(Color.clear)
                                         .listRowSeparator(.hidden)
                                     } else {
                                         SongCell(song: song, glassRow: true, playbackContext: playlist.songs, playbackIndex: index) {
                                             player.play(songs: playlist.songs, startAt: index)
                                         }
+                                        .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                         .listRowBackground(Color.clear)
                                         .listRowSeparator(.hidden)
                                         .swipeActions(edge: .trailing) {

@@ -254,8 +254,9 @@ struct SearchView: View {
             VStack(spacing: 0) {
                 typeTabs
                 resultsArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -540,10 +541,13 @@ struct SearchView: View {
         Group {
             if let errorMessage, songResults.isEmpty {
                 ErrorStateView(message: errorMessage) { submitSearch() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if searching && songResults.isEmpty {
                 LoadingStateView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if songResults.isEmpty {
                 EmptyStateView(icon: "music.note", text: "\(provider.rawValue)未找到相关歌曲")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -606,10 +610,13 @@ struct SearchView: View {
         Group {
             if let errorMessage, artistResults.isEmpty {
                 ErrorStateView(message: errorMessage) { submitSearch() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if searching && artistResults.isEmpty {
                 LoadingStateView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if artistResults.isEmpty {
                 EmptyStateView(icon: "person.crop.circle", text: "\(provider.rawValue)未找到相关歌手")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -679,10 +686,13 @@ struct SearchView: View {
         Group {
             if let errorMessage, albumResults.isEmpty {
                 ErrorStateView(message: errorMessage) { submitSearch() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if searching && albumResults.isEmpty {
                 LoadingStateView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if albumResults.isEmpty {
                 EmptyStateView(icon: "square.stack", text: "\(provider.rawValue)未找到相关专辑")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -915,6 +925,7 @@ struct AlbumDetailView: View {
                             SongCell(song: song, glassRow: true, playbackContext: tracks, playbackIndex: index) {
                                 player.play(songs: tracks, startAt: index)
                             }
+                            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }

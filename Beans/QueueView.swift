@@ -17,6 +17,7 @@ struct QueueView: View {
                         Section(String(format: NSLocalizedString("接下来 (%d 首)", comment: ""), player.queue.count)) {
                             ForEach(Array(player.queue.enumerated()), id: \.element.identityKey) { index, song in
                                 row(song, index: index)
+                                    .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)
                             }
@@ -91,11 +92,11 @@ struct QueueView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
         .contentShape(Rectangle())
         .background {
-                        BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .onTapGesture {
             if player.queue.indices.contains(index) {

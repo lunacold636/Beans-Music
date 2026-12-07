@@ -1,18 +1,9 @@
 import SwiftUI
 
-/// QQ 音乐登录页：网页登录（默认）/ 手动粘贴 Cookie
-/// 网页登录：应用内 WKWebView 打开 y.qq.com，登录完成后由用户手动同步 Cookie。
+/// QQ 音乐登录页：仅保留粘贴 Cookie / cred.json 导入
 struct QQLoginSheet: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
-
-    @State private var mode: QQLoginMode = .web
-
-    enum QQLoginMode: String, CaseIterable, Identifiable {
-        case web = "网页登录"
-        case paste = "粘贴Cookie"
-        var id: String { rawValue }
-    }
 
     var body: some View {
         let _ = theme.accent
@@ -41,23 +32,8 @@ struct QQLoginSheet: View {
                 }
                 .padding(.horizontal, 24)
 
-                Picker("登录方式", selection: $mode) {
-                    ForEach(QQLoginMode.allCases) { m in
-                        Text(m.rawValue).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 24)
-
-                Group {
-                    switch mode {
-                    case .web:
-                        QQWebLoginPanel(onSuccess: { dismiss() })
-                    case .paste:
-                        QQCookieImportPanel(onSuccess: { dismiss() })
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                QQCookieImportPanel(onSuccess: { dismiss() })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

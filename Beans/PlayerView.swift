@@ -3332,8 +3332,9 @@ struct LyricsSection: View {
     /// 用户手动滚动时暂停自动跟随，停手后延迟恢复。
     @State private var isUserScrolling = false
     @State private var resumeScrollTask: Task<Void, Never>?
-    /// 歌词手动滚动时，以视口中心最近的一行作为视觉焦点。
+    /// 歌词手动滚动或点击预览时，以选中/居中行为视觉焦点，不立即跳转播放进度。
     @State private var focusedIndex: Int?
+    @State private var previewIndex: Int?
     @State private var viewportHeight: CGFloat = 0
 
     /// 二分查找当前行（歌词按时间升序），避免逐行扫描降低 CPU
@@ -3359,7 +3360,7 @@ struct LyricsSection: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: lineSpacing) {
                     ForEach(Array(lyrics.enumerated()), id: \.element.id) { index, line in
-                        lyricRow(index: index, line: line)
+                        lyricRow(index: index, line: line, proxy: proxy)
                             .background {
                                 GeometryReader { rowGeometry in
                                     Color.clear.preference(
@@ -3368,7 +3369,6 @@ struct LyricsSection: View {
                                     )
                                 }
                             }
-                            .contentShape(Rectangle())
                             .overlay(alignment: .topTrailing) {
                                 if selectionMode {
                                     Image(systemName: selected.contains(index) ? "checkmark.circle.fill" : "circle")
@@ -3377,25 +3377,6 @@ struct LyricsSection: View {
                                         .padding(.trailing, 10)
                                         .padding(.top, 2)
                                         .transition(.scale.combined(with: .opacity))
-                                }
-                            }
-                            // 使用 SwiftUI 高级手势 API，避免 iOS 16 上手写组合手势抢占 ScrollView 的垂直滚动。
-                            .onTapGesture {
-                                if selectionMode {
-                                    withAnimation(.easeInOut(duration: 0.2)) { toggleSelect(index) }
-                                } else {
-                                    onTapLine(line)
-                                }
-                            }
-                            .onLongPressGesture(minimumDuration: 0.35) {
-                                BeansHaptics.medium()
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    if !selectionMode {
-                                        selectionMode = true
-                                        selected = [index]
-                                    } else {
-                                        toggleSelect(index)
-                                    }
                                 }
                             }
                             .id(index)
@@ -3440,7 +3421,7 @@ struct LyricsSection: View {
                 }
             }
             .onPreferenceChange(LyricCenterPreferenceKey.self) { positions in
-                guard viewportHeight > 0, !positions.isEmpty else { return }
+                guard viewportHeight > 0, !positions.isEmpty, previewIndex == nil else { return }
                 let centerY = viewportHeight / 2
                 focusedIndex = positions.min {
                     abs($0.value - centerY) < abs($1.value - centerY)
@@ -3450,21 +3431,19 @@ struct LyricsSection: View {
                 DragGesture(minimumDistance: 4)
                     .onChanged { _ in
                         isUserScrolling = true
+                        previewIndex = nil
                         resumeScrollTask?.cancel()
                     }
                     .onEnded { _ in
                         resumeScrollTask?.cancel()
                         let selectedIndex = focusedIndex
                         if let selectedIndex {
+                            previewIndex = selectedIndex
                             withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.38)) {
                                 proxy.scrollTo(selectedIndex, anchor: .center)
                             }
                         }
-                        resumeScrollTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 3_000_000_000)
-                            guard !Task.isCancelled else { return }
-                            isUserScrolling = false
-                        }
+                        schedulePreviewDismiss(proxy: proxy)
                     }
             )
             .onAppear {
@@ -3474,7 +3453,7 @@ struct LyricsSection: View {
                 }
             }
             .onChange(of: currentIndex) { newIndex in
-                guard let newIndex, !isUserScrolling else { return }
+                guard let newIndex, !isUserScrolling, previewIndex == nil else { return }
                 withAnimation(.easeInOut(duration: 0.3)) {
                     proxy.scrollTo(newIndex, anchor: anchor)
                 }
@@ -3482,15 +3461,37 @@ struct LyricsSection: View {
         }
     }
 
+    private func selectPreviewIndex(_ index: Int, proxy: ScrollViewProxy) {
+        BeansHaptics.tap()
+        previewIndex = index
+        focusedIndex = index
+        isUserScrolling = true
+        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36)) {
+            proxy.scrollTo(index, anchor: .center)
+        }
+        schedulePreviewDismiss(proxy: proxy)
+    }
+
+    private func schedulePreviewDismiss(proxy: ScrollViewProxy) {
+        resumeScrollTask?.cancel()
+        resumeScrollTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            previewIndex = nil
+            isUserScrolling = false
+            scrollToCurrent(proxy)
+        }
+    }
+
     /// Apple Music 风格渐隐：当前行最大最亮，已播放行与未播放行按距离逐层变暗变淡
-    private func lyricRow(index: Int, line: LyricLine) -> some View {
+    private func lyricRow(index: Int, line: LyricLine, proxy: ScrollViewProxy) -> some View {
         let playbackIndex = currentIndex ?? 0
-        // 手动滚动时，以视口中心行为清晰度焦点；颜色和渐变仍只跟随实际播放行。
-        // 这样拖动歌词不会暂停播放，也不会让整页歌词一起变糊。
-        let visualIndex = isUserScrolling ? (focusedIndex ?? currentIndex) : currentIndex
+        // 手动滚动或点击预览时，以目标行为清晰度焦点；颜色和渐变仍只跟随实际播放行。
+        let visualIndex = previewIndex ?? (isUserScrolling ? (focusedIndex ?? currentIndex) : currentIndex)
         let isCurrent = currentIndex != nil && index == playbackIndex
         let isFocused = index == visualIndex
         let isPlayed = (currentIndex ?? -1) >= 0 && index < playbackIndex
+        let showSeekAction = !selectionMode && (index == previewIndex || (isUserScrolling && isFocused && previewIndex == nil))
         let distance = abs(index - (visualIndex ?? playbackIndex))
         let opacity: Double = isFocused
             ? 1.0
@@ -3544,17 +3545,59 @@ struct LyricsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: alignment == .leading ? .leading : .center)
-        .padding(.horizontal, alignment == .leading ? 40 : 36)
+        .padding(.leading, alignment == .leading ? 40 : 36)
+        .padding(.trailing, showSeekAction ? 104 : (alignment == .leading ? 40 : 36))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectionMode {
+                withAnimation(.easeInOut(duration: 0.2)) { toggleSelect(index) }
+            } else {
+                selectPreviewIndex(index, proxy: proxy)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.35) {
+            BeansHaptics.medium()
+            resumeScrollTask?.cancel()
+            previewIndex = nil
+            isUserScrolling = false
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if !selectionMode {
+                    selectionMode = true
+                    selected = [index]
+                } else {
+                    toggleSelect(index)
+                }
+            }
+        }
         .overlay(alignment: .trailing) {
-            if isUserScrolling && isFocused {
-                Text(beansTimeString(line.time))
-                    .font(BeansFont.appFont(11, .semibold, .monospaced))
-                    .foregroundStyle(secondary.opacity(0.82))
-                    .padding(.trailing, alignment == .leading ? 40 : 36)
-                    .transition(.opacity)
+            if showSeekAction {
+                Button {
+                    BeansHaptics.select()
+                    resumeScrollTask?.cancel()
+                    previewIndex = nil
+                    isUserScrolling = false
+                    onTapLine(line)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(beansTimeString(line.time))
+                            .font(BeansFont.appFont(11, .semibold, .monospaced))
+                            .foregroundStyle(secondary.opacity(0.9))
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(accent)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .padding(.trailing, 18)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.25), value: visualIndex)
+        .animation(.easeInOut(duration: 0.2), value: showSeekAction)
     }
 
     private func toggleSelect(_ index: Int) {

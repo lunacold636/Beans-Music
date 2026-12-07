@@ -1182,9 +1182,12 @@ struct SettingsView: View {
     @AppStorage(PlatformPreferenceStore.hidePickerKey) private var hidePlatformPicker = false
     @ObservedObject private var sourceStore = UnblockSourceStore.shared
     @ObservedObject private var equalizer = BeansEqualizer.shared
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
     @AppStorage(ThirdPartyAudioQuality.storageKey) private var thirdPartyAudioQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
     @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
 
+    @State private var showQQLogin = false
+    @State private var confirmQQLogout = false
     @State private var appearanceExpanded = false
     @State private var platformExpanded = false
     @State private var playbackExpanded = false
@@ -1451,13 +1454,12 @@ struct SettingsView: View {
                 GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
+                        qqAccountSection
                         themeSection
                         playbackSection
                         equalizerSection
-                        changelogSection
                         backupSection
                         logSection
-                        footerNote
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -1517,6 +1519,17 @@ struct SettingsView: View {
                 ToastCenter.shared.show("导出失败")
             }
         }
+        .sheet(isPresented: $showQQLogin) {
+            QQLoginSheet()
+                .environmentObject(theme)
+        }
+        .confirmationDialog("确定退出 QQ 音乐登录吗？", isPresented: $confirmQQLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                qqAuth.logout()
+                ToastCenter.shared.show("已退出 QQ 音乐登录")
+            }
+            Button("取消", role: .cancel) {}
+        }
         .sheet(isPresented: $showLogViewer) {
             LogViewerSheet(importedText: nil)
                 .environmentObject(theme)
@@ -1546,6 +1559,95 @@ struct SettingsView: View {
         }
         .onDisappear {
             homeRenderingPaused = false
+        }
+    }
+
+    /// QQ 音乐登录栏目：进入粘贴 Cookie 登录流程，已登录时支持更换或退出。
+    private var qqAccountSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("账号")
+                .font(BeansFont.appFont(13, .semibold))
+                .foregroundStyle(Color.beansComment)
+                .padding(.horizontal, 4)
+
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(.white.opacity(0.06))
+                        .frame(width: 46, height: 46)
+                    Image("BrandQQ")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 46, height: 46)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("QQ 音乐登录")
+                        .font(BeansFont.appFont(15, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                    HStack(spacing: 6) {
+                        Group {
+                            if qqAuth.isLoggedIn {
+                                Text(qqAuth.nickname.isEmpty ? "已登录" : qqAuth.nickname)
+                            } else {
+                                Text("未登录 · 粘贴 Cookie 导入登录态")
+                            }
+                        }
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                        if qqAuth.isLoggedIn, let badge = qqAuth.vipBadge {
+                            VIPBadgeView(text: badge)
+                        }
+                    }
+                }
+                Spacer(minLength: 6)
+                if qqAuth.isLoggedIn {
+                    Menu {
+                        Button {
+                            BeansHaptics.tap()
+                            showQQLogin = true
+                        } label: {
+                            Label("更新 Cookie", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        Button(role: .destructive) {
+                            BeansHaptics.tap()
+                            confirmQQLogout = true
+                        } label: {
+                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    } label: {
+                        Text("管理")
+                            .font(BeansFont.appFont(13, .medium))
+                            .foregroundStyle(Color.beansAmber)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background { BeansSurface(shape: Capsule()) }
+                    }
+                } else {
+                    Button {
+                        BeansHaptics.tap()
+                        showQQLogin = true
+                    } label: {
+                        Text("登录")
+                            .font(BeansFont.appFont(13, .medium))
+                            .foregroundStyle(Color.beansAmber)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background { BeansSurface(shape: Capsule()) }
+                    }
+                    .buttonStyle(GlassPressButtonStyle(scale: 0.96))
+                }
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                BeansHaptics.tap()
+                showQQLogin = true
+            }
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
         }
     }
 
