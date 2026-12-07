@@ -1861,7 +1861,9 @@ final class KugouMusicAPI {
     private static func mapTrack(_ raw: [String: Any]) -> Song? {
         let trans = raw["trans_param"] as? [String: Any] ?? raw["transParam"] as? [String: Any] ?? [:]
         let qualityHashes = qualityHashes(raw: raw, trans: trans)
-        let hash = string(raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"] ?? raw["audio_hash"] ?? qualityHashes["exhigh"] ?? qualityHashes["standard"] ?? qualityHashes["lossless"])
+        let rawHash = raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"] ?? raw["audio_hash"]
+        let fallbackHash: Any? = qualityHashes["exhigh"] ?? qualityHashes["standard"] ?? qualityHashes["lossless"]
+        let hash = string(rawHash ?? fallbackHash)
         let albumAudioId = string(raw["album_audio_id"] ?? raw["albumAudioId"] ?? raw["audio_id"] ?? raw["audioid"] ?? raw["mixsongid"] ?? raw["songid"] ?? raw["id"])
         let stable = abs((hash.isEmpty ? albumAudioId : hash).hashValue)
         var title = clean(string(raw["songname"] ?? raw["song_name"] ?? raw["name"] ?? raw["title"]))
@@ -1970,11 +1972,16 @@ final class KugouMusicAPI {
     }
 
     private static func qualityHashes(raw: [String: Any], trans: [String: Any]) -> [String: String] {
+        let baseHash = raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"]
+        let standard = string(raw["128hash"] ?? baseHash ?? trans["ogg_128_hash"])
+        let exhigh = string(raw["320hash"] ?? raw["HQFileHash"] ?? trans["ogg_320_hash"] ?? baseHash)
+        let lossless = string(raw["sqhash"] ?? raw["SQFileHash"] ?? raw["flac_hash"] ?? baseHash)
+        let hires = string(raw["hrhash"] ?? raw["high_hash"] ?? raw["sqhash"] ?? raw["SQFileHash"] ?? baseHash)
         let values: [(String, String)] = [
-            ("standard", string(raw["128hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"] ?? trans["ogg_128_hash"])),
-            ("exhigh", string(raw["320hash"] ?? raw["HQFileHash"] ?? trans["ogg_320_hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"])),
-            ("lossless", string(raw["sqhash"] ?? raw["SQFileHash"] ?? raw["flac_hash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"])),
-            ("hires", string(raw["hrhash"] ?? raw["high_hash"] ?? raw["sqhash"] ?? raw["SQFileHash"] ?? raw["hash"] ?? raw["Hash"] ?? raw["file_hash"] ?? raw["FileHash"])),
+            ("standard", standard),
+            ("exhigh", exhigh),
+            ("lossless", lossless),
+            ("hires", hires),
         ]
         var result: [String: String] = [:]
         for (key, value) in values where !value.isEmpty {

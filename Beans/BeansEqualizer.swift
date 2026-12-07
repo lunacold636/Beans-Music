@@ -253,6 +253,7 @@ final class BeansEqualizer: ObservableObject {
             unprepare: equalizerTapUnprepare,
             process: equalizerTapProcess
         )
+        #if compiler(>=6.2)
         var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault,
@@ -264,6 +265,19 @@ final class BeansEqualizer: ObservableObject {
             BeansLogger.shared.log("均衡器音频处理器创建失败：\(status)", level: .error)
             return nil
         }
+        #else
+        var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
+        let status = MTAudioProcessingTapCreate(
+            kCFAllocatorDefault,
+            &callbacks,
+            kMTAudioProcessingTapCreationFlag_PostEffects,
+            &unmanagedTap
+        )
+        guard status == noErr, let tap = unmanagedTap?.takeRetainedValue() else {
+            BeansLogger.shared.log("均衡器音频处理器创建失败：\(status)", level: .error)
+            return nil
+        }
+        #endif
 
         let parameters = AVMutableAudioMixInputParameters(track: track)
         parameters.audioTapProcessor = tap
