@@ -26,6 +26,8 @@ struct DiscoverView: View {
     @State private var recommendationActionLoading: String?
     @State private var showHomePlatformMenu = false
     @State private var showSectionSort = false
+    @State private var showSettings = false
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
     /// 主页板块顺序（每日推荐 / 排行榜 / 歌单广场，可自定义）
     @State private var homeOrder = SectionOrderStore.load(SectionOrderStore.homeKey, defaults: SectionOrderStore.homeDefaults)
 
@@ -222,6 +224,10 @@ struct DiscoverView: View {
                 )
                     .onDisappear { SectionOrderStore.save(SectionOrderStore.homeKey, homeOrder) }
             }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
+                    .environmentObject(theme)
+            }
         }
             .beansNavigationDestination(for: DiscoverRoute.self) { route in
                 discoverDestination(route)
@@ -332,7 +338,9 @@ struct DiscoverView: View {
                     )
                     if !homeHideUsername {
                         Group {
-                            if let nickname = auth.user?.nickname, !nickname.isEmpty {
+                            if source == .qq, qqAuth.isLoggedIn, !qqAuth.nickname.isEmpty {
+                                Text(qqAuth.nickname)
+                            } else if let nickname = auth.user?.nickname, !nickname.isEmpty {
                                 Text(nickname)
                             } else {
                                 Text(LocalizedStringKey("发现好音乐"))
@@ -356,6 +364,10 @@ struct DiscoverView: View {
                             BeansHaptics.tap()
                             Task { await load(force: true) }
                         }
+                    }
+                    GlassIconButton(systemName: "gearshape") {
+                        BeansHaptics.tap()
+                        showSettings = true
                     }
                 }
             }

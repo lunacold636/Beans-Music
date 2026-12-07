@@ -5,7 +5,6 @@ enum RootTab: String, CaseIterable, Identifiable {
     case discover
     case search
     case library
-    case profile
 
     var id: String { rawValue }
 
@@ -14,7 +13,6 @@ enum RootTab: String, CaseIterable, Identifiable {
         case .discover: return "主页"
         case .search: return "搜索"
         case .library: return "音乐库"
-        case .profile: return "我的"
         }
     }
 
@@ -23,7 +21,6 @@ enum RootTab: String, CaseIterable, Identifiable {
         case .discover: return "house.fill"
         case .search: return "magnifyingglass"
         case .library: return "music.note.list"
-        case .profile: return "person.crop.circle"
         }
     }
 }
@@ -94,9 +91,6 @@ struct RootView: View {
             LibraryView()
                 .tabItem { Label(tabLabelsVisible ? "音乐库" : "", systemImage: "music.note.list") }
                 .tag(RootTab.library)
-            ProfileView()
-                .tabItem { Label(tabLabelsVisible ? "我的" : "", systemImage: "person.crop.circle") }
-                .tag(RootTab.profile)
         }
         .tint(Color.beansAmber)
         .background {
@@ -159,9 +153,6 @@ struct RootView: View {
         .onAppear {
             // 启动已完成：标记本次启动正常（供下次启动检测闪退）
             CrashReporter.shared.markLaunchCompleted()
-            if disclaimerAccepted, ChangelogStore.shouldShowWhatsNew {
-                showWhatsNew = true
-            }
             enableHighRefresh = true
             HighRefreshKeeper.shared.configure(enabled: true)
         }
@@ -170,21 +161,6 @@ struct RootView: View {
                 enableHighRefresh = true
             }
             HighRefreshKeeper.shared.configure(enabled: true)
-        }
-        .onChange(of: disclaimerAccepted) { accepted in
-            if accepted, ChangelogStore.shouldShowWhatsNew {
-                showWhatsNew = true
-            }
-        }
-        .sheet(isPresented: $showWhatsNew) {
-            WhatsNewSheet()
-        }
-        .task(id: disclaimerAccepted) {
-            guard disclaimerAccepted else { return }
-            if let info = await UpdateChecker.checkIfNeeded() {
-                updateInfo = info
-                showUpdateAlert = true
-            }
         }
         .overlay {
             if showUpdateAlert, let info = updateInfo {

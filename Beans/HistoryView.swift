@@ -16,6 +16,7 @@ struct HistoryView: View {
                             SongCell(song: song) {
                                 player.play(songs: player.history, startAt: index)
                             }
+                            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }

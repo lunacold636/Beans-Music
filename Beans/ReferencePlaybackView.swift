@@ -45,6 +45,7 @@ struct ReferencePlaybackView: View {
     private let downloadFeatureUnlocked = true
     @State private var lyricCenters: [UUID: CGFloat] = [:]
     @State private var focusedLyricID: UUID?
+    @State private var previewLyricID: UUID?
     @State private var lyricsViewportHeight: CGFloat = 0
     @State private var isDraggingLyrics = false
     @State private var resumeTask: Task<Void, Never>?
@@ -234,7 +235,7 @@ struct ReferencePlaybackView: View {
                         LazyVStack(alignment: .leading, spacing: 26) {
                             Color.clear.frame(height: max(88, lyricsViewportHeight * 0.30))
                             ForEach(lyrics) { line in
-                                lyricLine(line, isFocused: line.id == currentVisualLyricID)
+                                lyricLine(line, isFocused: line.id == currentVisualLyricID, proxy: proxy)
                                     .id(line.id)
                                     .background {
                                         GeometryReader { rowGeometry in
@@ -271,7 +272,9 @@ struct ReferencePlaybackView: View {
                     }
                     .onPreferenceChange(ReferenceLyricCenterKey.self) { centers in
                         lyricCenters = centers
-                        updateFocusedLyric(from: centers)
+                        if previewLyricID == nil {
+                            updateFocusedLyric(from: centers)
+                        }
                     }
                     .simultaneousGesture(lyricsDragGesture(proxy: proxy))
                     .onAppear {
@@ -280,7 +283,7 @@ struct ReferencePlaybackView: View {
                         }
                     }
                     .onChange(of: currentPlaybackLyricID) { _ in
-                        guard !isDraggingLyrics else { return }
+                        guard !isDraggingLyrics, previewLyricID == nil else { return }
                         scrollToPlaybackLyric(proxy: proxy, animated: true)
                     }
                 }
@@ -489,7 +492,8 @@ struct ReferencePlaybackView: View {
     }
 
     private var currentVisualLyricID: UUID? {
-        isDraggingLyrics ? focusedLyricID : (focusedLyricID ?? currentPlaybackLyricID)
+        if let previewLyricID { return previewLyricID }
+        return isDraggingLyrics ? focusedLyricID : currentPlaybackLyricID
     }
 
     private var subtitle: String {
@@ -498,38 +502,81 @@ struct ReferencePlaybackView: View {
         return parts.isEmpty ? "未知歌曲" : parts.joined(separator: " · ")
     }
 
-    private func lyricLine(_ line: LyricLine, isFocused: Bool) -> some View {
-        Button {
-            BeansHaptics.tap()
-            player.seek(to: LyricTiming.seekTime(for: line, userOffset: lyricOffset))
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+    private func lyricLine(_ line: LyricLine, isFocused: Bool, proxy: ScrollViewProxy) -> some View {
+        let showSeekAction = line.id == previewLyricID || (isFocused && isDraggingLyrics && previewLyricID == nil)
+        return HStack(alignment: .center, spacing: 10) {
+            Button {
+                BeansHaptics.tap()
+                selectLyricForPreview(line.id, proxy: proxy)
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(line.text.isEmpty ? " " : line.text)
                         .font(BeansFont.appFont(isFocused ? 27 : 23, isFocused ? .bold : .semibold))
                         .foregroundStyle(primaryColor.opacity(isFocused ? 1 : 0.36))
                         .fixedSize(horizontal: false, vertical: true)
-                    if isFocused && isDraggingLyrics {
-                        Spacer(minLength: 8)
-                        Text(beansTimeString(line.time))
-                            .font(BeansFont.appFont(11, .semibold, .monospaced))
-                            .foregroundStyle(secondaryColor.opacity(0.82))
+                    if isFocused, let translation = line.translation, !translation.isEmpty {
+                        Text(translation)
+                            .font(BeansFont.appFont(15, .medium))
+                            .foregroundStyle(secondaryColor.opacity(0.72))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if isFocused, let translation = line.translation, !translation.isEmpty {
-                    Text(translation)
-                        .font(BeansFont.appFont(15, .medium))
-                        .foregroundStyle(secondaryColor.opacity(0.72))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .scaleEffect(isFocused ? 1.04 : 0.84, anchor: .leading)
+                .blur(radius: isFocused ? 0 : 0.7)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .scaleEffect(isFocused ? 1.06 : 0.84, anchor: .leading)
-            .blur(radius: isFocused ? 0 : 0.7)
+            .buttonStyle(.plain)
+
+            if showSeekAction {
+                Button {
+                    BeansHaptics.select()
+                    resumeTask?.cancel()
+                    previewLyricID = nil
+                    isDraggingLyrics = false
+                    player.seek(to: LyricTiming.seekTime(for: line, userOffset: lyricOffset))
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(beansTimeString(line.time))
+                            .font(BeansFont.appFont(11, .semibold, .monospaced))
+                            .foregroundStyle(secondaryColor.opacity(0.9))
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(primaryColor)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(primaryColor.opacity(0.14), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
         }
-        .buttonStyle(.plain)
         .animation(.spring(response: 0.28, dampingFraction: 0.88), value: isFocused)
+        .animation(.easeInOut(duration: 0.2), value: showSeekAction)
+    }
+
+    private func selectLyricForPreview(_ id: UUID, proxy: ScrollViewProxy) {
+        resumeTask?.cancel()
+        previewLyricID = id
+        focusedLyricID = id
+        isDraggingLyrics = true
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            proxy.scrollTo(id, anchor: .center)
+        }
+        schedulePreviewReset(proxy: proxy)
+    }
+
+    private func schedulePreviewReset(proxy: ScrollViewProxy) {
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            previewLyricID = nil
+            isDraggingLyrics = false
+            scrollToPlaybackLyric(proxy: proxy, animated: true)
+        }
     }
 
     private func updateFocusedLyric(from centers: [UUID: CGFloat]) {
@@ -552,21 +599,19 @@ struct ReferencePlaybackView: View {
         DragGesture(minimumDistance: 4)
             .onChanged { _ in
                 isDraggingLyrics = true
+                previewLyricID = nil
                 resumeTask?.cancel()
                 updateFocusedLyric(from: lyricCenters)
             }
             .onEnded { _ in
                 resumeTask?.cancel()
                 if let id = focusedLyricID {
+                    previewLyricID = id
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
                 }
-                resumeTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    guard !Task.isCancelled else { return }
-                    isDraggingLyrics = false
-                }
+                schedulePreviewReset(proxy: proxy)
             }
     }
 

@@ -203,10 +203,48 @@ final class QQMusicAuth: ObservableObject {
         "qmusic_s", "pgv_pvid", "pgv_info", "ptnick", "nick", "nickname",
     ]
 
-    /// 解析浏览器复制出来的完整 Cookie 字符串："a=b; c=d"
+    /// 解析浏览器复制出来的完整 Cookie 字符串 ("a=b; c=d")，
+    /// 也兼容直接粘贴 cred.json JSON 对象（含 str_musicid / musicid / musickey / openid）。
     static func parseCookieHeader(_ header: String) -> [String: String] {
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var dict: [String: String] = [:]
+            func str(_ key: String) -> String? {
+                if let s = obj[key] as? String, !s.isEmpty { return s }
+                if let n = obj[key] as? NSNumber {
+                    let s = n.stringValue
+                    return s.isEmpty || s == "0" ? nil : s
+                }
+                return nil
+            }
+            if let uid = str("str_musicid") ?? str("musicid") ?? str("wxuin") ?? str("uin") {
+                if str("openid") != nil || str("wxopenid") != nil || obj["loginType"] as? Int == 1 || uid.count >= 15 {
+                    dict["wxuin"] = uid
+                } else {
+                    dict["uin"] = uid
+                }
+            }
+            if let openid = str("wxopenid") ?? str("openid") {
+                dict["wxopenid"] = openid
+            }
+            if let key = str("musickey") ?? str("qm_keyst") ?? str("qqmusic_key") {
+                dict["qm_keyst"] = key
+                dict["qqmusic_key"] = key
+                dict["musickey"] = key
+            }
+            if let nick = str("nick") ?? str("nickname") {
+                dict["nick"] = nick
+            }
+            if !dict.isEmpty { return dict }
+        }
+
+        let cleaned = trimmed.lowercased().hasPrefix("cookie:")
+            ? String(trimmed.dropFirst("cookie:".count))
+            : trimmed
         var dict: [String: String] = [:]
-        for part in header.split(separator: ";") {
+        for part in cleaned.split(separator: ";") {
             let kv = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard kv.count == 2 else { continue }
             let key = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)

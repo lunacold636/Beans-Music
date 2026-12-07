@@ -169,17 +169,103 @@ final class QQMusicAPI {
             ?? value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:))
     }
 
+    private static let deviceGuidKey = "beans.qqmusic.fixedDeviceGuid.v1"
+
+    /// 持久化固定单设备 GUID：整个 App 生命周期内恒定，避免 QQ 音乐判定为多台新设备触发登录设备超限。
+    static var fixedDeviceGuid: String {
+        if let existing = UserDefaults.standard.string(forKey: deviceGuidKey), existing.count == 32 {
+            return existing
+        }
+        let generated = (UUID().uuidString + UUID().uuidString)
+            .replacingOccurrences(of: "-", with: "")
+            .prefix(32)
+            .lowercased()
+        let value = String(generated)
+        UserDefaults.standard.set(value, forKey: deviceGuidKey)
+        return value
+    }
+
+    /// 移动端通用 comm 参数（用于 DoSearchForQQMusicMobile、私人雷达、猜你喜欢、相似歌曲等接口）
+    private func mobileComm() -> [String: Any] {
+        let auth = QQMusicAuth.shared
+        let guid = Self.fixedDeviceGuid
+        var comm: [String: Any] = [
+            "ct": "11",
+            "cv": "20090008",
+            "v": "20090008",
+            "chid": "10003505",
+            "tmeAppID": "qqmusic",
+            "QIMEI36": "6c9d3cd110abca9b16311cee10001e717614",
+            "OpenUDID": guid,
+            "udid": guid,
+        ]
+        if auth.isLoggedIn {
+            let uid = auth.isWeChatLogin ? auth.playlistUin : auth.uin
+            if !uid.isEmpty && uid != "0" {
+                comm["qq"] = uid
+            }
+            if !auth.loginKey.isEmpty {
+                comm["authst"] = auth.loginKey
+            }
+            comm["tmeLoginType"] = auth.isWeChatLogin ? "1" : "2"
+        }
+        return comm
+    }
+
+    /// 移动端 musicu.fcg 请求（使用 Android 移动端 UA 与固定设备指纹）
+    private func mobileMusicu(module: String, method: String, param: [String: Any], timeout: TimeInterval = 10) async throws -> [String: Any] {
+        guard let url = URL(string: base) else { throw NetEaseError.unknown("请求地址无效") }
+        let payload: [String: Any] = [
+            "comm": mobileComm(),
+            "req_0": [
+                "module": module,
+                "method": method,
+                "param": param,
+            ],
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            throw NetEaseError.unknown("请求参数错误")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("QQMusic 20090008(android 13)", forHTTPHeaderField: "User-Agent")
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        let cookie = QQMusicAuth.shared.cookieHeader
+        if !cookie.isEmpty {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        request.httpBody = body
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw NetEaseError.network
+        }
+        guard let json = parseJSON(data) else {
+            throw NetEaseError.decoding("QQ mobileMusicu JSON 解析失败")
+        }
+        return (json["req_0"] as? [String: Any])?["data"] as? [String: Any] ?? [:]
+    }
+
+    private static func stripHighlightTags(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "<em>", with: "")
+            .replacingOccurrences(of: "</em>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func musicuSearchPayload(keyword: String, limit: Int, type: QQSearchType) -> [String: Any] {
         [
-            "comm": ["ct": 19, "cv": 1859, "uin": "0", "format": "json"],
+            "comm": mobileComm(),
             "req_1": [
                 "module": "music.search.SearchCgiService",
-                "method": "DoSearchForQQMusicDesktop",
+                "method": "DoSearchForQQMusicMobile",
                 "param": [
+                    "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
                     "query": keyword,
                     "num_per_page": limit,
                     "page_num": 1,
                     "search_type": type.rawValue,
+                    "highlight": 0,
                     "grp": 1,
                 ],
             ],
@@ -201,66 +287,71 @@ final class QQMusicAPI {
 
     // MARK: - 搜索
 
-    /// 搜索歌曲（client_search_cp，本机与手机网络均可）
+    /// 搜索歌曲（优先移动端 DoSearchForQQMusicMobile + QIMEI36，稳定可用）
     func searchSongs(keyword: String, limit: Int = 30, offset: Int = 0) async throws -> [Song] {
         let pageSize = max(limit, 1)
         let page = max(offset, 0) / pageSize + 1
-        guard let url = clientSearchURL(keyword: keyword, limit: pageSize, type: 0, page: page) else {
-            throw NetEaseError.unknown("搜索地址无效")
+        let data = try await mobileMusicu(
+            module: "music.search.SearchCgiService",
+            method: "DoSearchForQQMusicMobile",
+            param: [
+                "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
+                "query": keyword,
+                "search_type": 0,
+                "num_per_page": pageSize,
+                "page_num": page,
+                "highlight": 0,
+                "grp": 1,
+            ]
+        )
+        let body = data["body"] as? [String: Any] ?? [:]
+        let list = body["item_song"] as? [[String: Any]] ?? []
+        let parsed = list.compactMap { song(from: $0) }
+        if !parsed.isEmpty { return parsed }
+
+        // 兜底：旧版 client_search_cp
+        if let url = clientSearchURL(keyword: keyword, limit: pageSize, type: 0, page: page),
+           let json = try? await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html") {
+            let legacyList = ((json["data"] as? [String: Any])?["song"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
+            return legacyList.compactMap { song(from: $0) }
         }
-        let json = try await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html")
-        let data = json["data"] as? [String: Any] ?? [:]
-        let song = data["song"] as? [String: Any] ?? [:]
-        let list = song["list"] as? [[String: Any]] ?? []
-        var songs: [Song] = []
-        for item in list {
-            guard let songid = item["songid"] as? Int, let mid = item["songmid"] as? String else { continue }
-            let singer = (item["singer"] as? [[String: Any]]) ?? []
-            let artists = singer.compactMap { $0["name"] as? String }.joined(separator: " / ")
-            let albumMid = item["albummid"] as? String ?? item["albumMID"] as? String
-            let interval = (item["interval"] as? Int) ?? 0
-            let pay = item["pay"] as? [String: Any]
-            let fee = (item["fee"] as? Int) ?? (pay?["pay_play"] as? Int) ?? (pay?["payplay"] as? Int) ?? 0
-            let file = item["file"] as? [String: Any]
-            let mediaMid = file?["media_mid"] as? String
-                ?? item["strMediaMid"] as? String
-                ?? item["media_mid"] as? String
-            songs.append(Song(
-                id: songid,
-                name: item["songname"] as? String ?? "",
-                artists: artists,
-                album: item["albumname"] as? String ?? item["albumName"] as? String ?? "",
-                coverURL: Self.photoURL(albumMid),
-                duration: TimeInterval(interval),
-                source: .qq,
-                qqMid: mid,
-                qqMediaMid: mediaMid,
-                fee: fee
-            ))
-        }
-        return songs
+        return []
     }
 
-    /// 搜索歌手（musicu search_type=1 为主，字段 singerName/singerMID；musicu 被风控返回 2001 时用 smartbox_new 兜底）
+    /// 搜索歌手（移动端 DoSearchForQQMusicMobile search_type=1 为主，smartbox_new 兜底）
     func searchArtists(keyword: String, limit: Int = 30) async throws -> [Artist] {
-        if let json = try? await musicu(musicuSearchPayload(keyword: keyword, limit: limit, type: .artist)) {
-            let list = nestedArray(json, path: ["req_1", "data", "body", "singer", "list"])
+        if let data = try? await mobileMusicu(
+            module: "music.search.SearchCgiService",
+            method: "DoSearchForQQMusicMobile",
+            param: [
+                "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
+                "query": keyword,
+                "search_type": 1,
+                "num_per_page": limit,
+                "page_num": 1,
+                "highlight": 0,
+                "grp": 1,
+            ]
+        ) {
+            let body = data["body"] as? [String: Any] ?? [:]
+            let list = body["singer"] as? [[String: Any]] ?? []
             var artists: [Artist] = []
             for item in list {
-                let name = item["singerName"] as? String ?? (item["name"] as? String ?? (item["title"] as? String ?? ""))
+                let rawName = item["singerName"] as? String ?? (item["name"] as? String ?? (item["title"] as? String ?? ""))
+                let name = Self.stripHighlightTags(rawName)
                 guard !name.isEmpty else { continue }
                 let mid = item["singerMID"] as? String ?? (item["mid"] as? String)
                 let numericID = item["singerID"] as? Int ?? (item["id"] as? Int ?? 0)
                 artists.append(Artist(
                     id: mid ?? "qq-\(numericID)-\(name)",
                     name: name,
-                    coverURL: Self.singerPhotoURL(mid),
+                    coverURL: Self.normalizedQQImageURL(item["singerPic"]) ?? Self.singerPhotoURL(mid),
                     source: .qq
                 ))
             }
             if !artists.isEmpty { return artists }
         }
-        // 兜底：smartbox_new.fcg 联想接口（含歌手/专辑，数据中心与移动网络均可用）
+        // 兜底：smartbox_new.fcg 联想接口
         if let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&s_from=pc_header&type=1&key=\(encoded)"),
            let json = try? await get(url.absoluteString) {
@@ -268,7 +359,7 @@ final class QQMusicAPI {
             let list = singer["itemlist"] as? [[String: Any]] ?? []
             var artists: [Artist] = []
             for item in list.prefix(limit) {
-                let name = item["name"] as? String ?? ""
+                let name = Self.stripHighlightTags(item["name"] as? String ?? "")
                 guard !name.isEmpty else { continue }
                 let mid = item["mid"] as? String
                 let numericID = item["id"] as? String ?? ""
@@ -281,7 +372,7 @@ final class QQMusicAPI {
             }
             if !artists.isEmpty { return artists }
         }
-        // 兜底 2：歌曲搜索结果里的歌手名去重（保证关键词搜索始终能出歌手）
+        // 兜底 2：歌曲搜索结果里的歌手名去重
         if let songs = try? await searchSongs(keyword: keyword, limit: 40) {
             var seen = Set<String>()
             var artists: [Artist] = []
@@ -300,19 +391,30 @@ final class QQMusicAPI {
         return []
     }
 
-    /// 搜索专辑（client_search_cp t=8 为主，与歌曲搜索同源、数据中心/移动网络均可用；musicu search_type=2 常被风控返回 2001 作为次选）
+    /// 搜索专辑（移动端 DoSearchForQQMusicMobile search_type=2 为主）
     func searchAlbums(keyword: String, limit: Int = 30) async throws -> [Album] {
-        if let url = clientSearchURL(keyword: keyword, limit: limit, type: 8),
-           let json = try? await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html") {
-            let data = json["data"] as? [String: Any] ?? [:]
-            let album = data["album"] as? [String: Any] ?? [:]
-            let list = album["list"] as? [[String: Any]] ?? []
+        if let data = try? await mobileMusicu(
+            module: "music.search.SearchCgiService",
+            method: "DoSearchForQQMusicMobile",
+            param: [
+                "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
+                "query": keyword,
+                "search_type": 2,
+                "num_per_page": limit,
+                "page_num": 1,
+                "highlight": 0,
+                "grp": 1,
+            ]
+        ) {
+            let body = data["body"] as? [String: Any] ?? [:]
+            let list = body["item_album"] as? [[String: Any]] ?? []
             if !list.isEmpty {
                 return parseAlbumItems(list)
             }
         }
-        if let json = try? await musicu(musicuSearchPayload(keyword: keyword, limit: limit, type: .album)) {
-            let list = nestedArray(json, path: ["req_1", "data", "body", "album", "list"])
+        if let url = clientSearchURL(keyword: keyword, limit: limit, type: 8),
+           let json = try? await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html") {
+            let list = ((json["data"] as? [String: Any])?["album"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
             if !list.isEmpty {
                 return parseAlbumItems(list)
             }
@@ -323,20 +425,24 @@ final class QQMusicAPI {
     private func parseAlbumItems(_ items: [[String: Any]]) -> [Album] {
         var albums: [Album] = []
         for item in items {
-            let name = item["name"] as? String ?? (item["albumname"] as? String ?? item["albumName"] as? String ?? "")
+            let rawName = item["name"] as? String ?? (item["albumname"] as? String ?? item["albumName"] as? String ?? "")
+            let name = Self.stripHighlightTags(rawName)
             guard !name.isEmpty else { continue }
-            let mid = item["mid"] as? String ?? (item["albummid"] as? String ?? item["albumMID"] as? String)
-            let singer = (item["singer"] as? [[String: Any]]) ?? []
+            let mid = item["albummid"] as? String ?? (item["mid"] as? String ?? item["albumMID"] as? String)
+            let pmid = item["pmid"] as? String ?? mid
+            let singer = (item["singer"] as? [[String: Any]]) ?? (item["singer_list"] as? [[String: Any]]) ?? []
             var artistName = singer.compactMap { $0["name"] as? String }.joined(separator: " / ")
-            if artistName.isEmpty { artistName = item["singerName"] as? String ?? "" }
+            if artistName.isEmpty {
+                artistName = Self.stripHighlightTags(item["singer"] as? String ?? (item["singerName"] as? String ?? ""))
+            }
             let numericID = item["id"] as? Int ?? 0
             albums.append(Album(
                 id: mid ?? "qq-album-\(numericID)-\(name)",
                 name: name,
                 artistName: artistName,
-                coverURL: Self.photoURL(mid),
+                coverURL: Self.photoURL(pmid) ?? Self.normalizedQQImageURL(item["pic"]),
                 source: .qq,
-                trackCount: item["total"] as? Int
+                trackCount: item["song_num"] as? Int ?? (item["total"] as? Int)
             ))
         }
         return albums
@@ -1151,18 +1257,93 @@ final class QQMusicAPI {
         }
     }
 
-    /// QQ 每日推荐：热歌/新歌/飙升 三榜混合，按日期种子确定性打乱，每日轮换且与单个榜单内容区分
+    /// 相似歌曲推荐（TrackRelationServer.GetSimilarSongs）
+    func similarSongs(songID: Int, limit: Int = 15) async throws -> [Song] {
+        guard songID > 0 else { return [] }
+        let data = try await mobileMusicu(
+            module: "music.recommend.TrackRelationServer",
+            method: "GetSimilarSongs",
+            param: ["songid": songID]
+        )
+        let list = data["vecSong"] as? [[String: Any]] ?? []
+        var result: [Song] = []
+        for entry in list {
+            let raw = (entry["track"] as? [String: Any]) ?? entry
+            if let s = song(from: raw) {
+                result.append(s)
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
+
+    /// QQ 个性化每日推荐：
+    /// 登录后优先调用腾讯官方「私人雷达 (TrackRelationServer.GetRadarSong)」+「猜你喜欢 (MbTrackRadioSvr.get_radio_track)」
+    /// + 基于收藏歌曲的「相似歌曲 (TrackRelationServer.GetSimilarSongs)」；未登录或接口为空时回退三榜混合。
     func recommendSongs(limit: Int = 30) async throws -> [Song] {
-        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
         var songs: [Song] = []
         var seen = Set<String>()
+
+        func appendUnique(_ batch: [Song]) {
+            for s in batch {
+                if seen.insert(s.identityKey).inserted {
+                    songs.append(s)
+                }
+            }
+        }
+
+        if QQMusicAuth.shared.isLoggedIn {
+            // 1. 私人雷达推荐（精准贴合当前账号听歌口味）
+            if let radarData = try? await mobileMusicu(
+                module: "music.recommend.TrackRelationServer",
+                method: "GetRadarSong",
+                param: ["Page": 1, "ReqType": 0, "FavSongs": [], "EntranceSongs": []]
+            ) {
+                let vec = radarData["VecSongs"] as? [[String: Any]] ?? []
+                let radarSongs = vec.compactMap { entry -> Song? in
+                    let raw = (entry["Track"] as? [String: Any]) ?? (entry["track"] as? [String: Any]) ?? entry
+                    return song(from: raw)
+                }
+                appendUnique(radarSongs)
+            }
+
+            // 2. 猜你喜欢电台（id=99）
+            if songs.count < limit,
+               let radioData = try? await mobileMusicu(
+                module: "music.radioProxy.MbTrackRadioSvr",
+                method: "get_radio_track",
+                param: ["id": 99, "num": 12, "from": 0, "scene": 0, "song_ids": []]
+               ) {
+                let tracks = radioData["tracks"] as? [[String: Any]] ?? []
+                appendUnique(tracks.compactMap { song(from: $0) })
+            }
+
+            // 3. 基于「我喜欢」中的随机种子拉取相似歌曲补充
+            if songs.count < limit,
+               let favs = try? await favoriteSongs(limit: 20),
+               !favs.isEmpty {
+                let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
+                let seed1 = favs[day % favs.count]
+                let seed2 = favs[(day * 7 + 3) % favs.count]
+                for seed in [seed1, seed2] where seed.id > 0 {
+                    if let sim = try? await similarSongs(songID: seed.id, limit: 10) {
+                        appendUnique(sim)
+                    }
+                    if songs.count >= limit { break }
+                }
+            }
+
+            if !songs.isEmpty {
+                return Array(songs.prefix(limit))
+            }
+        }
+
+        // 未登录兜底：热歌/新歌/飙升 三榜混合
+        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
         let per = max(8, (limit + 2) / 3)
         for topid in [26, 27, 62] {
             guard let list = try? await topListSongs(topid: topid, limit: per) else { continue }
-            for song in list where !seen.contains(song.identityKey) {
-                seen.insert(song.identityKey)
-                songs.append(song)
-            }
+            appendUnique(list)
         }
         var rng = SeededRNG(state: UInt64(day) &* 2654435761)
         songs.shuffle(using: &rng)
@@ -1741,8 +1922,9 @@ final class QQMusicAPI {
         let singers = (item["singer"] as? [[String: Any]]) ?? (item["songer"] as? [[String: Any]]) ?? []
         let artists = singers.compactMap { $0["name"] as? String }.joined(separator: " / ")
         let albumDict = item["album"] as? [String: Any] ?? [:]
-        let albumName = albumDict["name"] as? String ?? (item["albumname"] as? String ?? "")
-        let albumMid = albumDict["mid"] as? String ?? (item["albummid"] as? String ?? "")
+        let albumName = Self.stripHighlightTags(albumDict["name"] as? String ?? (item["albumname"] as? String ?? ""))
+        let albumPmid = albumDict["pmid"] as? String ?? ""
+        let albumMid = !albumPmid.isEmpty ? albumPmid : (albumDict["mid"] as? String ?? (item["albummid"] as? String ?? ""))
         let interval = item["interval"] as? Int ?? 0
         let pay = item["pay"] as? [String: Any]
         let fee = (item["fee"] as? Int) ?? (pay?["pay_play"] as? Int) ?? (pay?["payplay"] as? Int) ?? 0
@@ -1750,10 +1932,11 @@ final class QQMusicAPI {
         let mediaMid = file?["media_mid"] as? String
             ?? item["strMediaMid"] as? String
             ?? item["media_mid"] as? String
+        let rawSongName = item["songname"] as? String ?? (item["name"] as? String ?? (item["title"] as? String ?? ""))
         return Song(
             id: sid,
-            name: item["songname"] as? String ?? (item["name"] as? String ?? ""),
-            artists: artists,
+            name: Self.stripHighlightTags(rawSongName),
+            artists: Self.stripHighlightTags(artists),
             album: albumName,
             coverURL: Self.photoURL(albumMid.isEmpty ? nil : albumMid),
             duration: TimeInterval(interval),

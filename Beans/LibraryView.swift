@@ -61,6 +61,7 @@ struct LibraryView: View {
     @State private var showHistory = false
     @State private var showSectionSort = false
     @State private var showSyncedPlaylistSort = false
+    @State private var showSettings = false
     /// 音乐库板块顺序（本地音乐库 / 我的歌单 / 最近播放，可自定义）
     @State private var libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
     @State private var navigationPath: [LibraryRoute] = []
@@ -239,6 +240,10 @@ struct LibraryView: View {
             )
             .environmentObject(theme)
         }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environmentObject(theme)
+        }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $newPlaylistName)
             Button("创建") { createPlaylist() }
@@ -286,16 +291,20 @@ struct LibraryView: View {
                 }
                 Spacer()
                 HStack(spacing: 10) {
-                if !hideSortButton {
-                    GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: isNativeClean) {
-                        BeansHaptics.tap()
-                        showSectionSort = true
+                    if !hideSortButton {
+                        GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: isNativeClean) {
+                            BeansHaptics.tap()
+                            showSectionSort = true
+                        }
+                        GlassIconButton(systemName: "list.number", forceLiquid: isNativeClean) {
+                            BeansHaptics.tap()
+                            showSyncedPlaylistSort = true
+                        }
                     }
-                    GlassIconButton(systemName: "list.number", forceLiquid: isNativeClean) {
+                    GlassIconButton(systemName: "gearshape", forceLiquid: isNativeClean) {
                         BeansHaptics.tap()
-                        showSyncedPlaylistSort = true
+                        showSettings = true
                     }
-                }
                 }
             }
         }
@@ -316,6 +325,10 @@ struct LibraryView: View {
                         BeansHaptics.tap()
                         showSyncedPlaylistSort = true
                     }
+                }
+                GlassIconButton(systemName: "gearshape", forceLiquid: isNativeClean) {
+                    BeansHaptics.tap()
+                    showSettings = true
                 }
             }
             Text(librarySubtitle)
@@ -382,8 +395,8 @@ struct LibraryView: View {
                             openRoute(LibraryRoute.playlist(playlist))
                         } label: {
                             HStack(spacing: 12) {
-                                CoverImage(url: playlist.coverURL, size: 56, cornerRadius: 12)
-                                VStack(alignment: .leading, spacing: 3) {
+                                CoverImage(url: playlist.coverURL, size: 50, cornerRadius: 10)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
                                         .font(BeansFont.appFont(15, .medium))
                                         .foregroundStyle(Color.beansLabel)
@@ -398,7 +411,7 @@ struct LibraryView: View {
                                     .foregroundStyle(Color.beansComment.opacity(0.6))
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -593,8 +606,8 @@ struct LibraryView: View {
                             openRoute(LibraryRoute.playlist(playlist))
                         } label: {
                             HStack(spacing: 12) {
-                                CoverImage(url: playlist.coverURL, size: 56, cornerRadius: 12)
-                                VStack(alignment: .leading, spacing: 3) {
+                                CoverImage(url: playlist.coverURL, size: 50, cornerRadius: 10)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
                                         .font(BeansFont.appFont(15, .medium))
                                         .foregroundStyle(Color.beansLabel)
@@ -609,7 +622,7 @@ struct LibraryView: View {
                                     .foregroundStyle(Color.beansComment.opacity(0.6))
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -650,8 +663,8 @@ struct LibraryView: View {
                             openRoute(LibraryRoute.playlist(playlist))
                         } label: {
                             HStack(spacing: 12) {
-                                CoverImage(url: playlist.coverURL, size: 56, cornerRadius: 12)
-                                VStack(alignment: .leading, spacing: 3) {
+                                CoverImage(url: playlist.coverURL, size: 50, cornerRadius: 10)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
                                         .font(BeansFont.appFont(15, .medium))
                                         .foregroundStyle(Color.beansLabel)
@@ -666,7 +679,7 @@ struct LibraryView: View {
                                     .foregroundStyle(Color.beansComment.opacity(0.6))
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

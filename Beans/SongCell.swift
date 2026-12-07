@@ -34,9 +34,9 @@ struct SongCell: View {
     private var rowContent: some View {
         HStack(spacing: 12) {
             if showCover {
-                CoverImage(url: song.coverURL, size: 46, cornerRadius: 10)
+                CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(song.name)
                         .font(BeansFont.appFont(15, isCurrent ? .semibold : .regular))
@@ -72,7 +72,7 @@ struct SongCell: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .scaleEffect(isCurrent ? 1.012 : 1)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isCurrent)

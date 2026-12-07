@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 // MARK: - QQ 音乐网页登录（应用内网页登录 y.qq.com，登录后直接读取 Cookie）
@@ -126,7 +127,7 @@ struct QQCookieImportPanel: View {
     var body: some View {
         let _ = theme.accent
         VStack(spacing: 12) {
-            Text("电脑浏览器打开 https://y.qq.com 登录 QQ 后，按 F12 → Network → 刷新页面，点任意请求，复制 Request Headers 里的整段 Cookie 粘贴到下方")
+            Text("支持直接粘贴浏览器 y.qq.com 复制的 Cookie 字符串，或 greencheck.py 生成的 cred.json 内容")
                 .font(BeansFont.appFont(12))
                 .foregroundStyle(Color.beansComment)
                 .multilineTextAlignment(.center)
@@ -138,7 +139,7 @@ struct QQCookieImportPanel: View {
                 .padding(10)
                 .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .frame(height: 160)
+                .frame(height: 180)
                 .padding(.horizontal, 20)
 
             if !message.isEmpty {
@@ -149,17 +150,37 @@ struct QQCookieImportPanel: View {
                     .padding(.horizontal, 20)
             }
 
-            Button {
-                importCookie()
-            } label: {
-                Label("导入 Cookie", systemImage: "arrow.down.doc")
-                    .font(BeansFont.appFont(14, .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.beansAmber, in: Capsule())
+            HStack(spacing: 10) {
+                Button {
+                    BeansHaptics.tap()
+                    if let paste = UIPasteboard.general.string, !paste.isEmpty {
+                        cookieText = paste
+                        message = ""
+                    } else {
+                        message = "剪贴板为空"
+                    }
+                } label: {
+                    Label("粘贴", systemImage: "doc.on.clipboard")
+                        .font(BeansFont.appFont(14, .medium))
+                        .foregroundStyle(Color.beansLabel)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background { BeansSurface(shape: Capsule()) }
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.96))
+
+                Button {
+                    importCookie()
+                } label: {
+                    Label("导入 Cookie", systemImage: "arrow.down.doc")
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.beansAmber, in: Capsule())
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.96))
             }
-            .buttonStyle(GlassPressButtonStyle(scale: 0.96))
             .padding(.horizontal, 20)
 
             Spacer(minLength: 8)
