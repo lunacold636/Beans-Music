@@ -2308,6 +2308,7 @@ struct PlayerView: View {
             .frame(width: size, height: size)
         case .appleMusic:
             if appleLiquid {
+                #if compiler(>=6.2)
                 if #available(iOS 26, *) {
                     GlassEffectContainer {
                         Circle()
@@ -2323,6 +2324,11 @@ struct PlayerView: View {
                         .fill(.ultraThinMaterial)
                         .frame(width: size, height: size)
                 }
+                #else
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .frame(width: size, height: size)
+                #endif
             } else {
                 Color.clear
                     .frame(width: size, height: size)
@@ -4716,6 +4722,7 @@ private struct PlayerSettingsLiquidGlass<S: Shape>: View {
     }
 
     var body: some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *), uiStyle == .liquid {
             GlassEffectContainer {
                 shape
@@ -4732,6 +4739,16 @@ private struct PlayerSettingsLiquidGlass<S: Shape>: View {
                 shape.fill(Color.primary.opacity(0.038))
             }
         }
+        #else
+        switch uiStyle {
+        case .clear, .liquid:
+            shape.fill(.ultraThinMaterial)
+        case .compact:
+            shape.fill(Color.beansGlassFill.opacity(0.74))
+        case .nativeClean:
+            shape.fill(Color.primary.opacity(0.038))
+        }
+        #endif
     }
 
 }

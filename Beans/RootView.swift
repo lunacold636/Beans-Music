@@ -62,7 +62,9 @@ struct RootView: View {
     }
 
     private var usesSystemFloatingTabBar: Bool {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) { return true }
+        #endif
         return false
     }
 
@@ -101,7 +103,8 @@ struct RootView: View {
         }
 
         ZStack {
-            // iOS 26 用系统 tab accessory，把迷你播放器缩进底栏槽位；旧系统走自绘胶囊底栏。
+            // iOS 26 (Xcode 26 SDK) 用系统 tab accessory；旧 SDK / 非液态玻璃模式走自绘胶囊底栏。
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 rootTabs
                     .modifier(
@@ -120,6 +123,13 @@ struct RootView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
             }
+            #else
+            rootTabs
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    legacyFloatingTabBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            #endif
         }
         .background {
             HighRefreshConfigurator()
@@ -484,6 +494,7 @@ private struct ClearSheetBackground: ViewModifier {
     }
 }
 
+#if compiler(>=6.2)
 @available(iOS 26.0, *)
 private struct MiniPlayerAccessoryModifier: ViewModifier {
     let isActive: Bool
@@ -510,6 +521,7 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
         }
     }
 }
+#endif
 
 private struct KumoneGlassTabBar: View {
     struct Item: Identifiable {
@@ -806,6 +818,7 @@ struct TabBarAppearanceConfigurator: UIViewControllerRepresentable {
     ) {
         guard let tabBar = controller.tabBarController?.tabBar else { return }
         installHomeLongPress(on: tabBar, coordinator: coordinator)
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             tabBar.isHidden = false
         } else if hidesSystemTabBarOnLegacy {
@@ -815,6 +828,15 @@ struct TabBarAppearanceConfigurator: UIViewControllerRepresentable {
         } else {
             tabBar.isHidden = false
         }
+        #else
+        if hidesSystemTabBarOnLegacy {
+            tabBar.isHidden = true
+            tabBar.isTranslucent = true
+            return
+        } else {
+            tabBar.isHidden = false
+        }
+        #endif
         let appearance = UITabBarAppearance()
         appearance.configureWithTransparentBackground()
         // 超薄材质模糊：与迷你播放器一致的清透玻璃透明度
