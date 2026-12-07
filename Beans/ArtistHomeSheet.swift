@@ -7,7 +7,7 @@ struct ArtistHomeSheet: View {
     @EnvironmentObject private var player: PlayerManager
     @Environment(\.dismiss) private var dismiss
     let artistName: String
-    var artistSource: SongSource = .netease
+    var artistSource: SongSource = .qq
     var artistID: String?
 
     init(artist: Artist) {
@@ -17,7 +17,7 @@ struct ArtistHomeSheet: View {
         _artist = State(initialValue: artist)
     }
 
-    init(artistName: String, artistSource: SongSource = .netease) {
+    init(artistName: String, artistSource: SongSource = .qq) {
         self.artistName = artistName
         self.artistSource = artistSource
         self.artistID = nil
@@ -48,9 +48,6 @@ struct ArtistHomeSheet: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 artistHeader
                                 hotSongsSection
-                                if artistSource == .netease {
-                                    albumsSection
-                                }
                             }
                             .padding(.top, 6)
                             .padding(.bottom, 16)
@@ -93,9 +90,7 @@ struct ArtistHomeSheet: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Text(artistSource == .netease
-                     ? beansLocalized("热门歌曲 \(hotSongs.count) 首 · 专辑 \(albums.count) 张", "Popular songs: \(hotSongs.count) · Albums: \(albums.count)")
-                     : beansLocalized("热门歌曲 \(hotSongs.count) 首", "Popular songs: \(hotSongs.count)"))
+                Text(beansLocalized("热门歌曲 \(hotSongs.count) 首", "Popular songs: \(hotSongs.count)"))
                     .font(BeansFont.appFont(12))
                     .foregroundStyle(Color.beansComment)
             }
@@ -235,112 +230,13 @@ struct ArtistHomeSheet: View {
         }
     }
 
-    private var albumsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("专辑")
-                .font(BeansFont.appFont(17, .bold))
-                .foregroundStyle(Color.beansLabel)
-                .padding(.horizontal, 16)
-            if albums.isEmpty {
-                Text("暂无专辑")
-                    .font(BeansFont.appFont(13))
-                    .foregroundStyle(Color.beansComment)
-                    .padding(.horizontal, 16)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 12) {
-                    ForEach(albums) { album in
-                        Button {
-                            playAlbum(album)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                CoverImage(url: album.coverURL, size: 88, cornerRadius: 12)
-                                    .frame(maxWidth: .infinity)
-                                Text(album.name)
-                                    .font(BeansFont.appFont(11, .medium))
-                                    .foregroundStyle(Color.beansLabel)
-                                    .lineLimit(1)
-                                if let count = album.trackCount {
-                                    Text(beansSongCountText(count))
-                                        .font(BeansFont.appFont(10))
-                                        .foregroundStyle(Color.beansComment)
-                                }
-                            }
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)) }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-            }
-        }
-    }
-
-    private func playAlbum(_ album: Album) {
-        guard let id = Int(album.id.replacingOccurrences(of: "netease-", with: "")) else { return }
-        BeansHaptics.tap()
-        Task {
-            if let songs = try? await NetEaseAPI.shared.albumSongs(albumID: id), !songs.isEmpty {
-                player.play(songs: songs, startAt: 0)
-                dismiss()
-            } else {
-                ToastCenter.shared.show("专辑歌曲加载失败", duration: 2)
-            }
-        }
-    }
-
     private func load() async {
         loading = true
         errorMessage = nil
-        if artistSource == .qq {
-            await loadQQArtist()
-        } else if artistSource == .kugou {
-            await loadKugouArtist()
-        } else {
-            await loadNetEaseArtist()
-        }
+        await loadQQArtist()
     }
 
-    private func loadNetEaseArtist() async {
-        do {
-            let id: Int
-            if let artistID, let parsed = Int(artistID.replacingOccurrences(of: "netease-", with: "")), parsed > 0 {
-                id = parsed
-            } else {
-                let artists = try await NetEaseAPI.shared.searchArtists(keyword: artistName, limit: 5)
-                guard let first = artists.first else {
-                    errorMessage = "未找到歌手「\(artistName)」"
-                    loading = false
-                    return
-                }
-                artist = first
-                id = Int(first.id.replacingOccurrences(of: "netease-", with: "")) ?? 0
-            }
-            async let songs = (try? NetEaseAPI.shared.artistHotSongs(artistID: id, limit: 300)) ?? []
-            async let albums = (try? NetEaseAPI.shared.artistAlbums(artistID: id)) ?? []
-            let (s, a) = await (songs, albums)
-            hotSongs = s
-            self.albums = a
-            // 接口异常时兜底：分页搜索补全歌手歌曲（避免再次退回 30 首）。
-            if hotSongs.isEmpty {
-                var fallback: [Song] = []
-                for offset in stride(from: 0, to: 300, by: 30) {
-                    let page = (try? await NetEaseAPI.shared.search(keyword: artistName, limit: 30, offset: offset)) ?? []
-                    if page.isEmpty { break }
-                    fallback.append(contentsOf: page)
-                    if page.count < 30 { break }
-                }
-                hotSongs = fallback
-            }
-            loading = false
-        } catch {
-            errorMessage = error.localizedDescription
-            loading = false
-        }
-    }
-
-    /// QQ 歌手：优先用歌手 mid 拉热门歌曲，失败则按歌手名搜索 QQ 歌曲（保证不是网易云数据）
+    /// QQ 歌手：优先用歌手 mid 拉热门歌曲，失败则按歌手名分页搜索补全
     private func loadQQArtist() async {
         var mid: String? = nil
         if let artistID, !artistID.hasPrefix("qq-") {
@@ -362,88 +258,6 @@ struct ArtistHomeSheet: View {
             songs = fallback.filter { seen.insert($0.identityKey).inserted }
         }
         hotSongs = songs
-        loading = false
-    }
-
-    /// 酷狗歌手主页优先走作者歌曲接口，再补 `singer/song` 和综合搜索结果，
-    /// 避免部分歌手页只停在首批 19 首。
-    private func loadKugouArtist() async {
-        let resolvedArtist: Artist?
-        if let artistID,
-           !artistID.isEmpty,
-           !artistID.hasPrefix("qq-") {
-            let rawID = artistID.replacingOccurrences(of: "kugou-", with: "")
-            resolvedArtist = artist ?? Artist(id: rawID, name: artistName, coverURL: nil, source: .kugou)
-        } else {
-            resolvedArtist = (try? await KugouMusicAPI.shared.searchArtists(keyword: artistName, limit: 10))?.first
-        }
-        if let resolvedArtist {
-            artist = resolvedArtist
-        }
-        var songs: [Song] = []
-        var primarySongs: [Song] = []
-        if let resolvedArtist,
-           !resolvedArtist.id.isEmpty,
-           !resolvedArtist.id.hasPrefix("qq-") {
-            var seen = Set<String>()
-            let pageSize = 100
-            let maxSongs = 1_000
-            for page in 1...(maxSongs / pageSize) {
-                let batch = (try? await KugouMusicAPI.shared.artistSongs(
-                    authorID: resolvedArtist.id,
-                    page: page,
-                    limit: pageSize
-                )) ?? []
-                if batch.isEmpty { break }
-                let before = songs.count
-                for song in batch where seen.insert(song.identityKey).inserted {
-                    songs.append(song)
-                    primarySongs.append(song)
-                    if songs.count >= maxSongs { break }
-                }
-                if songs.count >= maxSongs || songs.count == before {
-                    break
-                }
-            }
-        }
-
-        // The author endpoint has historically returned only 19 rows for some
-        // accounts/charts. Supplement a short result with paged song search.
-        if songs.count < 100 {
-            async let exact = KugouMusicAPI.shared.searchSongs(keyword: artistName, limit: 300)
-            async let works = KugouMusicAPI.shared.searchSongs(keyword: "\(artistName) 歌曲", limit: 300)
-            let candidates = [
-                (try? await exact) ?? [],
-                (try? await works) ?? [],
-            ]
-            var seen = Set(songs.map(\.identityKey))
-            for song in candidates.flatMap({ $0 }) {
-                guard seen.insert(song.identityKey).inserted else { continue }
-                songs.append(song)
-            }
-        }
-
-        if songs.isEmpty {
-            async let exact = KugouMusicAPI.shared.searchSongs(keyword: artistName, limit: 300)
-            async let hot = KugouMusicAPI.shared.searchSongs(keyword: "\(artistName) 热门", limit: 200)
-            async let works = KugouMusicAPI.shared.searchSongs(keyword: "\(artistName) 歌曲", limit: 200)
-            let batches = [
-                (try? await exact) ?? [],
-                (try? await hot) ?? [],
-                (try? await works) ?? [],
-            ]
-            var seen = Set<String>()
-            songs = batches.flatMap { $0 }.filter { song in
-                seen.insert(song.identityKey).inserted
-            }
-        }
-
-        hotSongs = songs
-        if hotSongs.isEmpty, !primarySongs.isEmpty {
-            hotSongs = primarySongs
-        }
-        hotSongs = Array(hotSongs.prefix(1_000))
-        BeansLogger.shared.log("酷狗歌手主页完成：artist=\(artistName) songs=\(hotSongs.count)", level: .debug)
         loading = false
     }
 }

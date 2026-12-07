@@ -3,17 +3,8 @@ import SwiftUI
 // MARK: - 本地音乐库区块（音乐库页面顶部：本机歌单，可新建 / 播放 / 添加歌曲）
 
 struct LocalMusicSection: View {
-    fileprivate enum SyncTarget: String, CaseIterable, Identifiable {
-        case netease = "网易云音乐"
-        case qq = "QQ音乐"
-        case kugou = "酷狗音乐"
-
-        var id: String { rawValue }
-    }
-
     @ObservedObject private var store = LocalLibraryStore.shared
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var theme: ThemeStore
     @AppStorage("beans.language") private var languageRaw = AppLanguage.chinese.rawValue
@@ -24,8 +15,6 @@ struct LocalMusicSection: View {
     @State private var selected: LocalPlaylist?
     @State private var syncing = false
     @State private var syncMessage = ""
-    @State private var showSyncPicker = false
-    @State private var selectedSyncTargets: Set<SyncTarget> = []
 
     private var emptyLocalPlaylistText: String {
         if languageRaw == AppLanguage.english.rawValue {
@@ -65,14 +54,14 @@ struct LocalMusicSection: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 GlassButton(
-                    title: syncing ? "正在同步歌单…" : "一键同步歌单",
+                    title: syncing ? "正在备份喜欢…" : "备份 QQ 喜欢到本地",
                     systemName: "arrow.triangle.2.circlepath",
                     prominent: true
                 ) {
-                    showSyncPicker = true
+                    Task { await syncQQFavorites() }
                 }
                 .disabled(syncing)
-                Text("选择两个或三个平台，合并同步到一个本地歌单")
+                Text("将 QQ 音乐云端「我喜欢」备份到一个本地歌单")
                     .font(BeansFont.appFont(11))
                     .foregroundStyle(Color.beansComment)
             }
@@ -161,19 +150,6 @@ struct LocalMusicSection: View {
         } message: {
             Text("本地歌单保存在设备上，覆盖安装不会丢失，不依赖平台账号")
         }
-        .sheet(isPresented: $showSyncPicker) {
-            SyncPlatformPicker(
-                selectedTargets: $selectedSyncTargets,
-                onCancel: {
-                    showSyncPicker = false
-                },
-                onConfirm: {
-                    let targets = selectedSyncTargets
-                    showSyncPicker = false
-                    Task { await sync(targets: targets) }
-                }
-            )
-        }
         .sheet(isPresented: $showPlaylistOrder) {
             LocalPlaylistOrderSheet()
                 .environmentObject(theme)
@@ -181,97 +157,34 @@ struct LocalMusicSection: View {
         .sheet(item: $selected) { playlist in
             LocalPlaylistDetailSheet(playlistID: playlist.id)
                 .environmentObject(player)
-                .environmentObject(auth)
         }
     }
 
-    private func sync(targets: Set<SyncTarget>) async {
+    private func syncQQFavorites() async {
         guard !syncing else { return }
-        guard targets.count >= 2 else {
-            ToastCenter.shared.show("至少选择两个平台")
+        guard QQMusicAuth.shared.isLoggedIn else {
+            ToastCenter.shared.show("请先在设置中登录 QQ 音乐")
             return
         }
         syncing = true
         syncMessage = ""
         var songs: [Song] = []
-        var details: [String] = []
-        if targets.contains(.netease), let user = auth.user, auth.isLoggedIn {
-            do {
-                let lists = try await NetEaseAPI.shared.userPlaylists(uid: user.uid)
-                let liked = lists.first { list in
-                    let name = list.name.replacingOccurrences(of: " ", with: "")
-                    return name.contains("喜欢") || name.contains("我喜欢")
-                }
-                if let liked {
-                    let neteaseSongs = try await NetEaseAPI.shared.playlistTracks(id: liked.id)
-                    songs.append(contentsOf: neteaseSongs)
-                    details.append(platformSongCount("网易云", neteaseSongs.count))
-                } else {
-                    details.append(NSLocalizedString("网易云未找到喜欢歌单", comment: ""))
-                }
-            } catch {
-                BeansLogger.shared.log("三平台同步：网易云失败 \(error.localizedDescription)", level: .error)
-                details.append(NSLocalizedString("网易云请求失败", comment: ""))
-            }
-        } else if targets.contains(.netease) {
-            details.append(NSLocalizedString("网易云未登录", comment: ""))
+        do {
+            songs = try await QQMusicAPI.shared.favoriteSongs(limit: 0)
+        } catch {
+            BeansLogger.shared.log("备份 QQ 喜欢失败：\(error.localizedDescription)", level: .error)
         }
-        if targets.contains(.netease), !favorites.neteaseFavoriteSongs.isEmpty {
-            let cachedIDs = Set(songs.filter { $0.source == .netease }.map(\.id))
-            let cached = favorites.neteaseFavoriteSongs.filter { !cachedIDs.contains($0.id) }
-            songs.append(contentsOf: cached)
-            if !cached.isEmpty { details.append(String(format: NSLocalizedString("网易云缓存补充 %d 首", comment: ""), cached.count)) }
-        }
-        if targets.contains(.qq), QQMusicAuth.shared.isLoggedIn {
-            do {
-                let qqSongs = try await QQMusicAPI.shared.favoriteSongs(limit: 0)
-                songs.append(contentsOf: qqSongs)
-                details.append(platformSongCount("QQ音乐", qqSongs.count))
-            } catch {
-                BeansLogger.shared.log("三平台同步：QQ音乐失败 \(error.localizedDescription)", level: .error)
-                details.append(NSLocalizedString("QQ音乐请求失败", comment: ""))
-            }
-        } else if targets.contains(.qq) {
-            details.append(NSLocalizedString("QQ音乐未登录", comment: ""))
-        }
-        if targets.contains(.kugou), KugouMusicAuth.shared.isLoggedIn {
-            do {
-                let lists = try await KugouMusicAPI.shared.userPlaylists()
-                BeansLogger.shared.log("三平台同步：酷狗歌单 \(lists.map(\.name).joined(separator: "|"))", level: .info)
-                let liked = lists.first { list in
-                    let name = list.name.replacingOccurrences(of: " ", with: "")
-                    return name.contains("喜欢") || name.contains("收藏") || name.contains("红心")
-                }
-                if let liked {
-                    let kugouSongs = try await KugouMusicAPI.shared.playlistSongs(listID: liked.id)
-                    songs.append(contentsOf: kugouSongs)
-                    details.append(platformSongCount("酷狗音乐", kugouSongs.count))
-                } else {
-                    details.append(NSLocalizedString("酷狗音乐未找到喜欢歌单", comment: ""))
-                }
-            } catch {
-                BeansLogger.shared.log("三平台同步：酷狗音乐失败 \(error.localizedDescription)", level: .error)
-                details.append(NSLocalizedString("酷狗音乐请求失败", comment: ""))
-            }
-        } else if targets.contains(.kugou) {
-            details.append(NSLocalizedString("酷狗音乐未登录", comment: ""))
+        if songs.isEmpty {
+            songs = favorites.qqFavoriteSongs
         }
         var unique: [Song] = []
         var seen = Set<String>()
         for song in songs where seen.insert(song.identityKey).inserted { unique.append(song) }
-        let playlistName: String
-        playlistName = targets
-            .sorted { $0.rawValue < $1.rawValue }
-            .map(\.rawValue)
-            .joined(separator: " + ") + "喜欢"
+        let playlistName = "QQ音乐喜欢备份"
         let added = store.syncSongs(unique, intoPlaylistNamed: playlistName)
         syncing = false
-        syncMessage = details.joined(separator: NSLocalizedString("，", comment: "")) + String(format: NSLocalizedString("；合计 %d 首", comment: ""), unique.count)
-        ToastCenter.shared.show(unique.isEmpty ? NSLocalizedString("没有获取到该平台的喜欢歌曲", comment: "") : String(format: NSLocalizedString("已同步 %d 首，新增 %d 首到本地歌单“%@”", comment: ""), unique.count, added, playlistName))
-    }
-
-    private func platformSongCount(_ platform: String, _ count: Int) -> String {
-        String(format: NSLocalizedString("%@ %d 首", comment: ""), NSLocalizedString(platform, comment: ""), count)
+        syncMessage = "已同步 \(unique.count) 首，新增 \(added) 首"
+        ToastCenter.shared.show(unique.isEmpty ? "未获取到 QQ 喜欢歌曲" : "已备份 \(unique.count) 首到本地歌单「\(playlistName)」")
     }
 }
 
@@ -313,71 +226,11 @@ private struct LocalPlaylistOrderSheet: View {
     }
 }
 
-fileprivate struct SyncPlatformPicker: View {
-    @Binding var selectedTargets: Set<LocalMusicSection.SyncTarget>
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
-
-    private var canConfirm: Bool {
-        selectedTargets.count >= 2
-    }
-
-    var body: some View {
-        BeansNavigationStack {
-            List {
-                Section {
-                    ForEach(LocalMusicSection.SyncTarget.allCases) { target in
-                        Toggle(isOn: Binding(
-                            get: { selectedTargets.contains(target) },
-                            set: { isSelected in
-                                if isSelected {
-                                    selectedTargets.insert(target)
-                                } else {
-                                    selectedTargets.remove(target)
-                                }
-                            }
-                        )) {
-                            Label(target.rawValue, systemImage: icon(for: target))
-                        }
-                    }
-                } header: {
-                    Text("同步平台")
-                } footer: {
-                    Text(LocalizedStringKey(canConfirm ? "所选平台的喜欢歌曲会合并到同一个本地歌单。" : "至少选择两个平台。"))
-                }
-            }
-            .navigationTitle("一键同步歌单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("开始同步", action: onConfirm)
-                        .disabled(!canConfirm)
-                }
-            }
-        }
-        .onAppear {
-            selectedTargets = []
-        }
-    }
-
-    private func icon(for target: LocalMusicSection.SyncTarget) -> String {
-        switch target {
-        case .netease: return "music.note"
-        case .qq: return "q.circle"
-        case .kugou: return "dog"
-        }
-    }
-}
-
 // MARK: - 本地歌单详情（播放全部 / 单曲播放 / 移除歌曲 / 添加歌曲）
 
 struct LocalPlaylistDetailSheet: View {
     @ObservedObject private var store = LocalLibraryStore.shared
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
@@ -542,7 +395,6 @@ struct LocalPlaylistDetailSheet: View {
         .sheet(isPresented: $showSearchAdd) {
             LocalSearchAddSheet(playlistID: playlistID)
                 .environmentObject(player)
-                .environmentObject(auth)
         }
         .alert("重命名歌单", isPresented: $showRename) {
             TextField("歌单名称", text: $renameText)
@@ -609,21 +461,17 @@ struct LocalPlaylistDetailSheet: View {
     }
 }
 
-// MARK: - 本地歌单搜索添加（网易云 / QQ 音乐）
+// MARK: - 本地歌单搜索添加（QQ 音乐）
 
 struct LocalSearchAddSheet: View {
     @ObservedObject private var store = LocalLibraryStore.shared
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var auth: AuthStore
     @Environment(\.dismiss) private var dismiss
 
     let playlistID: UUID
     @State private var keyword = ""
     @State private var results: [Song] = []
     @State private var searching = false
-    @State private var provider: SearchProvider = .netease
-    private var searchProviders: [SearchProvider] { platformPrefs.enabledSearchProviders }
     @State private var task: Task<Void, Never>?
 
     var body: some View {
@@ -648,13 +496,6 @@ struct LocalSearchAddSheet: View {
                     }
                 }
                 .padding(12)
-                Picker("平台", selection: $provider) {
-                    ForEach(searchProviders) { p in
-                        Text(LocalizedStringKey(p.rawValue)).tag(p)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12)
                 if searching {
                     Spacer()
                     ProgressView().tint(Color.beansAmber)
@@ -667,12 +508,13 @@ struct LocalSearchAddSheet: View {
                     Spacer()
                 } else {
                     List {
-                        ForEach(Array(results.enumerated()), id: \.element.identityKey) { index, song in
+                        ForEach(Array(results.enumerated()), id: \.element.identityKey) { _, song in
                             SongCell(song: song, glassRow: true) {
                                 store.addSong(song, to: playlistID)
                                 BeansHaptics.success()
                                 ToastCenter.shared.show("已加入本地歌单")
                             }
+                            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }
@@ -689,13 +531,6 @@ struct LocalSearchAddSheet: View {
             }
         }
         .modifier(BeansSheetModifier(detents: [.medium, .large], dragIndicator: true))
-        .onAppear {
-            provider = platformPrefs.ensureVisible(provider)
-        }
-        .onReceive(platformPrefs.changes) { _ in
-            let next = platformPrefs.ensureVisible(provider)
-            if next != provider { provider = next }
-        }
     }
 
     private func runSearch() {
@@ -706,15 +541,7 @@ struct LocalSearchAddSheet: View {
             searching = true
             defer { if !Task.isCancelled { searching = false } }
             do {
-                let songs: [Song]
-                switch provider {
-                case .netease:
-                    songs = try await NetEaseAPI.shared.search(keyword: trimmed, limit: 30)
-                case .qq:
-                    songs = try await QQMusicAPI.shared.searchSongs(keyword: trimmed)
-                case .kugou:
-                    songs = try await KugouMusicAPI.shared.searchSongs(keyword: trimmed)
-                }
+                let songs = try await QQMusicAPI.shared.searchSongs(keyword: trimmed)
                 guard !Task.isCancelled else { return }
                 results = songs
             } catch {

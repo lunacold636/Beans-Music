@@ -16,6 +16,7 @@ struct MiniPlayerView: View {
     var transitionNamespace: Namespace.ID?
     @State private var miniLyrics: [LyricLine] = []
     @State private var swipeOffset: CGFloat = 0
+    @State private var suppressTapAfterSwipe = false
     @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
@@ -25,7 +26,6 @@ struct MiniPlayerView: View {
     private var containerRadius: CGFloat { 22 }
     private var verticalPadding: CGFloat { 8 }
 
-    /// 二分查找当前播放到的歌词行（歌词按时间升序）
     private var currentLyricLine: LyricLine? {
         guard !miniLyrics.isEmpty else { return nil }
         var low = 0
@@ -45,10 +45,7 @@ struct MiniPlayerView: View {
 
     var body: some View {
         let _ = theme.accent
-        Button {
-            BeansHaptics.tap()
-            showPlayer = true
-        } label: {
+        HStack(spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
@@ -80,63 +77,67 @@ struct MiniPlayerView: View {
                         .truncationMode(.tail)
                         .animation(.easeInOut(duration: 0.25), value: currentLyricLine?.text)
                 }
-                Spacer(minLength: 8)
-                Button {
-                    BeansHaptics.tap()
-                    player.togglePlayPause()
-                } label: {
-                    PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 18)
-                        .foregroundStyle(Color.beansLabel)
-                        .frame(width: controlSize, height: controlSize)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GlassPressButtonStyle())
+                Spacer(minLength: 4)
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 10)
-            .padding(.vertical, verticalPadding)
-            .frame(minHeight: 60)
-            .offset(x: swipeOffset)
-            .background {
-                if presentation.showsCardSurface {
-                    // 普通底部浮层：保留卡片质感与阴影。
-                    BeansGlass(
-                        shape: RoundedRectangle(cornerRadius: containerRadius, style: .continuous),
-                        forceLiquid: false
-                    )
-                    .overlay {
-                        LinearGradient(
-                            colors: [.white.opacity(0.25), .clear, .white.opacity(0.05)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [.white.opacity(0.45), .white.opacity(0.08)],
-                                    startPoint: .top, endPoint: .bottom
-                                ),
-                                lineWidth: 0.8
-                            )
-                    }
-                } else {
-                    // 进入底栏 accessory 时不再叠一层卡片，交给系统/底栏容器去承载。
-                    RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
-                        .fill(.clear)
-                }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard !suppressTapAfterSwipe else { return }
+                BeansHaptics.tap()
+                showPlayer = true
             }
-            .clipShape(RoundedRectangle(cornerRadius: containerRadius, style: .continuous))
-            .shadow(color: presentation.showsCardSurface ? .black.opacity(0.16) : .clear, radius: 12, y: 6)
-            .scaleEffect(showPlayer ? 0.985 : 1)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showPlayer)
+
+            Button {
+                BeansHaptics.tap()
+                player.togglePlayPause()
+            } label: {
+                PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 18)
+                    .foregroundStyle(Color.beansLabel)
+                    .frame(width: controlSize, height: controlSize)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GlassPressButtonStyle())
         }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 16)
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
+        .padding(.vertical, verticalPadding)
+        .frame(minHeight: 60)
+        .offset(x: swipeOffset)
+        .background {
+            if presentation.showsCardSurface {
+                BeansGlass(
+                    shape: RoundedRectangle(cornerRadius: containerRadius, style: .continuous),
+                    forceLiquid: false
+                )
+                .overlay {
+                    LinearGradient(
+                        colors: [.white.opacity(0.25), .clear, .white.opacity(0.05)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.45), .white.opacity(0.08)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                }
+            } else {
+                RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
+                    .fill(.clear)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: containerRadius, style: .continuous))
+        .shadow(color: presentation.showsCardSurface ? .black.opacity(0.16) : .clear, radius: 12, y: 6)
+        .scaleEffect(showPlayer ? 0.985 : 1)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showPlayer)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 14)
                 .onChanged { value in
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    // 阻尼跟手位移，提示可左右滑切歌
+                    suppressTapAfterSwipe = true
                     swipeOffset = max(-36, min(36, value.translation.width * 0.35))
                 }
                 .onEnded { value in
@@ -145,12 +146,17 @@ struct MiniPlayerView: View {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                         swipeOffset = 0
                     }
-                    guard abs(dx) > 42, abs(dx) > abs(dy) * 1.2 else { return }
-                    BeansHaptics.medium()
-                    if dx < 0 {
-                        player.next()
-                    } else {
-                        player.previous()
+                    if abs(dx) > 36, abs(dx) > abs(dy) * 1.15 {
+                        suppressTapAfterSwipe = true
+                        BeansHaptics.medium()
+                        if dx < 0 {
+                            player.next()
+                        } else {
+                            player.previous()
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        suppressTapAfterSwipe = false
                     }
                 }
         )
@@ -166,42 +172,25 @@ struct MiniPlayerView: View {
         guard let song = player.currentSong else { return }
         let identity = song.identityKey
         var raw: String?
-        if song.source == .kugou, let hash = song.kugouHash {
-            raw = await KugouMusicAPI.shared.lyric(hash: hash, duration: song.duration)
-        } else if song.source == .qq, let mid = song.qqMid {
+        if let mid = song.qqMid {
             raw = try? await QQMusicAPI.shared.lyric(songmid: mid)
-        } else {
-            raw = try? await NetEaseAPI.shared.lyric(id: song.id)
         }
-        guard let raw else { return }
-        guard player.currentSong?.identityKey == identity else { return }
+        guard player.currentSong?.identityKey == identity, let raw else { return }
         miniLyrics = LyricParser.parse(raw)
     }
 }
 
 enum BeansNowPlayingTransitionID {
-    static let surface = "beans-now-playing-surface"
-}
-
-private struct BeansTransitionSourceModifier: ViewModifier {
-    let namespace: Namespace.ID?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let namespace, #available(iOS 18.0, *) {
-            content.matchedTransitionSource(
-                id: BeansNowPlayingTransitionID.surface,
-                in: namespace
-            )
-        } else {
-            content
-        }
-    }
+    static let surface = "beans.nowPlaying.surface"
 }
 
 private extension View {
     @ViewBuilder
     func transitionSource(in namespace: Namespace.ID?) -> some View {
-        modifier(BeansTransitionSourceModifier(namespace: namespace))
+        if #available(iOS 18.0, *), let namespace {
+            self.matchedTransitionSource(id: BeansNowPlayingTransitionID.surface, in: namespace)
+        } else {
+            self
+        }
     }
 }

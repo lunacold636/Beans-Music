@@ -6,7 +6,6 @@ struct PlayerView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var clock: PlaybackClock
-    @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var favorites: FavoritesStore
     @ObservedObject private var localLibrary = LocalLibraryStore.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -131,8 +130,7 @@ struct PlayerView: View {
     private let rateOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     private var downloadQualityOptions: [DownloadQuality] {
-        guard let song else { return DownloadQuality.allCases }
-        return DownloadQuality.supported(for: song.source)
+        DownloadQuality.allCases
     }
 
     /// 封面主色联动调色板：背景渐变 / 进度条 / 播放暂停键 / 功能按钮 / 歌词高亮等全部跟随封面主色。
@@ -373,14 +371,21 @@ struct PlayerView: View {
         Group {
             if showPlayerSettings {
                 Color.clear.ignoresSafeArea()
-            } else if coverPlayerStyle == .appleMusic {
+            } else {
                 ZStack {
                     ReferencePlaybackView(
                         song: song,
                         lyrics: lyrics,
                         showLyrics: $showLyrics,
+                        onClose: {
+                            closePlayer()
+                        },
                         onFavorite: {
                             guard let song else { return }
+                            Task {
+                                let ok = await favorites.toggle(song)
+                                if ok { BeansHaptics.select() }
+                            }
                             toggleLocalFavorite(song)
                         },
                         onQueue: {
@@ -429,91 +434,6 @@ struct PlayerView: View {
                             .padding(.top, 76)
                             .zIndex(80)
                             .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
-                    }
-                }
-            } else if coverPlayerStyle == .vinyl {
-                GeometryReader { geo in
-                    ZStack {
-                        background
-                            .ignoresSafeArea()
-
-                        content(geo: geo)
-
-                        controlDeck(bottomInset: geo.safeAreaInsets.bottom)
-                            .frame(maxWidth: .infinity)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-
-                        if layoutMode && coverPlayerStyle != .vinyl {
-                            layoutToolbar
-                                .contentShape(Rectangle())
-                                .frame(maxWidth: .infinity)
-                                .frame(maxHeight: .infinity, alignment: .top)
-                                .padding(.top, 54)
-                                .transition(.opacity)
-                        }
-
-                        if showMoreActions {
-                            Color.black.opacity(0.001)
-                                .ignoresSafeArea()
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.9)) {
-                                        showMoreActions = false
-                                    }
-                                }
-                                .zIndex(70)
-
-                            playerMoreActionsPanel
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                                .padding(.top, 76)
-                                .zIndex(80)
-                                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
-                        }
-                    }
-                }
-            } else {
-                GeometryReader { geo in
-                    ZStack {
-                        background
-                            .ignoresSafeArea()
-
-                        VStack(spacing: 0) {
-                            headerBar
-                            content(geo: geo)
-                        }
-                        .foregroundStyle(palette.text)
-
-                        controlDeck(bottomInset: geo.safeAreaInsets.bottom)
-                            .frame(maxWidth: .infinity)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-
-                        // 布局编辑工具栏：组件选择 + X/Y/Z 滑杆 + 恢复默认 + 完成
-                        if layoutMode {
-                            layoutToolbar
-                                .contentShape(Rectangle())
-                                .frame(maxWidth: .infinity)
-                                .frame(maxHeight: .infinity, alignment: .top)
-                                .padding(.top, 54)
-                                .transition(.opacity)
-                        }
-
-                        if showMoreActions {
-                            Color.black.opacity(0.001)
-                                .ignoresSafeArea()
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.9)) {
-                                        showMoreActions = false
-                                    }
-                                }
-                                .zIndex(70)
-
-                            playerMoreActionsPanel
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                                .padding(.top, 76)
-                                .zIndex(80)
-                                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
-                        }
                     }
                 }
             }
@@ -593,12 +513,6 @@ struct PlayerView: View {
                 .environmentObject(theme)
         }
         .sheet(isPresented: $showSleepTimer) { SleepTimerSheet().environmentObject(player) }
-        .sheet(isPresented: $showAddToPlaylist) {
-            if let song {
-                AddToPlaylistSheet(song: song)
-                    .environmentObject(auth)
-            }
-        }
         .sheet(isPresented: $showComments) {
             if let song {
                 CommentsSheet(song: song)
@@ -630,7 +544,7 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $showArtistHome) {
             if !pickedArtistName.isEmpty {
-                ArtistHomeSheet(artistName: pickedArtistName, artistSource: song?.source ?? .netease)
+                ArtistHomeSheet(artistName: pickedArtistName, artistSource: .qq)
                     .environmentObject(player)
             }
         }
@@ -646,7 +560,7 @@ struct PlayerView: View {
         }
         .confirmationDialog("下载《\(song?.name ?? "当前歌曲")》", isPresented: $showDownloadPicker, titleVisibility: .visible) {
             ForEach(downloadQualityOptions) { quality in
-                Button(quality.label) {
+                Button(quality.displayName) {
                     Task { await downloadCurrent(quality) }
                 }
             }
@@ -2783,28 +2697,20 @@ struct PlayerView: View {
         return [text]
     }
 
-    /// 各平台歌曲链接（网易云 / QQ音乐 / 酷狗音乐）
+    /// QQ 音乐歌曲分享链接
     private func shareURL(for song: Song) -> URL? {
-        switch song.source {
-        case .netease:
-            return URL(string: "https://music.163.com/#/song?id=\(song.id)")
-        case .qq:
-            if let mid = song.qqMid, !mid.isEmpty {
-                return URL(string: "https://y.qq.com/n/ryqq/songDetail/\(mid)")
-            }
-            let encoded = song.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? song.name
-            return URL(string: "https://y.qq.com/n/ryqq/search?w=\(encoded)")
-        case .kugou:
-            let encoded = song.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? song.name
-            return URL(string: "https://www.kugou.com/yy/html/search.html#searchType=song&searchKeyWord=\(encoded)")
+        if let mid = song.qqMid, !mid.isEmpty {
+            return URL(string: "https://y.qq.com/n/ryqq/songDetail/\(mid)")
         }
+        let encoded = song.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? song.name
+        return URL(string: "https://y.qq.com/n/ryqq/search?w=\(encoded)")
     }
 
     // MARK: - 下载
 
     private func downloadCurrent(_ quality: DownloadQuality) async {
         guard let song else { return }
-        UserDefaults.standard.set(quality.rawValue, forKey: ThirdPartyAudioQuality.downloadStorageKey)
+        UserDefaults.standard.set(quality.rawValue, forKey: BeansAudioQuality.downloadStorageKey)
         BeansHaptics.medium()
         ToastCenter.shared.show("开始下载：\(song.name)（\(quality.displayName)）")
         let result = await DownloadManager.shared.download(song: song, quality: quality)
@@ -2927,17 +2833,8 @@ struct PlayerView: View {
             guard self.song?.identityKey == identity else { return }
             self.lyrics = parsed
         }
-        if song.source == .kugou, let hash = song.kugouHash {
-            let raw = await KugouMusicAPI.shared.lyric(hash: hash, duration: song.duration)
+        if let mid = song.qqMid, let raw = try? await QQMusicAPI.shared.lyric(songmid: mid) {
             apply(LyricParser.parse(raw))
-        } else if song.source == .qq, let mid = song.qqMid {
-            if let raw = try? await QQMusicAPI.shared.lyric(songmid: mid) {
-                apply(LyricParser.parse(raw))
-            }
-        } else {
-            if let (lrc, tlyric) = try? await NetEaseAPI.shared.lyricWithTranslation(id: song.id) {
-                apply(LyricParser.parse(lrc ?? "", translationRaw: tlyric))
-            }
         }
     }
 
@@ -4420,7 +4317,7 @@ struct PlayerSettingsSheet: View {
             }
             Divider().opacity(0.5)
             settingToggle("显示歌词翻译", isOn: $lyricTranslation,
-                          caption: "当前播放歌词下方显示译文（网易云 tlyric）")
+                          caption: "当前播放歌词下方显示译文")
         }
     }
 
