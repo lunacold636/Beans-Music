@@ -3,1128 +3,6 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
-/// 自动下载新版 IPA 的结果
-enum DownloadOutcome {
-    case success(fileName: String)
-    case failure(message: String)
-}
-
-struct ProfileView: View {
-    @EnvironmentObject private var theme: ThemeStore
-    @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var player: PlayerManager
-    @AppStorage("beans.themeMode") private var themeModeRaw = BeansThemeMode.system.rawValue
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
-    @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = false
-    @AppStorage("beans.pauseHomeRendering") private var homeRenderingPaused = false
-
-    @State private var showHistory = false
-
-    /// 统一账号登录面板（网易云 + QQ 音乐整合）
-    @State private var showAccountHub = false
-    /// 设置页（外观 + 歌词翻译等）
-    @State private var showSettings = false
-    @State private var showSectionSort = false
-    /// 我的界面板块顺序（账号 / 关于，可自定义）
-    @State private var profileOrder = SectionOrderStore.load(SectionOrderStore.profileKey, defaults: SectionOrderStore.profileDefaults)
-    /// 手动检查更新
-    @State private var checkingUpdate = false
-    @State private var updateResult: UpdateChecker.CheckResult?
-    @State private var showUpdateResult = false
-    /// 自动下载新版 IPA
-    @ObservedObject private var ipaDownloader = IPADownloader.shared
-    @State private var showDownloadOverlay = false
-    @State private var downloadOutcome: DownloadOutcome?
-    @State private var showDownloadOutcome = false
-    @State private var pendingUpdateInfo: UpdateChecker.ReleaseInfo?
-    @State private var updateShareFile: ShareFileItem?
-    @State private var updateShareFileURL: URL?
-    @State private var didRefreshProfileAccount = false
-    @State private var donationExpanded = false
-    @State private var showWeChatOpenError = false
-    @ObservedObject private var qqAuth = QQMusicAuth.shared
-    @ObservedObject private var kugouAuth = KugouMusicAuth.shared
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
-    @AppStorage("beans.language") private var languageRaw = AppLanguage.chinese.rawValue
-
-    private var themeMode: BeansThemeMode {
-        BeansThemeMode(rawValue: themeModeRaw) ?? .system
-    }
-
-    private var isNativeClean: Bool {
-        BeansUIStyle(rawValue: uiStyleRaw) == .nativeClean
-    }
-
-    private var isEnglish: Bool { languageRaw == AppLanguage.english.rawValue }
-
-    private var displayPlatformSummary: String {
-        if !isEnglish { return platformPrefs.summaryText }
-        return platformPrefs.enabledSearchProviders.map { provider in
-            switch provider {
-            case .netease: return "NetEase Cloud Music"
-            case .qq: return "QQ Music"
-            case .kugou: return "Kugou Music"
-            }
-        }.joined(separator: " / ")
-    }
-
-    private var appVersionText: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2"
-        return "Beans Music · \(ver)"
-    }
-
-    /// 登录状态的合并提示（展示各平台真实昵称）
-    private var accountStatusLine: String {
-        var parts: [String] = []
-        if platformPrefs.isEnabled(SearchProvider.netease), auth.isLoggedIn {
-            if let nick = auth.user?.nickname, !nick.isEmpty {
-                parts.append("网易云音乐 \(nick)")
-            } else {
-                parts.append("网易云音乐 UID \(auth.user?.uid ?? 0)")
-            }
-        }
-        if platformPrefs.isEnabled(SearchProvider.qq), qqAuth.isLoggedIn {
-                parts.append(qqAuth.nickname.isEmpty ? (isEnglish ? "QQ Music Logged In" : "QQ 已登录") : qqAuth.nickname)
-        }
-        if platformPrefs.isEnabled(SearchProvider.kugou), kugouAuth.isLoggedIn {
-                parts.append(kugouAuth.nickname.isEmpty ? (isEnglish ? "Kugou Music Logged In" : "酷狗已登录") : kugouAuth.nickname)
-        }
-        if parts.isEmpty {
-            return isEnglish ? "Sign in to sync \(displayPlatformSummary) playlists" : "登录后可同步 \(platformPrefs.summaryText) 歌单"
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private var hasVisibleAccountLogin: Bool {
-        (platformPrefs.isEnabled(SearchProvider.netease) && auth.isLoggedIn)
-            || (platformPrefs.isEnabled(SearchProvider.qq) && qqAuth.isLoggedIn)
-            || (platformPrefs.isEnabled(SearchProvider.kugou) && kugouAuth.isLoggedIn)
-    }
-
-    /// 顶部标题 + 右上角设置齿轮
-    private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("我的")
-                    .font(BeansFont.appFont(30, .bold))
-                    .foregroundStyle(Color.beansLabel)
-            Text(isEnglish ? "\(displayPlatformSummary) account and appearance settings" : "\(platformPrefs.summaryText) 账号与外观设置")
-                    .font(BeansFont.appFont(13))
-                    .foregroundStyle(Color.beansComment)
-            }
-            Spacer()
-            HStack(spacing: 10) {
-                if !homeHeaderHideSort {
-                    GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: isNativeClean) {
-                        BeansHaptics.tap()
-                        showSectionSort = true
-                    }
-                }
-                GlassIconButton(systemName: "gearshape.fill", forceLiquid: true) {
-                    BeansHaptics.tap()
-                    homeRenderingPaused = true
-                    showSettings = true
-                }
-            }
-        }
-        .padding(.top, 8)
-    }
-
-    private var appleHeader: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center) {
-                Text("我的")
-                    .font(BeansFont.appFont(38, .bold))
-                    .foregroundStyle(Color.beansLabel)
-                Spacer(minLength: 12)
-                if !homeHeaderHideSort {
-                    GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: isNativeClean) {
-                        BeansHaptics.tap()
-                        showSectionSort = true
-                    }
-                }
-                GlassIconButton(systemName: "gearshape", forceLiquid: true) {
-                    BeansHaptics.tap()
-                    homeRenderingPaused = true
-                    showSettings = true
-                }
-            }
-            Text(LocalizedStringKey(accountStatusLine))
-                .font(BeansFont.appFont(12, .medium))
-                .foregroundStyle(Color.beansComment)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .truncationMode(.tail)
-            Rectangle()
-                .fill(Color.beansLabel.opacity(0.10))
-                .frame(height: 1)
-        }
-        .padding(.top, 4)
-    }
-
-    var body: some View {
-        let _ = theme.accent
-        ZStack {
-            // 页面背景：同步开启时显示壁纸/背景色，否则默认氛围渐变
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
-            // 实例级 UITabBar 清透风格（固定全透明，无需调节）
-            TabBarAppearanceConfigurator()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: isNativeClean ? 26 : 22) {
-                    if isNativeClean {
-                        appleHeader
-                    } else {
-                        header
-                    }
-                    // 板块按用户自定义顺序渲染（可拖拽排序）
-                    ForEach(profileOrder, id: \.self) { key in
-                        switch key {
-                        case "账号":
-                            userCard
-                        case "关于":
-                            EmptyView()
-                        default:
-                            EmptyView()
-                        }
-                    }
-                    // 更新入口固定放在“我的”页面最底部，避免被板块排序隐藏。
-                    updateLinkCard
-                    communityCard
-                    donationCard
-                    profileVersionFooter
-                }
-                .padding(.horizontal, isNativeClean ? 24 : 16)
-                .padding(.top, isNativeClean ? 14 : 8)
-                .padding(.bottom, 190)
-                .frame(maxWidth: 860)
-                .frame(maxWidth: .infinity)
-            }
-            .beansScrollIndicatorsHidden()
-        }
-        .task {
-            guard !didRefreshProfileAccount else { return }
-            didRefreshProfileAccount = true
-            await auth.refreshAccount()
-            if qqAuth.isLoggedIn {
-                await qqAuth.fetchVIPStatus()
-            }
-        }
-        .background {
-            HighRefreshConfigurator()
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
-        .alert("无法打开微信", isPresented: $showWeChatOpenError) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text("请使用微信扫描上方二维码完成赞助。")
-        }
-        .sheet(isPresented: $showHistory) {
-            HistoryView()
-                .environmentObject(player)
-                .environmentObject(auth)
-                .environmentObject(theme)
-        }
-        .sheet(isPresented: $showAccountHub) {
-            AccountHubSheet()
-                .environmentObject(auth)
-                .environmentObject(theme)
-        }
-        .fullScreenCover(isPresented: $showSettings) {
-            SettingsView()
-                .environmentObject(theme)
-                .environmentObject(player)
-                .ignoresSafeArea(.all)
-        }
-        .sheet(isPresented: $showSectionSort) {
-            SectionOrderSheet(
-                title: "我的板块排序",
-                sections: SectionOrderStore.profileDefaults,
-                order: $profileOrder,
-                platformOrder: Binding(
-                    get: { platformPrefs.orderedRaw },
-                    set: { platformPrefs.orderedRaw = $0 }
-                )
-            )
-                .onDisappear { SectionOrderStore.save(SectionOrderStore.profileKey, profileOrder) }
-        }
-        .sheet(item: $updateShareFile, onDismiss: cleanupUpdateShareFile) { item in
-            ShareSheet(items: [item.url])
-        }
-        .alert("检查更新", isPresented: $showUpdateResult, presenting: updateResult) { result in
-            switch result {
-            case .update(let info):
-                Button("立即更新") { UIApplication.shared.open(info.htmlURL) }
-                Button("取消", role: .cancel) {}
-            case .upToDate:
-                Button("好", role: .cancel) {}
-            case .failed:
-                Button("好", role: .cancel) {}
-            }
-        } message: { result in
-            switch result {
-            case .update(let info):
-                Text("发现新版本 \(info.version)，是否前往 GitHub 下载更新？")
-            case .upToDate:
-                Text("当前已是最新版本 \(UpdateChecker.currentVersion)")
-            case .failed:
-                Text("检查失败，请检查网络后重试")
-            }
-        }
-        .overlay {
-            if showDownloadOverlay { downloadProgressOverlay }
-        }
-        .alert("下载新版", isPresented: $showDownloadOutcome, presenting: downloadOutcome) { outcome in
-            switch outcome {
-            case .success:
-                Button("好", role: .cancel) {}
-            case .failure:
-                Button("好", role: .cancel) {}
-                Button("前往更新页") {
-                    if let info = pendingUpdateInfo {
-                        UIApplication.shared.open(info.htmlURL)
-                    }
-                }
-            }
-        } message: { outcome in
-            switch outcome {
-            case .success(let fileName):
-                Text("新版 IPA 已下载完成，但未能打开分享面板。\n文件名：\(fileName)")
-            case .failure(let message):
-                Text("下载失败：\(message)")
-            }
-        }
-    }
-
-    /// 下载进度浮层（居中卡片，兼容所有系统版本）
-    private var downloadProgressOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea()
-            VStack(spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Color.beansHighlight)
-                    Text("正在下载新版 IPA")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                }
-                if ipaDownloader.progress >= 0 {
-                    ProgressView(value: ipaDownloader.progress)
-                        .progressViewStyle(.linear)
-                        .tint(Color.beansAmber)
-                    Text("\(Int(ipaDownloader.progress * 100))%")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                } else {
-                    ProgressView()
-                        .tint(Color.beansAmber)
-                    Text("正在获取更新…")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                }
-                EmptyView()
-            }
-            .padding(22)
-            .frame(maxWidth: 300)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            }
-            .beansCardShadow(radius: 12, y: 6)
-            .padding(32)
-        }
-        .transition(.opacity)
-    }
-
-    private var userCard: some View {
-        VStack(spacing: 16) {
-            Button {
-                BeansHaptics.tap()
-                // 统一账号面板：网易云 + QQ 音乐登录整合在一起
-                showAccountHub = true
-            } label: {
-                HStack(spacing: 14) {
-                    // 头像：主题渐变描边环
-                    AsyncImage(url: auth.user?.avatarURL) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(Color.beansComment)
-                        }
-                    }
-                    .frame(width: 64, height: 64)
-                    .clipShape(Circle())
-                    .background(Color.beansGlassFill, in: Circle())
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(auth.user?.nickname ?? (auth.isLoggedIn ? (isEnglish ? "NetEase Cloud Music Logged In" : "网易云音乐已登录") : (isEnglish ? "Guest · Tap to Sign In" : "免登录 · 点击登录")))
-                                .font(BeansFont.appFont(20, .bold))
-                                .foregroundStyle(Color.beansLabel)
-                                .lineLimit(1)
-                            if auth.isLoggedIn, let badge = auth.user?.vipBadge {
-                                VIPBadgeView(text: badge)
-                            }
-                        }
-                        Text(accountStatusLine)
-                            .font(BeansFont.appFont(12, .regular, .monospaced))
-                            .foregroundStyle(Color.beansComment)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.7))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if (platformPrefs.isEnabled(SearchProvider.netease) && auth.isLoggedIn)
-                || (platformPrefs.isEnabled(SearchProvider.qq) && qqAuth.isLoggedIn)
-                || (platformPrefs.isEnabled(SearchProvider.kugou) && kugouAuth.isLoggedIn) {
-                platformStatusRow
-            }
-        }
-        .padding(16)
-        .background {
-                        BeansGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-        .beansCardShadow(radius: 10, y: 4)
-    }
-
-    /// 每个登录平台单独展示登录成功状态（网易云 / QQ 音乐）
-    private var platformStatusRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if platformPrefs.isEnabled(SearchProvider.netease), auth.isLoggedIn {
-                platformChip(imageName: "BrandNetease", name: "网易云音乐", status: auth.user?.nickname ?? "已登录", badge: auth.user?.vipBadge)
-            }
-            if platformPrefs.isEnabled(SearchProvider.qq), qqAuth.isLoggedIn {
-                platformChip(imageName: "BrandQQ", name: "QQ 音乐", status: qqAuth.nickname.isEmpty ? "已登录" : qqAuth.nickname, badge: qqAuth.vipBadge)
-            }
-            if platformPrefs.isEnabled(SearchProvider.kugou), kugouAuth.isLoggedIn {
-                platformChip(imageName: "BrandKugou", name: "酷狗音乐", status: kugouAuth.nickname.isEmpty ? "已登录" : kugouAuth.nickname, badge: kugouAuth.vipBadge)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func platformChip(imageName: String, name: String, status: String, badge: String?) -> some View {
-        HStack(spacing: 6) {
-            Image(imageName)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 16, height: 16)
-            Text(name)
-                .font(BeansFont.appFont(12, .semibold))
-                .foregroundStyle(Color.beansLabel)
-            Text(status)
-                .font(BeansFont.appFont(11))
-                .foregroundStyle(Color.beansComment)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            if let badge {
-                VIPBadgeView(text: badge)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background { BeansSurface(shape: Capsule()) }
-    }
-
-
-
-    /// 壁纸格子：点击应用为当前背景；使用中的壁纸显示主题色边框+勾选；右上角删除
-    private func wallpaperCell(path: String) -> some View {
-        let isActive = path == theme.backgroundImagePath
-        return ZStack(alignment: .topTrailing) {
-            Button {
-                BeansHaptics.tap()
-                theme.applyWallpaper(at: path)
-            } label: {
-                Group {
-                    if let img = BeansImageFileCache.image(at: path) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color.beansGlassFill
-                    }
-                }
-                .frame(height: 108)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(alignment: .bottomTrailing) {
-                    if isActive {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(Color.beansAmber)
-                            .background { BeansSurface(shape: Circle()) }
-                            .padding(5)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                BeansHaptics.medium()
-                theme.deleteWallpaper(at: path)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.beansComment)
-                    .frame(width: 28, height: 28)
-                    .background { BeansSurface(shape: Circle()) }
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .padding(6)
-            }
-            .buttonStyle(.plain)
-            .zIndex(2)
-        }
-    }
-
-    /// 功能宫格：常用功能统一整合排版
-    private var featuresGrid: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "我的功能")
-            VStack(spacing: 12) {
-                featureCell(icon: "clock.arrow.circlepath", title: "播放历史", subtitle: String(format: NSLocalizedString("最近播放 %d 首", comment: ""), player.history.count)) {
-                    showHistory = true
-                }
-                featureCell(icon: hasVisibleAccountLogin ? "checkmark.seal.fill" : "globe", title: isEnglish ? "Accounts and Sign-in" : "账号与登录", subtitle: hasVisibleAccountLogin ? accountStatusLine : (isEnglish ? "Sign in to \(displayPlatformSummary)" : "登录 \(platformPrefs.summaryText)")) {
-                    BeansHaptics.tap()
-                    showAccountHub = true
-                }
-            }
-        }
-    }
-
-    private func featureCell(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button {
-            BeansHaptics.tap()
-            action()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.beansAmber)
-                    .frame(width: 34, height: 34)
-                    .background(Color.beansGlassFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LocalizedStringKey(title))
-                        .font(BeansFont.appFont(14, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.82)
-                    Text(subtitle)
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.78)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(12)
-            .background {
-                                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-    }
-
-    private func startAutoDownload(info: UpdateChecker.ReleaseInfo, assetURL: URL) {
-        showDownloadOverlay = true
-        Task {
-            do {
-                let url = try await ipaDownloader.download(assetURL: assetURL, version: info.version)
-                await MainActor.run {
-                    showDownloadOverlay = false
-                    updateShareFileURL = url
-                    updateShareFile = ShareFileItem(url: url)
-                }
-            } catch {
-                await MainActor.run {
-                    showDownloadOverlay = false
-                    downloadOutcome = .failure(message: error.localizedDescription)
-                    showDownloadOutcome = true
-                }
-            }
-        }
-    }
-
-    private func cleanupUpdateShareFile() {
-        guard let url = updateShareFileURL else { return }
-        try? FileManager.default.removeItem(at: url)
-        updateShareFile = nil
-        updateShareFileURL = nil
-    }
-
-    /// 更新地址 + 检查更新（GitHub 项目，可点击交互）
-    private var updateLinkCard: some View {
-        VStack(spacing: 0) {
-            Button {
-                BeansHaptics.tap()
-                if let url = URL(string: "https://github.com/XIaodou0416/Beans-Music") {
-                    UIApplication.shared.open(url)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.beansHighlight)
-                        .frame(width: 26)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("更新地址")
-                            .font(BeansFont.appFont(14, .semibold))
-                            .foregroundStyle(Color.beansLabel)
-                        Text("GitHub：XIaodou0416/Beans-Music")
-                            .font(BeansFont.appFont(11))
-                            .foregroundStyle(Color.beansComment)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.beansComment)
-                }
-                .padding(16)
-            }
-            .buttonStyle(.plain)
-
-            Divider()
-                .overlay(Color.beansComment.opacity(0.16))
-                .padding(.horizontal, 16)
-
-            Button {
-                BeansHaptics.tap()
-                guard !checkingUpdate else { return }
-                checkingUpdate = true
-                Task {
-                    let result = await UpdateChecker.checkNow()
-                    await MainActor.run {
-                        checkingUpdate = false
-                        updateResult = result
-                        if case .update(let info) = result {
-                            pendingUpdateInfo = info
-                            if let assetURL = info.assetURL {
-                                startAutoDownload(info: info, assetURL: assetURL)
-                            } else {
-                                showUpdateResult = true
-                            }
-                        } else {
-                            showUpdateResult = true
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: checkingUpdate ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.beansHighlight)
-                        .frame(width: 26)
-                        .rotationEffect(.degrees(checkingUpdate ? 360 : 0))
-                        .animation(checkingUpdate ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: checkingUpdate)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(checkingUpdate ? "正在检查…" : "检查更新")
-                            .font(BeansFont.appFont(14, .semibold))
-                            .foregroundStyle(Color.beansLabel)
-                    }
-                    Spacer()
-                }
-                .padding(16)
-            }
-            .buttonStyle(.plain)
-            .disabled(checkingUpdate)
-        }
-        .background {
-            BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .beansCardShadow(radius: 9, y: 3)
-    }
-
-    /// 我的页底部交流群入口
-    private var communityCard: some View {
-        Button {
-            BeansHaptics.tap()
-            if let url = URL(string: "https://t.me/+k8oYhsIU4sgzOTM1") {
-                UIApplication.shared.open(url)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "person.2.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.beansHighlight)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("交流群")
-                        .font(BeansFont.appFont(14, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    Text("点击跳转 Telegram")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                }
-                Spacer()
-                Image(systemName: "arrow.up.forward.app")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.beansComment)
-            }
-            .padding(16)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            }
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.98))
-        .beansCardShadow(radius: 9, y: 3)
-    }
-
-    private var profileVersionFooter: some View {
-        Text(appVersionText)
-            .font(BeansFont.appFont(11))
-            .foregroundStyle(Color.beansComment.opacity(0.7))
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 2)
-    }
-
-    /// 我的页底部赞助入口与赞助排行榜
-    private var donationCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Button {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                    donationExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "heart.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Color.beansAmber)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("自愿赞助")
-                            .font(BeansFont.appFont(16, .bold))
-                            .foregroundStyle(Color.beansLabel)
-                        Text(donationExpanded ? "点击收起赞助信息" : "点击展开赞助信息")
-                            .font(BeansFont.appFont(11))
-                            .foregroundStyle(Color.beansComment)
-                    }
-                    Spacer()
-                    Image(systemName: donationExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.beansComment)
-                }
-            }
-            .buttonStyle(.plain)
-
-            if donationExpanded {
-                Image("DonationQR")
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: 300)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.beansComment.opacity(0.14), lineWidth: 0.8)
-                }
-
-                Button {
-                    openWeChatPayment()
-                } label: {
-                    Label("打开微信", systemImage: "arrow.up.forward.app")
-                        .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Color.beansAmber.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(GlassPressButtonStyle(scale: 0.98))
-
-                VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("赞助人员")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    Spacer()
-                    Text("按金额排序")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                }
-
-                ForEach(displayedDonors.indices, id: \.self) { index in
-                    let donor = displayedDonors[index]
-                    HStack(spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(BeansFont.appFont(13, .bold))
-                            .foregroundStyle(index == 0 ? Color.beansAmber : Color.beansComment)
-                            .frame(width: 24, height: 24)
-                            .background(
-                                (index == 0 ? Color.beansAmber : Color.beansComment).opacity(index == 0 ? 0.16 : 0.08),
-                                in: Circle()
-                            )
-                        Text(donor.name)
-                            .font(BeansFont.appFont(13, .medium))
-                            .foregroundStyle(Color.beansLabel)
-                        Spacer()
-                        Text(String(format: "¥ %.2f", donor.amount))
-                            .font(BeansFont.appFont(13, .semibold))
-                            .foregroundStyle(index == 0 ? Color.beansAmber : Color.beansLabel)
-                    }
-                    if index < displayedDonors.count - 1 {
-                        Divider().overlay(Color.beansComment.opacity(0.12))
-                    }
-                }
-                }
-            }
-        }
-        .padding(16)
-        .background {
-            BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .beansCardShadow(radius: 9, y: 3)
-    }
-
-    private func openWeChatPayment() {
-        guard let paymentURL = URL(string: "wxp://f2f03Cvy7dWnLLRbIhQJqY-MxVACiIS4JBNSui8VmUk3_Qg") else {
-            showWeChatOpenError = true
-            return
-        }
-
-        UIApplication.shared.open(paymentURL, options: [:]) { opened in
-            guard !opened, let weChatURL = URL(string: "weixin://") else { return }
-            UIApplication.shared.open(weChatURL, options: [:]) { openedWeChat in
-                if !openedWeChat {
-                    showWeChatOpenError = true
-                }
-            }
-        }
-    }
-
-    private var displayedDonors: [Donor] {
-        Self.donors
-    }
-
-    private struct Donor {
-        let name: String
-        let amount: Double
-    }
-
-    private static let donors: [Donor] = [
-        Donor(name: "WeChat", amount: 26.66),
-        Donor(name: "Aert", amount: 8.88),
-        Donor(name: "wxx", amount: 5),
-        Donor(name: "！", amount: 3),
-    ]
-}
-
-// MARK: - 交流群二维码
-
-struct CommunityQRSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        BeansNavigationStack {
-            ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
-                VStack(spacing: 18) {
-                    Image("CommunityQR")
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .padding(12)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .strokeBorder(Color.beansComment.opacity(0.16), lineWidth: 0.8)
-                        }
-                        .padding(.horizontal, 24)
-                    Text("扫码加入交流群")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    Text("如二维码过期，可在 GitHub 或更新说明中获取最新入口")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 30)
-                }
-                .padding(.vertical, 22)
-            }
-            .navigationTitle("交流群")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .modifier(BeansSheetModifier(detents: [.medium, .large]))
-    }
-}
-
-// MARK: - 统一账号登录面板（网易云 + QQ 音乐整合）
-
-struct AccountHubSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
-    @EnvironmentObject private var auth: AuthStore
-    @ObservedObject private var qqAuth = QQMusicAuth.shared
-    @ObservedObject private var kugouAuth = KugouMusicAuth.shared
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
-    @AppStorage("beans.language") private var languageRaw = AppLanguage.chinese.rawValue
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var showNeteaseLogin = false
-    @State private var showQQLogin = false
-    @State private var showKugouLogin = false
-    @State private var confirmNeteaseLogout = false
-    @State private var confirmQQLogout = false
-    @State private var confirmKugouLogout = false
-
-    private var isEnglish: Bool { languageRaw == AppLanguage.english.rawValue }
-    private var displayPlatformSummary: String {
-        if !isEnglish { return platformPrefs.summaryText }
-        return platformPrefs.enabledSearchProviders.map { provider in
-            switch provider {
-            case .netease: return "NetEase Cloud Music"
-            case .qq: return "QQ Music"
-            case .kugou: return "Kugou Music"
-            }
-        }.joined(separator: " / ")
-    }
-
-    var body: some View {
-        BeansNavigationStack {
-            ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeader(title: "账号")
-                        if platformPrefs.isEnabled(SearchProvider.netease) { neteaseCard }
-                        if platformPrefs.isEnabled(SearchProvider.qq) { qqCard }
-                        if platformPrefs.isEnabled(SearchProvider.kugou) { kugouCard }
-                        Text(isEnglish ? "Sign in to \(displayPlatformSummary) to sync playlists and improve playback availability" : "\(platformPrefs.summaryText) 登录后可同步歌单并提升可播成功率")
-                            .font(BeansFont.appFont(11))
-                            .foregroundStyle(Color.beansComment)
-                            .padding(.horizontal, 4)
-                    }
-                    .padding(16)
-                }
-                .beansScrollIndicatorsHidden()
-            }
-            .navigationTitle("账号登录")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .sheet(isPresented: $showNeteaseLogin) {
-            LoginView()
-                .environmentObject(auth)
-                .environmentObject(theme)
-        }
-        .sheet(isPresented: $showQQLogin) {
-            QQLoginSheet()
-                .environmentObject(theme)
-        }
-        .sheet(isPresented: $showKugouLogin) {
-            KugouLoginSheet()
-                .environmentObject(theme)
-        }
-        .confirmationDialog("退出网易云登录？", isPresented: $confirmNeteaseLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) {
-                auth.logout()
-                WebLoginDataCleaner.clearNetEase()
-                ToastCenter.shared.show("已退出网易云账号")
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog("退出 QQ 音乐？", isPresented: $confirmQQLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) {
-                qqAuth.logout()
-                WebLoginDataCleaner.clearQQMusic()
-                ToastCenter.shared.show("已退出 QQ 音乐")
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog("退出酷狗音乐？", isPresented: $confirmKugouLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) {
-                kugouAuth.logout()
-                WebLoginDataCleaner.clearKugou()
-                ToastCenter.shared.show("已退出酷狗音乐")
-            }
-            Button("取消", role: .cancel) {}
-        }
-    }
-
-    /// 网易云账号卡片
-    private var neteaseCard: some View {
-        Button {
-            BeansHaptics.tap()
-            if auth.isLoggedIn { confirmNeteaseLogout = true } else { showNeteaseLogin = true }
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(.white.opacity(0.06))
-                        .frame(width: 48, height: 48)
-                    Image("BrandNetease")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("网易云音乐")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    HStack(spacing: 6) {
-                        Group {
-                            if auth.isLoggedIn {
-                                Text(auth.user?.nickname ?? NSLocalizedString("已登录", comment: ""))
-                            } else {
-                                Text(LocalizedStringKey("未登录 · 扫码登录同步歌单"))
-                            }
-                        }
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        if auth.isLoggedIn, let badge = auth.user?.vipBadge {
-                            VIPBadgeView(text: badge)
-                        }
-                    }
-                }
-                Spacer()
-                Text(auth.isLoggedIn ? "退出" : "登录")
-                    .font(BeansFont.appFont(13, .medium))
-                    .foregroundStyle(auth.isLoggedIn ? Color.red : Color.beansAmber)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background { BeansSurface(shape: Capsule()) }
-            }
-            .padding(14)
-            .background {
-                                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-    }
-
-    /// QQ 音乐账号卡片
-    private var qqCard: some View {
-        Button {
-            BeansHaptics.tap()
-            if qqAuth.isLoggedIn { confirmQQLogout = true } else { showQQLogin = true }
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(.white.opacity(0.06))
-                        .frame(width: 48, height: 48)
-                    Image("BrandQQ")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("QQ 音乐")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    HStack(spacing: 6) {
-                        Group {
-                            if qqAuth.isLoggedIn {
-                                Text(qqAuth.nickname.isEmpty ? NSLocalizedString("已登录", comment: "") : qqAuth.nickname)
-                            } else {
-                                Text(LocalizedStringKey("未登录 · 网页 / 扫码 / Cookie 登录"))
-                            }
-                        }
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        if qqAuth.isLoggedIn, let badge = qqAuth.vipBadge {
-                            VIPBadgeView(text: badge)
-                        }
-                    }
-                }
-                Spacer()
-                Text(qqAuth.isLoggedIn ? "退出" : "登录")
-                    .font(BeansFont.appFont(13, .medium))
-                    .foregroundStyle(qqAuth.isLoggedIn ? Color.red : Color.beansAmber)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background { BeansSurface(shape: Capsule()) }
-            }
-            .padding(14)
-            .background {
-                                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-    }
-
-    private var kugouCard: some View {
-        Button {
-            BeansHaptics.tap()
-            if kugouAuth.isLoggedIn { confirmKugouLogout = true } else { showKugouLogin = true }
-        } label: {
-            HStack(spacing: 14) {
-                Image("BrandKugou")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: Color(red: 0.08, green: 0.43, blue: 1.0).opacity(0.22), radius: 10, y: 4)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("酷狗音乐")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    HStack(spacing: 6) {
-                        Group {
-                            if kugouAuth.isLoggedIn {
-                                Text(kugouAuth.nickname.isEmpty ? NSLocalizedString("已登录", comment: "") : kugouAuth.nickname)
-                            } else {
-                                Text(LocalizedStringKey("未登录 · App 扫码同步歌单"))
-                            }
-                        }
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        if kugouAuth.isLoggedIn, let badge = kugouAuth.vipBadge {
-                            VIPBadgeView(text: badge)
-                        }
-                    }
-                }
-                Spacer()
-                Text(kugouAuth.isLoggedIn ? "退出" : "登录")
-                    .font(BeansFont.appFont(13, .medium))
-                    .foregroundStyle(kugouAuth.isLoggedIn ? Color.red : Color.beansAmber)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background { BeansSurface(shape: Capsule()) }
-            }
-            .padding(14)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-    }
-
-}
-
-// MARK: - 设置页（外观 + 歌词翻译，从「我的」右上角齿轮进入）
 
 struct SettingsView: View {
     @EnvironmentObject private var theme: ThemeStore
@@ -1139,8 +17,6 @@ struct SettingsView: View {
     @AppStorage("beans.legacyTabWidth") private var legacyTabWidth = 356.0
     @AppStorage("beans.legacyTabOffsetX") private var legacyTabOffsetX = 0.0
     @AppStorage("beans.legacyTabOffsetY") private var legacyTabOffsetY = 0.0
-    /// 第三方音源播放会员歌成功时提醒，默认开启
-    @AppStorage("beans.showThirdPartyVIPNotice") private var showThirdPartyVIPNotice = true
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
     /// 高刷新率请求，默认开启
     @AppStorage("beans.enableHighRefresh") private var enableHighRefresh = true
@@ -1179,17 +55,14 @@ struct SettingsView: View {
     @AppStorage("beans.homeHideUsername") private var homeHideUsername = false
     @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = false
     @AppStorage("beans.homeHeaderHideRefresh") private var homeHeaderHideRefresh = true
-    @AppStorage(PlatformPreferenceStore.hidePickerKey) private var hidePlatformPicker = false
-    @ObservedObject private var sourceStore = UnblockSourceStore.shared
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    @AppStorage(ThirdPartyAudioQuality.storageKey) private var thirdPartyAudioQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
+    @ObservedObject private var audioCache = AudioCacheManager.shared
 
     @State private var showQQLogin = false
     @State private var confirmQQLogout = false
+    @State private var confirmClearAudioCache = false
     @State private var appearanceExpanded = false
-    @State private var platformExpanded = false
     @State private var playbackExpanded = false
     @State private var showWallpaperPicker = false
     @State private var wallpaperAppearanceTarget: BeansWallpaperAppearance = .light
@@ -1202,7 +75,6 @@ struct SettingsView: View {
     @State private var showRestorePicker = false
     @State private var pendingRestore: [String: Any]?
     @State private var showRestoreConfirm = false
-    @State private var showSourceManager = false
     @State private var showEqualizer = false
     @State private var backupExpanded = false
     @State private var backupIncludeAccounts = false
@@ -1213,46 +85,6 @@ struct SettingsView: View {
 
     private var themeMode: BeansThemeMode {
         BeansThemeMode(rawValue: themeModeRaw) ?? .system
-    }
-
-    private var customSourceCount: Int {
-        sourceStore.managementVisibleSources.count
-    }
-
-    private var thirdPartyAudioQualityOptions: [ThirdPartyAudioQuality] {
-        let options = sourceStore.availableThirdPartyQualities()
-        return options.isEmpty ? ThirdPartyAudioQuality.allCases : options
-    }
-
-    private var thirdPartyAudioQualitySelection: Binding<ThirdPartyAudioQuality> {
-        Binding(
-            get: {
-                let stored = ThirdPartyAudioQuality(sourceValue: thirdPartyAudioQualityRaw) ?? .kb320
-                return thirdPartyAudioQualityOptions.first(where: { $0 == stored }) ?? thirdPartyAudioQualityOptions.first ?? .kb320
-            },
-            set: { newValue in
-                thirdPartyAudioQualityRaw = newValue.rawValue
-            }
-        )
-    }
-
-    private var thirdPartyAudioQualityTitle: String {
-        beansLocalized("第三方音源音质", "Third-party source quality")
-    }
-
-    private var thirdPartyAudioQualityHint: String {
-        beansLocalized("会优先按所选音质解析第三方音源，不可用时会自动降级。", "Third-party sources will try the selected quality first and downgrade automatically when unavailable.")
-    }
-
-    private var thirdPartyAudioQualityOptionsSignature: String {
-        thirdPartyAudioQualityOptions.map(\.rawValue).joined(separator: ",")
-    }
-
-    private func normalizeThirdPartyAudioQualitySelection() {
-        let valid = thirdPartyAudioQualityOptions.first(where: { $0.rawValue == thirdPartyAudioQualityRaw }) ?? thirdPartyAudioQualityOptions.first ?? .kb320
-        if valid.rawValue != thirdPartyAudioQualityRaw {
-            thirdPartyAudioQualityRaw = valid.rawValue
-        }
     }
 
     private var playbackAudioQualitySelection: Binding<BeansAudioQuality> {
@@ -1534,13 +366,17 @@ struct SettingsView: View {
             LogViewerSheet(importedText: nil)
                 .environmentObject(theme)
         }
-        .sheet(isPresented: $showSourceManager) {
-            ThirdPartySourceManagerSheet()
-                .environmentObject(theme)
-        }
         .sheet(isPresented: $showEqualizer) {
             EqualizerSettingsView()
                 .environmentObject(theme)
+        }
+        .confirmationDialog("确定清空全部已缓存的音频文件吗？", isPresented: $confirmClearAudioCache, titleVisibility: .visible) {
+            Button("清空缓存", role: .destructive) {
+                audioCache.clearAll()
+                BeansHaptics.success()
+                ToastCenter.shared.show("音频缓存已清空")
+            }
+            Button("取消", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $showRestorePicker) {
             BackupDocumentPicker { url in
@@ -1651,12 +487,9 @@ struct SettingsView: View {
         }
     }
 
-    /// 主题相关设置统一归组，避免平台和排行榜外观选项散落在设置页。
+    /// 外观设置入口
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            appearanceSection
-            platformSection
-        }
+        appearanceSection
     }
 
     /// 校验扩展名并安装字体（asCopy 返回的 URL 已在沙盒内，可直接读取）
@@ -1686,49 +519,6 @@ struct SettingsView: View {
             ToastCenter.shared.show("主页问候字体已应用：\(name)")
         } else {
             ToastCenter.shared.show("主页问候字体安装失败，请使用 ttf / otf 文件")
-        }
-    }
-
-    private var platformSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                BeansHaptics.select()
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    platformExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "checklist")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("平台显示")
-                            .font(BeansFont.appFont(15))
-                            .foregroundStyle(Color.beansLabel)
-                    }
-                    Spacer()
-                    Image(systemName: platformExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 13)
-                .background {
-                    BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(GlassPressButtonStyle(scale: 0.98))
-
-            if platformExpanded {
-                PlatformPreferencePicker()
-                    .padding(14)
-                    .background {
-                        BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
         }
     }
 
@@ -2298,8 +1088,6 @@ struct SettingsView: View {
                     .font(BeansFont.appFont(13))
                 Toggle("隐藏所有界面排序按钮", isOn: $homeHeaderHideSort)
                     .font(BeansFont.appFont(13))
-                Toggle("隐藏顶部平台列表", isOn: $hidePlatformPicker)
-                    .font(BeansFont.appFont(13))
                 Toggle("隐藏主页刷新按钮", isOn: $homeHeaderHideRefresh)
                     .font(BeansFont.appFont(13))
 
@@ -2508,114 +1296,85 @@ struct SettingsView: View {
 
                 Divider().overlay(Color.beansComment.opacity(0.15))
 
-                Toggle(isOn: $showThirdPartyVIPNotice) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "bell.badge.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color.beansAmber)
-                            .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(beansLocalized("第三方播放会员歌提醒", "VIP song notice for third-party playback"))
-                                .font(BeansFont.appFont(15))
-                                .foregroundStyle(Color.beansLabel)
-                        }
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(Color.beansAmber)
-
-                HStack(spacing: 10) {
-                    Image(systemName: "shippingbox.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.beansAmber)
-                    Text(beansLocalized("第三方音源", "Third-party Sources"))
-                        .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    Spacer()
-                    Text(beansLocalized("\(customSourceCount) 个", "\(customSourceCount) sources"))
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                }
-
-                Button {
-                    showSourceManager = true
-                    BeansHaptics.tap()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.pencil")
-                        Text(beansLocalized("管理 / 导入音源", "Manage / Import Sources"))
-                    }
-                    .font(BeansFont.appFont(13, .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.black, in: Capsule())
-                }
-                .buttonStyle(GlassPressButtonStyle(scale: 0.97))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "speaker.wave.2.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color.beansAmber)
-                            .frame(width: 28)
-                        Text(thirdPartyAudioQualityTitle)
-                            .font(BeansFont.appFont(13, .semibold))
-                            .foregroundStyle(Color.beansLabel)
-                        Spacer()
-                        Text(thirdPartyAudioQualitySelection.wrappedValue.displayName)
-                            .font(BeansFont.appFont(12))
-                            .foregroundStyle(Color.beansComment)
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(thirdPartyAudioQualityOptions) { quality in
-                                let selected = thirdPartyAudioQualitySelection.wrappedValue == quality
-                                Button {
-                                    thirdPartyAudioQualitySelection.wrappedValue = quality
-                                    BeansHaptics.select()
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text(quality.displayName)
-                                        if selected {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 9, weight: .bold))
-                                        }
-                                    }
-                                    .font(BeansFont.appFont(12, selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 31)
-                                    .background {
-                                        Capsule()
-                                            .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
-                                    }
-                                    .overlay {
-                                        Capsule()
-                                            .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 1)
-                    }
-                    Text(thirdPartyAudioQualityHint)
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                }
+                audioCacheSection
 
             }
             .padding(16)
             .background {
-                                BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
             .beansCardShadow(radius: 9, y: 3)
             .transition(.opacity.combined(with: .move(edge: .top)))
-            .task(id: thirdPartyAudioQualityOptionsSignature) {
-                normalizeThirdPartyAudioQualitySelection()
+            .onAppear {
+                audioCache.refreshStats()
             }
             }
+        }
+    }
+
+    private var audioCacheSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "internaldrive.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.beansAmber)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("音频播放缓存")
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                    Text("已缓存 \(audioCache.cachedCount) 首 · \(audioCache.formattedUsedSize)")
+                        .font(BeansFont.appFont(11))
+                        .foregroundStyle(Color.beansComment)
+                }
+                Spacer()
+                if audioCache.usedBytes > 0 {
+                    Button {
+                        BeansHaptics.tap()
+                        confirmClearAudioCache = true
+                    } label: {
+                        Text("清空")
+                            .font(BeansFont.appFont(12, .medium))
+                            .foregroundStyle(Color.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background { BeansSurface(shape: Capsule()) }
+                    }
+                    .buttonStyle(GlassPressButtonStyle(scale: 0.95))
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(AudioCacheManager.limitOptionsMB, id: \.self) { mb in
+                        let selected = audioCache.maxSizeMB == mb
+                        Button {
+                            audioCache.maxSizeMB = mb
+                            BeansHaptics.select()
+                        } label: {
+                            Text(AudioCacheManager.formatLimitLabel(mb))
+                                .font(BeansFont.appFont(12, selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background {
+                                    Capsule()
+                                        .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 1)
+            }
+
+            Text("听过的歌曲会自动缓存在本机，再次播放直接秒播不耗流量，超过上限时自动清理最久未听的歌曲。")
+                .font(BeansFont.appFont(11))
+                .foregroundStyle(Color.beansComment)
         }
     }
 
@@ -3055,7 +1814,7 @@ struct SettingsView: View {
             Text("Beans Music · 仅供学习交流，纯 AI 实现此应用")
                 .font(BeansFont.appFont(11))
                 .foregroundStyle(Color.beansComment.opacity(0.7))
-            Text("接入网易云音乐、QQ 音乐等公开接口")
+            Text("纯粹 QQ 音乐客户端")
                 .font(BeansFont.appFont(11))
                 .foregroundStyle(Color.beansComment.opacity(0.7))
         }

@@ -26,11 +26,9 @@ enum RootTab: String, CaseIterable, Identifiable {
 }
 struct RootView: View {
     @EnvironmentObject private var theme: ThemeStore
-    @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
     @AppStorage("beans.themeMode") private var themeModeRaw = BeansThemeMode.system.rawValue
 
     @State private var selection: RootTab = .discover
@@ -39,7 +37,6 @@ struct RootView: View {
     @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
-    @AppStorage("beans.homeSource") private var homeSourceRaw = SearchProvider.netease.rawValue
     /// 强制高刷新率：用于修复部分页面被系统稳定在 60Hz 的问题。
     @AppStorage("beans.enableHighRefresh") private var enableHighRefresh = true
     @AppStorage("beans.legacyTabCornerRadius") private var legacyTabCornerRadius = 32.0
@@ -56,7 +53,6 @@ struct RootView: View {
     @State private var updateShareFileURL: URL?
     @State private var updateDownloadError = ""
     @State private var showUpdateDownloadError = false
-    @State private var showHomePlatformMenu = false
     private var themeMode: BeansThemeMode {
         BeansThemeMode(rawValue: themeModeRaw) ?? .system
     }
@@ -98,7 +94,7 @@ struct RootView: View {
         .background {
             TabBarAppearanceConfigurator(
                 hidesSystemTabBarOnLegacy: !usesSystemFloatingTabBar,
-                onHomeLongPress: { showHomePlatformMenu = true }
+                onHomeLongPress: nil
             )
         }
 
@@ -137,9 +133,6 @@ struct RootView: View {
                 .allowsHitTesting(false)
         }
         .preferredColorScheme(themeMode.colorScheme)
-        .confirmationDialog("主页平台", isPresented: $showHomePlatformMenu, titleVisibility: .visible) {
-            platformSelectionMenu
-        }
         .fullScreenCover(isPresented: $showPlayer) {
             if #available(iOS 18.0, *) {
                 playerPresentation
@@ -300,7 +293,7 @@ struct RootView: View {
                 selection: $selection,
                 labelsVisible: tabLabelsVisible,
                 accentIsNativeClean: isNativeClean,
-                onHomeLongPress: { showHomePlatformMenu = true }
+                onHomeLongPress: nil
             ) { tab in
                 guard selection != tab else { return }
                 BeansHaptics.select()
@@ -316,20 +309,6 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private var platformSelectionMenu: some View {
-        let current = SearchProvider(rawValue: homeSourceRaw) ?? platformPrefs.enabledSearchProviders.first ?? .netease
-        Text("主页平台")
-        ForEach(platformPrefs.enabledSearchProviders) { provider in
-            Button {
-                BeansHaptics.select()
-                homeSourceRaw = provider.rawValue
-            } label: {
-                Label(LocalizedStringKey(provider.rawValue), systemImage: provider == current ? "checkmark" : provider.icon)
-            }
-        }
-    }
-
-    @ViewBuilder
     private var playerPresentation: some View {
         BeansNowPlayingPresentation(
             isPresented: $showPlayer,
@@ -339,7 +318,6 @@ struct RootView: View {
                 .environmentObject(favorites)
                 .environmentObject(player)
                 .environmentObject(player.clock)
-                .environmentObject(auth)
         }
     }
 }
@@ -443,43 +421,6 @@ struct BeansNowPlayingPresentation<Content: View>: View {
                     }
                 }
             }
-    }
-}
-
-struct PlatformPickerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let current: SearchProvider
-    let providers: [SearchProvider]
-    let onSelect: (SearchProvider) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("选择主页平台")
-                .font(BeansFont.appFont(19, .bold))
-                .foregroundStyle(Color.beansLabel)
-            ForEach(providers) { provider in
-                Button {
-                    onSelect(provider)
-                    dismiss()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: provider == current ? "checkmark.circle.fill" : provider.icon)
-                            .foregroundStyle(provider == current ? Color.beansAmber : Color.beansComment)
-                        Text(LocalizedStringKey(provider.rawValue))
-                            .font(BeansFont.appFont(15, .medium))
-                            .foregroundStyle(Color.beansLabel)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(20)
-        .background(Color.clear)
-        .modifier(PlatformPickerPresentation(providersCount: providers.count))
     }
 }
 

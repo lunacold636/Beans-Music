@@ -17,6 +17,7 @@ struct ReferencePlaybackView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var clock: PlaybackClock
+    @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var localLibrary = LocalLibraryStore.shared
     @ObservedObject private var appleLayout = AppleMusicLayoutStore.shared
@@ -24,6 +25,7 @@ struct ReferencePlaybackView: View {
     let song: Song?
     let lyrics: [LyricLine]
     @Binding var showLyrics: Bool
+    let onClose: () -> Void
     let onFavorite: () -> Void
     let onQueue: () -> Void
     let onComments: () -> Void
@@ -54,13 +56,19 @@ struct ReferencePlaybackView: View {
         appleLayout.entry(for: part)
     }
 
+    private var isLiked: Bool {
+        favorites.isLiked(song) || localLibrary.containsSong(song)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 playerBackground
 
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: ReferencePlaybackPresentationMetrics.headerTopSpacing)
+                    topBar
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
 
                     ZStack {
                         if showLyrics {
@@ -91,6 +99,100 @@ struct ReferencePlaybackView: View {
                 .allowsHitTesting(false)
         }
         .onDisappear { resumeTask?.cancel() }
+    }
+
+    /// 顶部栏：左上角退出按钮（歌词页时右侧顺带展示当前歌曲缩略信息）
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                BeansHaptics.tap()
+                onClose()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(primaryColor.opacity(0.9))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+            .accessibilityLabel("退出播放页")
+
+            if showLyrics {
+                Button {
+                    BeansHaptics.tap()
+                    showLyrics = false
+                } label: {
+                    HStack(spacing: 10) {
+                        CoverImage(url: song?.coverURL, size: 38, cornerRadius: 8)
+                            .shadow(color: .black.opacity(0.24), radius: 6, y: 3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song?.name ?? "未在播放")
+                                .font(BeansFont.appFont(14, .semibold))
+                                .foregroundStyle(primaryColor)
+                                .lineLimit(1)
+                            Text(artistDisplayText)
+                                .font(BeansFont.appFont(11.5, .medium))
+                                .foregroundStyle(secondaryColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 2) {
+                    compactActionButton(
+                        icon: isLiked ? "heart.fill" : "heart",
+                        active: isLiked
+                    ) { onFavorite() }
+                    moreActionsMenu
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: 460)
+    }
+
+    private var artistDisplayText: String {
+        guard let song else { return "" }
+        if !song.artists.isEmpty { return song.artists }
+        if !song.album.isEmpty { return song.album }
+        return "未知歌手"
+    }
+
+    private var moreActionsMenu: some View {
+        Menu {
+            Button {
+                onPlayerSettings()
+            } label: {
+                Label("播放器设置", systemImage: "slider.horizontal.3")
+            }
+            if downloadFeatureUnlocked {
+                Button {
+                    onDownload()
+                } label: {
+                    Label("下载歌曲", systemImage: "arrow.down.circle")
+                }
+            }
+            Button {
+                onAddToLocalPlaylist()
+            } label: {
+                Label("添加到本地歌单", systemImage: "text.badge.plus")
+            }
+            Button {
+                onSleepTimer()
+            } label: {
+                Label("定时关闭", systemImage: "moon.zzz")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(primaryColor.opacity(0.84))
+                .frame(width: 38, height: 38)
+                .contentShape(Circle())
+        }
     }
 
     @ViewBuilder
@@ -124,8 +226,8 @@ struct ReferencePlaybackView: View {
     }
 
     private func coverPage(size: CGSize) -> some View {
-        let contentWidth = max(size.width - 64, 0)
-        let artworkSize = min(contentWidth, min(size.height * 0.50, 390))
+        let contentWidth = max(size.width - 56, 0)
+        let artworkSize = min(contentWidth, min(size.height * 0.43, 360))
 
         return VStack(spacing: 0) {
             Spacer(minLength: 8)
@@ -138,19 +240,44 @@ struct ReferencePlaybackView: View {
             )
             .frame(width: artworkSize, height: artworkSize)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: .black.opacity(0.46), radius: 36, y: 18)
+            .shadow(color: .black.opacity(0.46), radius: 32, y: 16)
             .scaleEffect(player.isPlaying ? 1 : 0.965)
             .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.cover)))
             .animation(.spring(response: 0.36, dampingFraction: 0.84), value: player.isPlaying)
+            .onTapGesture {
+                guard !lyrics.isEmpty else { return }
+                BeansHaptics.tap()
+                showLyrics = true
+            }
 
-            if showLyricPreview {
-            VStack(spacing: 5) {
-                HStack(spacing: 9) {
+            if showLyricPreview, !previewLyrics.isEmpty {
+                MiniLyricsPreview(lines: Array(previewLyrics.prefix(2)), primary: primaryColor, secondary: secondaryColor) {
+                    guard !lyrics.isEmpty else { return }
+                    BeansHaptics.tap()
+                    showLyrics = true
+                }
+                .padding(.top, 16)
+                .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.previewLyric)))
+            }
+
+            Spacer(minLength: 14)
+
+            trackInfoAndActionRow
+                .padding(.bottom, 6)
+        }
+        .padding(.horizontal, 28)
+    }
+
+    /// 曲名 / 歌手 + 红心 / 下载 / 更多操作按钮（QQ 音乐式排布）
+    private var trackInfoAndActionRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
                     Text(song?.name ?? "未在播放")
-                        .font(BeansFont.appFont(22, .bold))
+                        .font(BeansFont.appFont(21, .bold))
                         .foregroundStyle(primaryColor)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.78)
                     if showSongVIPBadge, song?.isVIP == true {
                         Text("VIP")
                             .font(BeansFont.appFont(9, .bold))
@@ -160,73 +287,35 @@ struct ReferencePlaybackView: View {
                             .background(Color(red: 0.93, green: 0.25, blue: 0.22), in: Capsule())
                     }
                 }
-                Text(subtitle)
-                    .font(BeansFont.appFont(13.5, .medium))
+                Text(artistDisplayText)
+                    .font(BeansFont.appFont(14, .medium))
                     .foregroundStyle(secondaryColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .frame(maxWidth: 420)
-            .padding(.top, 22)
-            .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.title)))
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            MiniLyricsPreview(lines: previewLyrics, primary: primaryColor, secondary: secondaryColor) {
-                guard !lyrics.isEmpty else { return }
-                BeansHaptics.tap()
-                showLyrics = true
-            }
-            .padding(.top, 18)
-            .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.previewLyric)))
-            } else {
-                compactTrackHeader
-                    .padding(.top, 22)
-            }
+            HStack(spacing: 2) {
+                compactActionButton(
+                    icon: isLiked ? "heart.fill" : "heart",
+                    active: isLiked
+                ) { onFavorite() }
 
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 32)
-    }
-
-    private var compactTrackHeader: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(song?.name ?? "未在播放")
-                    .font(BeansFont.appFont(16, .semibold))
-                    .foregroundStyle(primaryColor)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(BeansFont.appFont(12, .medium))
-                    .foregroundStyle(secondaryColor)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            compactActionButton(
-                icon: localLibrary.containsSong(song) ? "heart.fill" : "heart",
-                active: localLibrary.containsSong(song)
-            ) { onFavorite() }
-            Menu {
-                Button("定时关闭", action: onSleepTimer)
-                Button("添加到本地歌单", action: onAddToLocalPlaylist)
                 if downloadFeatureUnlocked {
-                    Button("下载歌曲", action: onDownload)
+                    compactActionButton(icon: "arrow.down.circle") {
+                        onDownload()
+                    }
                 }
-                Button("播放器设置", action: onPlayerSettings)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(primaryColor.opacity(0.78))
-                    .frame(width: 38, height: 38)
+
+                moreActionsMenu
             }
         }
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 440)
+        .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.title)))
     }
 
     private var lyricsPage: some View {
         VStack(spacing: 0) {
-            lyricsHeader
-                .padding(.horizontal, 24)
-                .padding(.bottom, 10)
-
             if lyrics.isEmpty {
                 emptyLyricsView
             } else {
@@ -343,69 +432,96 @@ struct ReferencePlaybackView: View {
     }
 
     private func playbackControls(bottomInset: CGFloat) -> some View {
-        VStack(spacing: 15) {
+        VStack(spacing: 16) {
             ReferenceScrubber()
                 .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.progress)))
-            HStack(spacing: 28) {
+
+            if showVolumeControl {
+                ReferenceVolumeControl(accent: volumeColor, secondary: secondaryColor)
+                    .frame(maxWidth: 440)
+                    .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.volume)))
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            // 底部 5 键单排布局：播放模式 / 上一曲 / 播放暂停 / 下一曲 / 播放列表
+            HStack(spacing: 0) {
+                Button {
+                    BeansHaptics.tap()
+                    player.togglePlayMode()
+                } label: {
+                    Image(systemName: player.playMode.icon)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(player.playMode == .sequential ? primaryColor.opacity(0.74) : accentColor)
+                        .frame(width: 46, height: 46)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+
+                Spacer(minLength: 4)
+
                 Button {
                     BeansHaptics.tap()
                     player.previous()
                 } label: {
                     Image(systemName: "backward.fill")
-                        .font(.system(size: 25, weight: .semibold))
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(primaryColor)
+                        .frame(width: 56, height: 56)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
                 .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.previous)))
+
+                Spacer(minLength: 4)
 
                 Button {
                     BeansHaptics.tap()
                     player.togglePlayPause()
                 } label: {
-                    PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 24)
-                        .frame(width: 66, height: 66)
+                    PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 28)
                         .foregroundStyle(primaryColor)
+                        .frame(width: 68, height: 68)
+                        .background(primaryColor.opacity(0.14), in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.92))
                 .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.play)))
+
+                Spacer(minLength: 4)
 
                 Button {
                     BeansHaptics.tap()
                     player.next()
                 } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 25, weight: .semibold))
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(primaryColor)
+                        .frame(width: 56, height: 56)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
                 .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.next)))
-            }
-            .foregroundStyle(primaryColor)
-            .frame(maxWidth: 320)
 
-            if showVolumeControl {
-                ReferenceVolumeControl(accent: volumeColor, secondary: secondaryColor)
-                    .frame(maxWidth: 420)
-                    .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.volume)))
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
+                Spacer(minLength: 4)
 
-            HStack(spacing: 48) {
-                referenceActionButton(icon: "quote.bubble", active: showLyrics) {
-                    guard !lyrics.isEmpty else { return }
-                    showLyrics.toggle()
-                }
-                referenceActionButton(icon: player.playMode.icon, active: player.playMode == .shuffle) {
-                    player.togglePlayMode()
-                }
-                referenceActionButton(icon: "list.bullet") {
+                Button {
+                    BeansHaptics.tap()
                     onQueue()
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(primaryColor.opacity(0.84))
+                        .frame(width: 46, height: 46)
+                        .contentShape(Circle())
                 }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.9))
             }
-            .frame(maxWidth: 420)
-            .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.actions)))
+            .frame(maxWidth: 440)
+            .padding(.bottom, 4)
         }
         .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, max(14, bottomInset + 4))
+        .padding(.top, 8)
+        .padding(.bottom, max(16, bottomInset + 6))
         .gesture(commentsGesture)
     }
 

@@ -38,45 +38,6 @@ struct FlowLayout: Layout {
     }
 }
 
-enum SearchProvider: String, CaseIterable, Identifiable, Hashable {
-    case netease = "网易云音乐"
-    case qq = "QQ音乐"
-    case kugou = "酷狗音乐"
-
-    var id: String { rawValue }
-
-    /// 主题色渐变：网易云红 / QQ 绿
-    var tint: LinearGradient {
-        switch self {
-        case .netease: return LinearGradient(
-            colors: [Color(red: 0.93, green: 0.22, blue: 0.16), Color(red: 0.80, green: 0.15, blue: 0.12)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-        case .qq: return LinearGradient(
-            colors: [Color(red: 0.15, green: 0.78, blue: 0.55), Color(red: 0.05, green: 0.58, blue: 0.42)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-        case .kugou: return LinearGradient(
-            colors: [Color(red: 0.12, green: 0.58, blue: 0.95), Color(red: 0.02, green: 0.32, blue: 0.72)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .netease: return "cloud.fill"
-        case .qq: return "play.rectangle.fill"
-        case .kugou: return "music.note"
-        }
-    }
-
-    var brandImageName: String? {
-        switch self {
-        case .netease: return "BrandNetease"
-        case .qq: return "BrandQQ"
-        case .kugou: return "BrandKugou"
-        }
-    }
-}
-
 enum SearchResultType: String, CaseIterable, Identifiable {
     case song = "歌曲"
     case artist = "歌手"
@@ -88,23 +49,32 @@ enum SearchResultType: String, CaseIterable, Identifiable {
 struct SearchView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var auth: AuthStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
-    @AppStorage(PlatformPreferenceStore.hidePickerKey) private var hidePlatformPicker = false
+
+    private let pageSize = 30
 
     @State private var keyword = ""
-    @AppStorage("beans.search.provider") private var providerRaw = SearchProvider.netease.rawValue
-    @State private var provider: SearchProvider = .netease
-    @ObservedObject private var platformPrefs = PlatformPreferenceStore.shared
-    private var searchProviders: [SearchProvider] { platformPrefs.enabledSearchProviders }
-    /// 已加载热门搜索的 provider（避免切 tab 反复加载）
-    @State private var hotLoadedProvider: SearchProvider?
+    @State private var activeQuery = ""
     @State private var resultType: SearchResultType = .song
+
     @State private var songResults: [Song] = []
+    @State private var songPage = 1
+    @State private var songHasMore = true
+    @State private var loadingMoreSongs = false
+
     @State private var artistResults: [Artist] = []
+    @State private var artistPage = 1
+    @State private var artistHasMore = true
+    @State private var loadingMoreArtists = false
+
     @State private var albumResults: [Album] = []
+    @State private var albumPage = 1
+    @State private var albumHasMore = true
+    @State private var loadingMoreAlbums = false
+
     @State private var hotWords: [String] = []
+    @State private var hotLoaded = false
     @State private var searching = false
     @State private var errorMessage: String?
     @State private var showAddToPlaylist: Song?
@@ -113,7 +83,7 @@ struct SearchView: View {
     @ObservedObject private var historyStore = SearchHistoryStore.shared
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchTask: Task<Void, Never>?
-    /// UIKit 输入框控制器（提交拼音、收起键盘等由它统一处理）
+    @State private var loadMoreTask: Task<Void, Never>?
     @State private var searchController = SearchFieldController()
 
     private var isNativeClean: Bool {
@@ -123,9 +93,7 @@ struct SearchView: View {
     var body: some View {
         let _ = theme.accent
         ZStack(alignment: .top) {
-            // 页面背景：同步开启时显示壁纸/背景色，否则默认氛围渐变
             GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
-            // 实例级 UITabBar 清透风格（固定全透明，无需调节）
             TabBarAppearanceConfigurator()
             VStack(spacing: 0) {
                 headerTitle
@@ -137,31 +105,21 @@ struct SearchView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
 
-                if !hidePlatformPicker {
-                    providerPicker
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 8)
-                }
-
                 contentArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .task(id: provider) {
-            guard hotLoadedProvider != provider else { return }
-            hotLoadedProvider = provider
-            hotWords = []
+        .task {
+            guard !hotLoaded else { return }
+            hotLoaded = true
             await loadHotWords()
         }
         .onChange(of: keyword) { newValue in
             debounceTask?.cancel()
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                songResults = []
-                artistResults = []
-                albumResults = []
-                errorMessage = nil
+                clearResults()
                 return
             }
             debounceTask = Task {
@@ -170,21 +128,18 @@ struct SearchView: View {
                 await startSearch(trimmed)
             }
         }
-        .onChange(of: provider) { _ in
-            providerRaw = provider.rawValue
+        .onChange(of: resultType) { _ in
             let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            debounceTask?.cancel()
-            Task { await startSearch(trimmed) }
-        }
-        .onAppear {
-            provider = platformPrefs.ensureVisible(SearchProvider(rawValue: providerRaw) ?? .netease)
-        }
-        .onReceive(platformPrefs.changes) { _ in
-            let next = platformPrefs.ensureVisible(provider)
-            if next != provider {
-                provider = next
-                hotLoadedProvider = nil
+            // 切换到还没加载过的类型时立即搜索
+            let needsLoad: Bool
+            switch resultType {
+            case .song: needsLoad = songResults.isEmpty || activeQuery != trimmed
+            case .artist: needsLoad = artistResults.isEmpty || activeQuery != trimmed
+            case .album: needsLoad = albumResults.isEmpty || activeQuery != trimmed
+            }
+            if needsLoad {
+                Task { await startSearch(trimmed) }
             }
         }
         .sheet(item: $showAddToPlaylist) { song in
@@ -210,41 +165,10 @@ struct SearchView: View {
                 .font(BeansFont.appFont(32, .bold))
                 .foregroundStyle(Color.beansLabel)
             Spacer(minLength: 0)
-            Menu {
-                ForEach(searchProviders) { candidate in
-                    Button {
-                        BeansHaptics.tap()
-                        provider = candidate
-                    } label: {
-                        Label(LocalizedStringKey(candidate.rawValue), systemImage: candidate == provider ? "checkmark" : candidate.icon)
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if let imageName = provider.brandImageName {
-                        Image(imageName)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 15, height: 15)
-                    } else {
-                        Image(systemName: provider.icon)
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    Text(LocalizedStringKey(provider.rawValue))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .font(BeansFont.appFont(12, .semibold))
-                .foregroundStyle(Color.beansComment)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background { BeansGlass(shape: Capsule()) }
-            }
-            .disabled(searchProviders.count < 2)
         }
     }
 
-    // MARK: - 内容区（热搜 / 分类+结果 固定占满剩余高度，切换不引起布局跳动）
+    // MARK: - 内容区
 
     @ViewBuilder
     private var contentArea: some View {
@@ -260,15 +184,13 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - 搜索框（液态玻璃胶囊）
+    // MARK: - 搜索框
 
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.beansComment)
-            // UIKit 输入框：回车/点搜索时先 unmarkText 强制提交拼音，再读取最新文本，
-            // 根治 SwiftUI TextField 在中文组字中 onSubmit 后输入消失、搜索无结果的问题
             SearchTextField(
                 text: $keyword,
                 controller: searchController,
@@ -295,10 +217,7 @@ struct SearchView: View {
             ZStack {
                 Button {
                     keyword = ""
-                    songResults = []
-                    artistResults = []
-                    albumResults = []
-                    errorMessage = nil
+                    clearResults()
                     debounceTask?.cancel()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -311,7 +230,6 @@ struct SearchView: View {
             }
             .frame(width: 20, height: 22)
             Button {
-                // 先提交拼音再读取，避免组字中读到旧值或输入被清空
                 let text = searchController.commit()
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
@@ -322,177 +240,112 @@ struct SearchView: View {
                 Text("搜索")
                     .font(BeansFont.appFont(13, .semibold))
                     .foregroundStyle(Color.beansAmber)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background { BeansGlass(shape: Capsule()) }
+                    .background { BeansSurface(shape: Capsule()) }
             }
             .buttonStyle(GlassPressButtonStyle(scale: 0.9))
             .frame(width: 54, height: 30)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
         .background {
-            BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .beansCardShadow(radius: 4, y: 2)
+        .beansCardShadow(radius: 8, y: 3)
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - 平台选择（等宽分段控件）
-
-    private var providerPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(searchProviders) { p in
-                Button {
-                    BeansHaptics.tap()
-                    if provider != p { provider = p }
-                } label: {
-                    HStack(spacing: 6) {
-                        if let imageName = p.brandImageName {
-                            Image(imageName)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Image(systemName: p.icon)
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        Text(LocalizedStringKey(p.rawValue))
-                            .font(BeansFont.appFont(13, .semibold))
-                    }
-                    .foregroundStyle(provider == p ? Color.white : Color.beansComment)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background {
-                        if provider == p {
-                            Capsule().fill(p.tint)
-                        } else {
-                            Capsule().fill(.clear)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background { BeansSurface(shape: Capsule()) }
-        .clipShape(Capsule())
-    }
-
-    // MARK: - 分类选择（歌曲 / 歌手 / 专辑）
+    // MARK: - 分类标签（歌曲 / 歌手 / 专辑）
 
     private var typeTabs: some View {
         HStack(spacing: 4) {
             ForEach(SearchResultType.allCases) { type in
+                let selected = resultType == type
                 Button {
-                    BeansHaptics.tap()
-                    guard resultType != type else { return }
-                    resultType = type
-                    let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    // 切换分类：清空该分类旧结果并立即进入加载态，避免显示过期数据或空态闪烁
-                    debounceTask?.cancel()
-                    searchTask?.cancel()
-                    switch type {
-                    case .song: songResults = []
-                    case .artist: artistResults = []
-                    case .album: albumResults = []
+                    BeansHaptics.select()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                        resultType = type
                     }
-                    errorMessage = nil
-                    searching = true
-                    Task { await startSearch(trimmed) }
                 } label: {
-                        Text(LocalizedStringKey(type.rawValue))
-                        .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(resultType == type ? Color.beansLabel : Color.beansComment)
+                    Text(LocalizedStringKey(type.rawValue))
+                        .font(BeansFont.appFont(14, selected ? .bold : .medium))
+                        .foregroundStyle(selected ? Color.beansLabel : Color.beansComment)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
                         .background {
-                            if resultType == type {
-                                Capsule().fill(.white.opacity(colorScheme == .dark ? 0.24 : 0.20))
+                            if selected {
+                                Capsule().fill(Color.beansAmber.opacity(0.14))
                             }
                         }
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background {
-            BeansSurface(shape: Capsule())
-        }
-        .clipShape(Capsule())
         .padding(.horizontal, 20)
-        .padding(.bottom, 4)
+        .padding(.bottom, 6)
     }
 
-    // MARK: - 热搜（排名卡片）
+    // MARK: - 热门搜索与历史
+
+    private let hotRankColors: [[Color]] = [
+        [Color(red: 1.0, green: 0.35, blue: 0.30), Color(red: 0.95, green: 0.15, blue: 0.25)],
+        [Color(red: 1.0, green: 0.58, blue: 0.20), Color(red: 0.95, green: 0.38, blue: 0.12)],
+        [Color(red: 0.98, green: 0.78, blue: 0.22), Color(red: 0.90, green: 0.55, blue: 0.12)],
+    ]
+    private let hotRankIcons = ["flame.fill", "star.fill", "bolt.fill"]
 
     private var hotSection: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
                 SearchHistorySection { word in
-                    keyword = word
-                    searchController.dismissKeyboard()
-                    debounceTask?.cancel()
-                    historyStore.record(word)
-                    Task { await startSearch(word) }
+                    searchBy(word)
                 }
-                SectionHeader(title: provider == .netease ? "网易云音乐热搜" : provider == .qq ? "QQ音乐热搜" : "酷狗音乐热搜")
-                if hotWords.isEmpty {
-                    LoadingStateView()
-                } else {
-                    if #available(iOS 16, *) {
-                        FlowLayout(spacing: 10) {
-                            ForEach(Array(hotWords.enumerated()), id: \.offset) { index, word in
-                                hotTag(index: index, word: word)
-                            }
+
+                if !hotWords.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "flame.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.beansAmber)
+                            Text("热门搜索")
+                                .font(BeansFont.appFont(16, .bold))
+                                .foregroundStyle(Color.beansLabel)
                         }
-                    } else {
-                        // iOS 15 降级：自适应网格实现流式标签
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], alignment: .leading, spacing: 10) {
-                            ForEach(Array(hotWords.enumerated()), id: \.offset) { index, word in
-                                hotTag(index: index, word: word)
+                        if #available(iOS 16, *) {
+                            FlowLayout(spacing: 10) {
+                                ForEach(Array(hotWords.prefix(16).enumerated()), id: \.offset) { index, word in
+                                    hotTag(word: word, index: index)
+                                }
+                            }
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
+                                ForEach(Array(hotWords.prefix(16).enumerated()), id: \.offset) { index, word in
+                                    hotTag(word: word, index: index)
+                                }
                             }
                         }
                     }
                 }
-                Spacer().frame(height: 130)
             }
             .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 180)
         }
         .beansScrollIndicatorsHidden()
         .beansScrollDismissesKeyboard()
     }
 
-    /// 热搜前三名渐变配色（更亮眼：橙红 / 金黄 / 冰蓝）
-    private let hotRankColors: [[Color]] = [
-        [Color(red: 1.00, green: 0.62, blue: 0.18), Color(red: 0.95, green: 0.25, blue: 0.18)],
-        [Color(red: 1.00, green: 0.82, blue: 0.30), Color(red: 0.98, green: 0.56, blue: 0.12)],
-        [Color(red: 0.55, green: 0.85, blue: 1.00), Color(red: 0.30, green: 0.52, blue: 0.98)],
-    ]
-    private let hotRankIcons = ["crown.fill", "flame.fill", "sparkles"]
-
-    /// 热搜标签：前三名渐变发光圆标（更亮眼），其余为普通序号
-    private func hotTag(index: Int, word: String) -> some View {
+    private func hotTag(word: String, index: Int) -> some View {
         let top3 = index < 3
         return Button {
-            BeansHaptics.tap()
-            keyword = word
-            searchController.dismissKeyboard()
-            debounceTask?.cancel()
-            Task { await startSearch(word) }
+            searchBy(word)
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 if top3 {
                     ZStack {
                         Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: hotRankColors[index],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing
-                                )
-                            )
+                            .fill(LinearGradient(colors: hotRankColors[index], startPoint: .topLeading, endPoint: .bottomTrailing))
                             .frame(width: 24, height: 24)
                             .shadow(color: hotRankColors[index][0].opacity(0.6), radius: 6, y: 2)
                             .overlay {
@@ -514,9 +367,7 @@ struct SearchView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background {
-                BeansGlass(shape: Capsule())
-            }
+            .background { BeansGlass(shape: Capsule()) }
             .overlay {
                 if top3 {
                     Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
@@ -526,7 +377,7 @@ struct SearchView: View {
         .buttonStyle(GlassPressButtonStyle(scale: 0.92))
     }
 
-    // MARK: - 结果区
+    // MARK: - 结果区（支持无限下拉分页加载）
 
     @ViewBuilder
     private var resultsArea: some View {
@@ -546,20 +397,17 @@ struct SearchView: View {
                 LoadingStateView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if songResults.isEmpty {
-                EmptyStateView(icon: "music.note", text: "\(provider.rawValue)未找到相关歌曲")
+                EmptyStateView(icon: "music.note", text: "未找到相关歌曲")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 6) {
                         HStack(spacing: 8) {
-                            Text(beansLocalized("找到 \(songResults.count) 首 · \(provider.rawValue)", "Found \(songResults.count) songs · \(beansPlatformName(provider))"))
+                            Text(beansLocalized("已加载 \(songResults.count) 首", "Loaded \(songResults.count) songs"))
                                 .font(BeansFont.appFont(12))
                                 .foregroundStyle(Color.beansComment)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-                                .truncationMode(.tail)
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                .layoutPriority(1)
                             Button {
                                 BeansHaptics.tap()
                                 player.play(songs: songResults, startAt: 0)
@@ -569,24 +417,37 @@ struct SearchView: View {
                                     .foregroundStyle(Color.beansAmber)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                            .background { BeansSurface(shape: Capsule()) }
+                                    .background { BeansSurface(shape: Capsule()) }
                             }
                             .buttonStyle(.plain)
                             .fixedSize(horizontal: true, vertical: false)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 6)
+
                         ForEach(Array(songResults.enumerated()), id: \.element.identityKey) { index, song in
-                            SongCell(song: song, suppressNativeCleanRowGlass: isNativeClean) {
+                            SongCell(song: song, suppressNativeCleanRowGlass: isNativeClean, playbackContext: songResults, playbackIndex: index) {
                                 BeansHaptics.tap()
                                 player.play(songs: songResults, startAt: index)
                             }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 1)
                             .background {
                                 BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
+                            .onAppear {
+                                if index >= songResults.count - 5 {
+                                    triggerLoadMoreSongs()
+                                }
+                            }
                         }
+
+                        loadMoreFooter(
+                            loading: loadingMoreSongs,
+                            hasMore: songHasMore,
+                            count: songResults.count,
+                            onAppearTrigger: { triggerLoadMoreSongs() }
+                        )
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
@@ -615,32 +476,28 @@ struct SearchView: View {
                 LoadingStateView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if artistResults.isEmpty {
-                EmptyStateView(icon: "person.crop.circle", text: "\(provider.rawValue)未找到相关歌手")
+                EmptyStateView(icon: "person.crop.circle", text: "未找到相关歌手")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 6) {
                         HStack {
-                            Text(beansLocalized("找到 \(artistResults.count) 位 · \(provider.rawValue)", "Found \(artistResults.count) artists · \(beansPlatformName(provider))"))
+                            Text(beansLocalized("已加载 \(artistResults.count) 位歌手", "Loaded \(artistResults.count) artists"))
                                 .font(BeansFont.appFont(12))
                                 .foregroundStyle(Color.beansComment)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-                                .truncationMode(.tail)
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                .layoutPriority(1)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 8)
-                        ForEach(artistResults) { artist in
+                        .padding(.vertical, 6)
+
+                        ForEach(Array(artistResults.enumerated()), id: \.element.id) { index, artist in
                             Button {
                                 BeansHaptics.tap()
                                 searchController.dismissKeyboard()
                                 selectedArtist = artist
                             } label: {
                                 HStack(spacing: 12) {
-                                    CoverImage(url: artist.coverURL, size: 46, cornerRadius: 23)
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    CoverImage(url: artist.coverURL, size: 44, cornerRadius: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(artist.name)
                                             .font(BeansFont.appFont(15, .medium))
                                             .foregroundStyle(Color.beansLabel)
@@ -655,14 +512,26 @@ struct SearchView: View {
                                         .foregroundStyle(Color.beansComment)
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 6)
                                 .contentShape(Rectangle())
                                 .background {
-                                BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                             }
                             .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+                            .onAppear {
+                                if index >= artistResults.count - 4 {
+                                    triggerLoadMoreArtists()
+                                }
+                            }
                         }
+
+                        loadMoreFooter(
+                            loading: loadingMoreArtists,
+                            hasMore: artistHasMore,
+                            count: artistResults.count,
+                            onAppearTrigger: { triggerLoadMoreArtists() }
+                        )
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
@@ -671,13 +540,6 @@ struct SearchView: View {
                 .beansScrollIndicatorsHidden()
                 .beansScrollDismissesKeyboard()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Color.beansAmber)
-                        .padding(.top, 10)
-                        .opacity(searching ? 1 : 0)
-                }
             }
         }
     }
@@ -691,33 +553,28 @@ struct SearchView: View {
                 LoadingStateView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if albumResults.isEmpty {
-                EmptyStateView(icon: "square.stack", text: "\(provider.rawValue)未找到相关专辑")
+                EmptyStateView(icon: "square.stack", text: "未找到相关专辑")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 6) {
                         HStack {
-                            Text(beansLocalized("找到 \(albumResults.count) 张 · \(provider.rawValue)", "Found \(albumResults.count) albums · \(beansPlatformName(provider))"))
+                            Text(beansLocalized("已加载 \(albumResults.count) 张专辑", "Loaded \(albumResults.count) albums"))
                                 .font(BeansFont.appFont(12))
                                 .foregroundStyle(Color.beansComment)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-                                .truncationMode(.tail)
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                .layoutPriority(1)
-                            Spacer()
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 8)
-                        ForEach(albumResults) { album in
+                        .padding(.vertical, 6)
+
+                        ForEach(Array(albumResults.enumerated()), id: \.element.id) { index, album in
                             Button {
                                 BeansHaptics.tap()
                                 searchController.dismissKeyboard()
                                 selectedAlbum = album
                             } label: {
                                 HStack(spacing: 12) {
-                                    CoverImage(url: album.coverURL, size: 46, cornerRadius: 10)
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    CoverImage(url: album.coverURL, size: 44, cornerRadius: 9)
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(album.name)
                                             .font(BeansFont.appFont(15, .medium))
                                             .foregroundStyle(Color.beansLabel)
@@ -732,14 +589,26 @@ struct SearchView: View {
                                         .foregroundStyle(Color.beansComment)
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 6)
                                 .contentShape(Rectangle())
                                 .background {
-                                BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                             }
                             .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+                            .onAppear {
+                                if index >= albumResults.count - 4 {
+                                    triggerLoadMoreAlbums()
+                                }
+                            }
                         }
+
+                        loadMoreFooter(
+                            loading: loadingMoreAlbums,
+                            hasMore: albumHasMore,
+                            count: albumResults.count,
+                            onAppearTrigger: { triggerLoadMoreAlbums() }
+                        )
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
@@ -748,20 +617,54 @@ struct SearchView: View {
                 .beansScrollIndicatorsHidden()
                 .beansScrollDismissesKeyboard()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Color.beansAmber)
-                        .padding(.top, 10)
-                        .opacity(searching ? 1 : 0)
-                }
             }
         }
     }
 
-    // MARK: - 动作
+    private func loadMoreFooter(loading: Bool, hasMore: Bool, count: Int, onAppearTrigger: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            if loading {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color.beansAmber)
+                Text("正在加载更多…")
+                    .font(BeansFont.appFont(12))
+                    .foregroundStyle(Color.beansComment)
+            } else if hasMore {
+                Color.clear
+                    .frame(height: 24)
+                    .onAppear(perform: onAppearTrigger)
+            } else {
+                Text("已加载全部 \(count) 条结果")
+                    .font(BeansFont.appFont(12))
+                    .foregroundStyle(Color.beansComment.opacity(0.75))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+    }
 
-    /// 重新搜索（错误重试按钮调用：读取当前输入框文本）
+    // MARK: - 搜索与分页逻辑
+
+    private func clearResults() {
+        searchTask?.cancel()
+        loadMoreTask?.cancel()
+        activeQuery = ""
+        songResults = []
+        artistResults = []
+        albumResults = []
+        songPage = 1
+        artistPage = 1
+        albumPage = 1
+        songHasMore = true
+        artistHasMore = true
+        albumHasMore = true
+        loadingMoreSongs = false
+        loadingMoreArtists = false
+        loadingMoreAlbums = false
+        errorMessage = nil
+    }
+
     private func submitSearch() {
         debounceTask?.cancel()
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -770,7 +673,6 @@ struct SearchView: View {
         Task { await startSearch(trimmed) }
     }
 
-    /// 点击歌手 / 专辑：以其名称搜索歌曲
     private func searchBy(_ name: String) {
         BeansHaptics.tap()
         keyword = name
@@ -782,13 +684,7 @@ struct SearchView: View {
     }
 
     private func loadHotWords() async {
-        if provider == .qq {
-            if let words = try? await QQMusicAPI.shared.hotKeys() {
-                hotWords = words
-            }
-        } else if provider == .kugou {
-            hotWords = await KugouMusicAPI.shared.hotWords()
-        } else if let words = try? await NetEaseAPI.shared.hotSearch() {
+        if let words = try? await QQMusicAPI.shared.hotKeys() {
             hotWords = words
         }
     }
@@ -797,84 +693,175 @@ struct SearchView: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         searchTask?.cancel()
-        let selectedProvider = provider
+        loadMoreTask?.cancel()
         let selectedType = resultType
+        let isNewKeyword = activeQuery != trimmed
         searchTask = Task {
             await MainActor.run {
                 searching = true
                 errorMessage = nil
+                if isNewKeyword {
+                    activeQuery = trimmed
+                    songResults = []
+                    artistResults = []
+                    albumResults = []
+                    songPage = 1
+                    artistPage = 1
+                    albumPage = 1
+                    songHasMore = true
+                    artistHasMore = true
+                    albumHasMore = true
+                }
             }
-            BeansLogger.shared.log("搜索：\(selectedProvider.rawValue) [\(selectedType.rawValue)] \(trimmed)", level: .info)
+            BeansLogger.shared.log("QQ 搜索：[\(selectedType.rawValue)] \(trimmed)", level: .info)
             defer {
                 if !Task.isCancelled {
                     Task { @MainActor in searching = false }
                 }
             }
             do {
-                switch (selectedProvider, selectedType) {
-                case (.netease, .song):
-                    let songs = try await NetEaseAPI.shared.search(keyword: trimmed, limit: 40)
+                switch selectedType {
+                case .song:
+                    let songs = try await QQMusicAPI.shared.searchSongs(keyword: trimmed, limit: pageSize, offset: 0)
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        songResults = songs
-                        if !songs.isEmpty { BeansHaptics.success() }
+                        var seen = Set<String>()
+                        songResults = songs.filter { seen.insert($0.identityKey).inserted }
+                        songPage = 1
+                        songHasMore = songs.count >= pageSize
+                        if !songResults.isEmpty { BeansHaptics.success() }
                     }
-                case (.netease, .artist):
-                    let artists = try await NetEaseAPI.shared.searchArtists(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { artistResults = artists }
-                case (.netease, .album):
-                    let albums = try await NetEaseAPI.shared.searchAlbums(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { albumResults = albums }
-                case (.qq, .song):
-                    let songs = try await QQMusicAPI.shared.searchSongs(keyword: trimmed)
+                case .artist:
+                    let artists = try await QQMusicAPI.shared.searchArtists(keyword: trimmed, limit: pageSize, page: 1)
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        songResults = songs
-                        if !songs.isEmpty { BeansHaptics.success() }
+                        var seen = Set<String>()
+                        artistResults = artists.filter { seen.insert($0.id).inserted }
+                        artistPage = 1
+                        artistHasMore = artists.count >= pageSize
                     }
-                case (.qq, .artist):
-                    let artists = try await QQMusicAPI.shared.searchArtists(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { artistResults = artists }
-                case (.qq, .album):
-                    let albums = try await QQMusicAPI.shared.searchAlbums(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { albumResults = albums }
-                case (.kugou, .song):
-                    let songs = try await KugouMusicAPI.shared.searchSongs(keyword: trimmed, limit: 40)
+                case .album:
+                    let albums = try await QQMusicAPI.shared.searchAlbums(keyword: trimmed, limit: pageSize, page: 1)
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
-                        songResults = songs
-                        if !songs.isEmpty { BeansHaptics.success() }
+                        var seen = Set<String>()
+                        albumResults = albums.filter { seen.insert($0.id).inserted }
+                        albumPage = 1
+                        albumHasMore = albums.count >= pageSize
                     }
-                case (.kugou, .artist):
-                    let artists = try await KugouMusicAPI.shared.searchArtists(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { artistResults = artists }
-                case (.kugou, .album):
-                    let albums = try await KugouMusicAPI.shared.searchAlbums(keyword: trimmed)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run { albumResults = albums }
                 }
-                let count = await MainActor.run {
-                    selectedType == .song ? songResults.count : (selectedType == .artist ? artistResults.count : albumResults.count)
-                }
-                BeansLogger.shared.log("搜索完成：\(selectedProvider.rawValue) [\(selectedType.rawValue)] \(trimmed) 结果=\(count)", level: .info)
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     errorMessage = error.localizedDescription
                 }
-                BeansLogger.shared.log("搜索失败：\(selectedProvider.rawValue) \(trimmed) - \(error.localizedDescription)", level: .error)
             }
         }
-        await searchTask?.value
+    }
+
+    private func triggerLoadMoreSongs() {
+        guard !searching, !loadingMoreSongs, songHasMore else { return }
+        let query = activeQuery
+        guard !query.isEmpty else { return }
+        let nextPage = songPage + 1
+        let offset = (nextPage - 1) * pageSize
+        loadingMoreSongs = true
+        loadMoreTask = Task {
+            defer {
+                Task { @MainActor in loadingMoreSongs = false }
+            }
+            do {
+                let batch = try await QQMusicAPI.shared.searchSongs(keyword: query, limit: pageSize, offset: offset)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard activeQuery == query else { return }
+                    var existing = Set(songResults.map(\.identityKey))
+                    let fresh = batch.filter { existing.insert($0.identityKey).inserted }
+                    if fresh.isEmpty {
+                        songHasMore = false
+                    } else {
+                        songResults.append(contentsOf: fresh)
+                        songPage = nextPage
+                        songHasMore = batch.count >= pageSize
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if activeQuery == query { songHasMore = false }
+                }
+            }
+        }
+    }
+
+    private func triggerLoadMoreArtists() {
+        guard !searching, !loadingMoreArtists, artistHasMore else { return }
+        let query = activeQuery
+        guard !query.isEmpty else { return }
+        let nextPage = artistPage + 1
+        loadingMoreArtists = true
+        loadMoreTask = Task {
+            defer {
+                Task { @MainActor in loadingMoreArtists = false }
+            }
+            do {
+                let batch = try await QQMusicAPI.shared.searchArtists(keyword: query, limit: pageSize, page: nextPage)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard activeQuery == query else { return }
+                    var existing = Set(artistResults.map(\.id))
+                    let fresh = batch.filter { existing.insert($0.id).inserted }
+                    if fresh.isEmpty {
+                        artistHasMore = false
+                    } else {
+                        artistResults.append(contentsOf: fresh)
+                        artistPage = nextPage
+                        artistHasMore = batch.count >= pageSize
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if activeQuery == query { artistHasMore = false }
+                }
+            }
+        }
+    }
+
+    private func triggerLoadMoreAlbums() {
+        guard !searching, !loadingMoreAlbums, albumHasMore else { return }
+        let query = activeQuery
+        guard !query.isEmpty else { return }
+        let nextPage = albumPage + 1
+        loadingMoreAlbums = true
+        loadMoreTask = Task {
+            defer {
+                Task { @MainActor in loadingMoreAlbums = false }
+            }
+            do {
+                let batch = try await QQMusicAPI.shared.searchAlbums(keyword: query, limit: pageSize, page: nextPage)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard activeQuery == query else { return }
+                    var existing = Set(albumResults.map(\.id))
+                    let fresh = batch.filter { existing.insert($0.id).inserted }
+                    if fresh.isEmpty {
+                        albumHasMore = false
+                    } else {
+                        albumResults.append(contentsOf: fresh)
+                        albumPage = nextPage
+                        albumHasMore = batch.count >= pageSize
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if activeQuery == query { albumHasMore = false }
+                }
+            }
+        }
     }
 }
 
-/// 专辑详情页：点击搜索结果直接进入专辑内容，不再把专辑名当作歌曲关键词重新搜索。
+// MARK: - 专辑详情页
+
 struct AlbumDetailView: View {
     let album: Album
     @EnvironmentObject private var player: PlayerManager
@@ -942,76 +929,32 @@ struct AlbumDetailView: View {
 
     private func load() async {
         let cache = DetailSongsCache.shared
-        let cacheKey = "album-\(album.source.rawValue)-\(album.id)"
+        let cacheKey = "album-qq-\(album.id)"
         if let cached = cache.cachedSongs(for: cacheKey) {
             await MainActor.run {
                 tracks = cached.songs
                 isLoading = false
                 errorMessage = nil
             }
-            if cache.isFresh(cached) {
-                return
-            }
+            if cache.isFresh(cached) { return }
         }
         await MainActor.run {
-            if tracks.isEmpty {
-                isLoading = true
-            }
+            if tracks.isEmpty { isLoading = true }
             errorMessage = nil
         }
-        do {
-            let result: [Song]
-            switch album.source {
-            case .netease:
-                guard let id = Int(album.id.replacingOccurrences(of: "netease-", with: "")) else {
-                    throw NSError(domain: "BeansAlbum", code: 1, userInfo: [NSLocalizedDescriptionKey: "专辑 ID 无效"])
-                }
-                let direct = (try? await NetEaseAPI.shared.albumSongs(albumID: id)) ?? []
-                if !direct.isEmpty {
-                    result = direct
-                } else {
-                    result = await searchFallbackSongs(
-                        queries: [albumSearchQuery, album.name],
-                        search: { query in
-                            (try? await NetEaseAPI.shared.search(keyword: query, limit: 100)) ?? []
-                        }
-                    )
-                }
-            case .qq:
-                result = await searchFallbackSongs(
-                    queries: [albumSearchQuery, album.name],
-                    search: { query in
-                        (try? await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
-                    }
-                )
-            case .kugou:
-                result = await searchFallbackSongs(
-                    queries: [albumSearchQuery, album.name],
-                    search: { query in
-                        (try? await KugouMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
-                    }
-                )
+        let result = await searchFallbackSongs(
+            queries: [albumSearchQuery, album.name],
+            search: { query in
+                (try? await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
             }
-            if !result.isEmpty {
-                cache.save(result, for: cacheKey)
-            }
-            await MainActor.run {
-                tracks = result
-                isLoading = false
-                if result.isEmpty { errorMessage = "未找到专辑歌曲" }
-            }
-        } catch {
-            await MainActor.run {
-                if tracks.isEmpty {
-                    errorMessage = error.localizedDescription
-                } else {
-                    BeansLogger.shared.log(
-                        "专辑详情后台刷新失败，继续使用缓存 album=\(album.id) error=\(error.localizedDescription)",
-                        level: .warn
-                    )
-                }
-                isLoading = false
-            }
+        )
+        if !result.isEmpty {
+            cache.save(result, for: cacheKey)
+        }
+        await MainActor.run {
+            tracks = result
+            isLoading = false
+            if result.isEmpty { errorMessage = "未找到专辑歌曲" }
         }
     }
 
@@ -1020,34 +963,19 @@ struct AlbumDetailView: View {
         return artist.isEmpty ? album.name : "\(artist) \(album.name)"
     }
 
-    private func searchFallbackSongs(
-        queries: [String],
-        search: (String) async -> [Song]
-    ) async -> [Song] {
-        guard !normalizedArtist(album.artistName).isEmpty else {
-            BeansLogger.shared.log(
-                "专辑详情筛选跳过：缺少目标歌手，平台=\(album.source.rawValue) 专辑=\(album.name)",
-                level: .debug
-            )
-            return []
-        }
+    private func searchFallbackSongs(queries: [String], search: (String) async -> [Song]) async -> [Song] {
+        guard !normalizedArtist(album.artistName).isEmpty else { return [] }
         var tried = Set<String>()
         for query in queries {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, tried.insert(trimmed).inserted else { continue }
             let songs = await search(trimmed)
             let matches = songs.filter(albumSongMatches)
-            BeansLogger.shared.log(
-                "专辑详情筛选：平台=\(album.source.rawValue) 查询=\(trimmed) 原始=\(songs.count) 专辑歌手匹配=\(matches.count)",
-                level: .debug
-            )
             if !matches.isEmpty {
                 var seen = Set<String>()
                 return matches.filter { seen.insert($0.identityKey).inserted }
             }
         }
-        // Do not display an artist's unrelated songs just because the album-name
-        // search returned something. An empty result is safer than a wrong album.
         return []
     }
 
@@ -1077,10 +1005,6 @@ struct AlbumDetailView: View {
         let expectedTokens = artistTokens(expected)
         let actualTokens = artistTokens(actual)
         guard !expectedTokens.isEmpty, !actualTokens.isEmpty else { return false }
-
-        // A song may add a featured artist, so one exact primary-artist token is
-        // sufficient. Prefix matching is limited to longer names to avoid
-        // treating an unrelated short name as the same artist.
         return expectedTokens.contains { expectedToken in
             actualTokens.contains { actualToken in
                 if expectedToken == actualToken { return true }
@@ -1107,17 +1031,10 @@ struct AlbumDetailView: View {
 }
 
 // MARK: - 搜索输入框（UIKit 封装：根治中文输入法提交问题）
-// SwiftUI TextField 在中文拼音组字中触发 onSubmit 时，binding 可能尚未拿到提交后的文本，
-// 且提交瞬间的状态更新可能丢弃未上屏的组字，表现为“输入内容消失、搜索无结果”。
-// 改用 UITextField 后：
-//  1) 回车/点搜索前先 unmarkText() 强制把拼音提交为汉字，再直接读 field.text（必定最新）；
-//  2) 输入内容由 UIKit 持有，SwiftUI 重绘不会清空输入框。
 
-/// 搜索输入框控制器：持有 UITextField 弱引用，供“搜索”按钮与热搜标签操作
 final class SearchFieldController {
     weak var textField: UITextField?
 
-    /// 提交拼音组字并返回最新文本，同时收起键盘（点“搜索”按钮调用）
     func commit() -> String {
         guard let field = textField else { return "" }
         if field.markedTextRange != nil {
@@ -1128,7 +1045,6 @@ final class SearchFieldController {
         return text
     }
 
-    /// 收起键盘（点热搜标签 / 歌手 / 专辑时调用）
     func dismissKeyboard() {
         textField?.resignFirstResponder()
     }
@@ -1165,7 +1081,6 @@ struct SearchTextField: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextField, context: Context) {
-        // 同步最新绑定值；同时刷新 coordinator 持有的父视图，保证闭包/绑定始终是最新实例
         context.coordinator.parent = self
         if uiView.text != text {
             uiView.text = text
@@ -1188,7 +1103,6 @@ struct SearchTextField: UIViewRepresentable {
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
-            // 输入法回车：先强制提交拼音再读取，确保拿到完整中文文本
             if field.markedTextRange != nil {
                 field.unmarkText()
             }

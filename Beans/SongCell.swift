@@ -3,10 +3,9 @@ import SwiftUI
 struct SongCell: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var auth: AuthStore
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
-    @AppStorage(ThirdPartyAudioQuality.downloadStorageKey) private var downloadQualityRaw = ThirdPartyAudioQuality.kb320.rawValue
+    @AppStorage(BeansAudioQuality.downloadStorageKey) private var downloadQualityRaw = BeansAudioQuality.lossless.rawValue
     private let downloadFeatureUnlocked = true
 
     let song: Song
@@ -122,12 +121,7 @@ struct SongCell: View {
 
     @MainActor
     private func downloadSong() async {
-        let quality: DownloadQuality
-        if UserDefaults.standard.object(forKey: ThirdPartyAudioQuality.downloadStorageKey) == nil {
-            quality = ThirdPartyAudioQuality.current
-        } else {
-            quality = DownloadQuality(sourceValue: downloadQualityRaw) ?? ThirdPartyAudioQuality.current
-        }
+        let quality = BeansAudioQuality(rawValue: downloadQualityRaw) ?? BeansAudioQuality.downloadCurrent
         BeansHaptics.medium()
         ToastCenter.shared.show("开始下载：\(song.name)（\(quality.displayName)）")
         let result = await DownloadManager.shared.download(song: song, quality: quality)

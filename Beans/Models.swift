@@ -1,12 +1,14 @@
 import Foundation
 
-/// 音质等级。
-enum BeansAudioQuality: String, CaseIterable, Identifiable {
+/// 音质等级（QQ 音乐官方档位）。
+enum BeansAudioQuality: String, CaseIterable, Identifiable, Sendable {
     case standard
     case higher
     case exhigh
     case lossless
     case hires
+
+    static let downloadStorageKey = "beans.downloadAudioQuality"
 
     var id: String { rawValue }
 
@@ -14,140 +16,78 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable {
         switch self {
         case .standard: return beansLocalized("标准", "Standard")
         case .higher: return beansLocalized("较高", "Higher")
-        case .exhigh: return beansLocalized("极高", "Very High")
-        case .lossless: return beansLocalized("无损", "Lossless")
+        case .exhigh: return beansLocalized("极高 320k", "320k")
+        case .lossless: return beansLocalized("无损 FLAC", "FLAC")
         case .hires: return "Hi-Res"
         }
     }
 
-    /// 网易云 songURL 的 level 参数
-    var level: String { rawValue }
-
-    /// 当前官方播放音质（默认 Hi-Res；不可用时由各平台接口自行降级）。
-    static var current: BeansAudioQuality {
-        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.hires.rawValue
-        return BeansAudioQuality(rawValue: raw) ?? .hires
-    }
-}
-
-/// 第三方音源音质。
-enum ThirdPartyAudioQuality: String, CaseIterable, Identifiable, Sendable {
-    case kb128 = "128k"
-    case kb320 = "320k"
-    case flac = "flac"
-    case flac24bit = "flac24bit"
-    case hires = "hires"
-    case atmos = "atmos"
-    case atmosPlus = "atmos_plus"
-    case master = "master"
-
-    static let storageKey = "beans.thirdPartyAudioQuality"
-    static let downloadStorageKey = "beans.downloadAudioQuality"
-
-    var id: String { rawValue }
-
-    /// 兼容第三方脚本常见的音质别名（例如 24bit / lossless）。
-    init?(sourceValue: String) {
-        let normalized = sourceValue
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        switch normalized {
-        case "128", "128k", "low", "standard": self = .kb128
-        case "320", "320k", "high", "exhigh": self = .kb320
-        case "flac", "lossless": self = .flac
-        case "24bit", "flac24", "flac24bit", "hires24": self = .flac24bit
-        case "hires", "highres", "high-resolution": self = .hires
-        case "atmos", "dolby": self = .atmos
-        case "atmosplus", "atmos_plus", "dolbyplus": self = .atmosPlus
-        case "master", "masterquality": self = .master
-        default: return nil
-        }
-    }
-
-    var displayName: String {
+    /// 对应的 QQ 音乐 vkey 档位前缀。
+    var qqBR: String {
         switch self {
-        case .kb128: return beansLocalized("128k", "128k")
-        case .kb320: return beansLocalized("320k", "320k")
-        case .flac: return beansLocalized("无损 FLAC", "FLAC")
-        case .flac24bit: return beansLocalized("FLAC 24 位", "FLAC 24-bit")
-        case .hires: return beansLocalized("Hi-Res", "Hi-Res")
-        case .atmos: return beansLocalized("Atmos", "Atmos")
-        case .atmosPlus: return beansLocalized("Atmos+", "Atmos+")
-        case .master: return beansLocalized("Master", "Master")
+        case .standard, .higher: return "M500"
+        case .exhigh: return "M800"
+        case .lossless, .hires: return "F000"
         }
     }
 
-    /// 当前第三方音源优先音质。
-    static var current: ThirdPartyAudioQuality {
-        UserDefaults.standard.string(forKey: storageKey)
-            .flatMap { ThirdPartyAudioQuality(sourceValue: $0) } ?? .kb320
-    }
-
-    /// 下载使用的独立音质设置，默认保持 320k 以兼容旧版本。
-    static var downloadCurrent: ThirdPartyAudioQuality {
-        UserDefaults.standard.string(forKey: downloadStorageKey)
-            .flatMap { ThirdPartyAudioQuality(sourceValue: $0) } ?? .kb320
-    }
-
-    /// 按第三方接口的平台代码返回可用档位。
-    static func supported(providerCode: String) -> [ThirdPartyAudioQuality] {
-        switch providerCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "kw", "mg":
-            return [.kb128, .kb320, .flac, .flac24bit, .hires]
-        case "kg":
-            return [.kb128, .kb320, .flac, .flac24bit, .hires, .atmos, .master]
-        case "tx":
-            return allCases
-        case "wy":
-            return [.kb128, .kb320, .flac, .flac24bit, .hires, .atmos, .master]
-        case "git":
-            return [.kb128, .kb320, .flac]
-        default:
-            return allCases
-        }
-    }
-
-    static func supported(for source: SongSource) -> [ThirdPartyAudioQuality] {
-        switch source {
-        case .netease: return supported(providerCode: "wy")
-        case .qq: return supported(providerCode: "tx")
-        case .kugou: return supported(providerCode: "kg")
+    var defaultFileExtension: String {
+        switch self {
+        case .standard, .higher, .exhigh: return "mp3"
+        case .lossless, .hires: return "flac"
         }
     }
 
     /// 从高到低的降级链。
-    var fallbackChain: [ThirdPartyAudioQuality] {
+    var fallbackChain: [BeansAudioQuality] {
         switch self {
-        case .kb128:
-            return [.kb128]
-        case .kb320:
-            return [.kb320, .kb128]
-        case .flac:
-            return [.flac, .kb320, .kb128]
-        case .flac24bit:
-            return [.flac24bit, .flac, .kb320, .kb128]
-        case .hires:
-            return [.hires, .flac24bit, .flac, .kb320, .kb128]
-        case .atmos:
-            return [.atmos, .hires, .flac24bit, .flac, .kb320, .kb128]
-        case .atmosPlus:
-            return [.atmosPlus, .atmos, .hires, .flac24bit, .flac, .kb320, .kb128]
-        case .master:
-            return [.master, .atmosPlus, .atmos, .hires, .flac24bit, .flac, .kb320, .kb128]
+        case .standard: return [.standard]
+        case .higher: return [.higher, .standard]
+        case .exhigh: return [.exhigh, .standard]
+        case .lossless: return [.lossless, .exhigh, .standard]
+        case .hires: return [.hires, .lossless, .exhigh, .standard]
+        }
+    }
+
+    /// 当前官方播放音质（默认 Hi-Res；不可用时由 QQ 接口自动降级）。
+    static var current: BeansAudioQuality {
+        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.hires.rawValue
+        return BeansAudioQuality(rawValue: raw) ?? .hires
+    }
+
+    /// 下载使用的独立音质设置，默认无损 FLAC。
+    static var downloadCurrent: BeansAudioQuality {
+        let raw = UserDefaults.standard.string(forKey: downloadStorageKey) ?? Self.lossless.rawValue
+        return BeansAudioQuality(rawValue: raw) ?? .lossless
+    }
+}
+
+/// 接口请求错误
+enum BeansAPIError: LocalizedError {
+    case network
+    case httpStatus(Int, String)
+    case decoding(String)
+    case unknown(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .network: return "网络连接失败，请检查网络"
+        case .httpStatus(let code, let snippet):
+            return snippet.isEmpty ? "服务器响应异常（\(code)）" : "服务器响应异常（\(code)）\(snippet)"
+        case .decoding(let snippet):
+            return snippet.isEmpty ? "数据解析失败" : "数据解析失败：\(snippet)"
+        case .unknown(let message): return message
         }
     }
 }
 
-/// 歌曲来源（网易云 / QQ音乐 / 酷狗音乐）
+/// 歌曲来源（仅保留 QQ 音乐）
 enum SongSource: String, Codable, Sendable {
-    case netease
     case qq
-    case kugou
 
-    /// 兼容旧版本地收藏：未知或已下线来源统一回退为网易云
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = SongSource(rawValue: raw) ?? .netease
+        _ = try? decoder.singleValueContainer().decode(String.self)
+        self = .qq
     }
 }
 
@@ -158,18 +98,14 @@ struct Song: Identifiable, Hashable, Codable {
     let album: String
     let coverURL: URL?
     let duration: TimeInterval
-    /// 歌曲来源（网易云 / QQ音乐）
     let source: SongSource
-    /// QQ 音乐 songmid（source == .qq 时用于获取播放地址与歌词）
+    /// QQ 音乐 songmid（用于获取播放地址与歌词）
     let qqMid: String?
-    /// QQ 音乐音频文件 media_mid；部分歌曲与 songmid 不同，取 vkey 时必须优先使用
+    /// QQ 音乐音频文件 media_mid；部分歌曲与 songmid 不同，取 vkey 时优先使用
     let qqMediaMid: String?
-    /// 酷狗音乐文件 hash 与专辑音频 id（source == .kugou 时用于获取播放地址与歌词）
-    let kugouHash: String?
-    let kugouAlbumAudioId: String?
-    let kugouAlbumId: String?
-    let kugouQualityHashes: [String: String]?
-    /// 付费/VIP 标记（网易云：0 免费、1 VIP、4 付费单曲；QQ：0 免费、非 0 付费）
+    /// QQ 音乐专辑 mid（用于跳转专辑详情）
+    let qqAlbumMid: String?
+    /// 付费/VIP 标记（QQ payplay：0 免费，非 0 付费/VIP）
     let fee: Int
 
     var formattedDuration: String {
@@ -177,30 +113,30 @@ struct Song: Identifiable, Hashable, Codable {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    /// 跨平台唯一标识（避免网易云与 QQ 音乐歌曲 id 撞车）
     var identityKey: String {
-        switch source {
-        case .qq: return "qq-\(id)"
-        case .kugou: return "kugou-\(id)"
-        case .netease: return "netease-\(id)"
+        if let mid = qqMid, !mid.isEmpty {
+            return "qq-\(mid)"
         }
+        return "qq-\(id)"
     }
 
-    /// 是否为 VIP / 付费歌曲（用于列表与播放器角标）
-    /// 网易云 fee：0 免费、1 VIP、4 付费单曲；8 为翻唱/免费资源，不视为 VIP
-    /// QQ payplay：0 免费，非 0 需要会员/付费
     var isVIP: Bool {
-        switch source {
-        case .netease:
-            return fee == 1 || fee == 4
-        case .qq:
-            return fee != 0
-        case .kugou:
-            return fee != 0
-        }
+        fee != 0
     }
 
-    init(id: Int, name: String, artists: String, album: String, coverURL: URL?, duration: TimeInterval, source: SongSource = .netease, qqMid: String? = nil, qqMediaMid: String? = nil, kugouHash: String? = nil, kugouAlbumAudioId: String? = nil, kugouAlbumId: String? = nil, kugouQualityHashes: [String: String]? = nil, fee: Int = 0) {
+    init(
+        id: Int,
+        name: String,
+        artists: String,
+        album: String,
+        coverURL: URL?,
+        duration: TimeInterval,
+        source: SongSource = .qq,
+        qqMid: String? = nil,
+        qqMediaMid: String? = nil,
+        qqAlbumMid: String? = nil,
+        fee: Int = 0
+    ) {
         self.id = id
         self.name = name
         self.artists = artists
@@ -210,44 +146,13 @@ struct Song: Identifiable, Hashable, Codable {
         self.source = source
         self.qqMid = qqMid
         self.qqMediaMid = qqMediaMid
-        self.kugouHash = kugouHash
-        self.kugouAlbumAudioId = kugouAlbumAudioId
-        self.kugouAlbumId = kugouAlbumId
-        self.kugouQualityHashes = kugouQualityHashes
+        self.qqAlbumMid = qqAlbumMid
         self.fee = fee
     }
 
-    init?(json: [String: Any]) {
-        guard let id = json["id"] as? Int else { return nil }
-        self.id = id
-        name = json["name"] as? String ?? ""
-        let artistsArray = json["artists"] as? [[String: Any]] ?? (json["ar"] as? [[String: Any]]) ?? []
-        artists = artistsArray.compactMap { $0["name"] as? String }.joined(separator: " / ")
-        if let albumDict = json["album"] as? [String: Any] {
-            album = albumDict["name"] as? String ?? ""
-            let pic = albumDict["picUrl"] as? String ?? (albumDict["blurPicUrl"] as? String ?? "")
-            coverURL = pic.isEmpty ? nil : URL(string: pic)
-        } else if let al = json["al"] as? [String: Any] {
-            album = al["name"] as? String ?? ""
-            let pic = al["picUrl"] as? String ?? ""
-            coverURL = pic.isEmpty ? nil : URL(string: pic)
-        } else {
-            album = ""
-            coverURL = nil
-        }
-        let ms = json["duration"] as? Int ?? (json["dt"] as? Int) ?? 0
-        duration = Double(ms) / 1000.0
-        source = .netease
-        qqMid = nil
-        qqMediaMid = nil
-        kugouHash = nil
-        kugouAlbumAudioId = nil
-        kugouAlbumId = nil
-        kugouQualityHashes = nil
-        fee = json["fee"] as? Int ?? 0
+    private enum CodingKeys: String, CodingKey {
+        case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, qqAlbumMid, fee
     }
-
-    private enum CodingKeys: String, CodingKey { case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, kugouHash, kugouAlbumAudioId, kugouAlbumId, kugouQualityHashes, fee }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -257,13 +162,10 @@ struct Song: Identifiable, Hashable, Codable {
         album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
         coverURL = try c.decodeIfPresent(URL.self, forKey: .coverURL)
         duration = try c.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0
-        source = try c.decodeIfPresent(SongSource.self, forKey: .source) ?? .netease
+        source = try c.decodeIfPresent(SongSource.self, forKey: .source) ?? .qq
         qqMid = try c.decodeIfPresent(String.self, forKey: .qqMid)
         qqMediaMid = try c.decodeIfPresent(String.self, forKey: .qqMediaMid)
-        kugouHash = try c.decodeIfPresent(String.self, forKey: .kugouHash)
-        kugouAlbumAudioId = try c.decodeIfPresent(String.self, forKey: .kugouAlbumAudioId)
-        kugouAlbumId = try c.decodeIfPresent(String.self, forKey: .kugouAlbumId)
-        kugouQualityHashes = try c.decodeIfPresent([String: String].self, forKey: .kugouQualityHashes)
+        qqAlbumMid = try c.decodeIfPresent(String.self, forKey: .qqAlbumMid)
         fee = try c.decodeIfPresent(Int.self, forKey: .fee) ?? 0
     }
 
@@ -278,23 +180,27 @@ struct Song: Identifiable, Hashable, Codable {
         try c.encode(source, forKey: .source)
         try c.encodeIfPresent(qqMid, forKey: .qqMid)
         try c.encodeIfPresent(qqMediaMid, forKey: .qqMediaMid)
-        try c.encodeIfPresent(kugouHash, forKey: .kugouHash)
-        try c.encodeIfPresent(kugouAlbumAudioId, forKey: .kugouAlbumAudioId)
-        try c.encodeIfPresent(kugouAlbumId, forKey: .kugouAlbumId)
-        try c.encodeIfPresent(kugouQualityHashes, forKey: .kugouQualityHashes)
+        try c.encodeIfPresent(qqAlbumMid, forKey: .qqAlbumMid)
         try c.encode(fee, forKey: .fee)
     }
 }
 
-/// 歌手搜索结果（网易云 / QQ音乐通用）
+/// QQ 音乐歌手模型
 struct Artist: Identifiable, Hashable {
     let id: String
     let name: String
     let coverURL: URL?
     let source: SongSource
+
+    init(id: String, name: String, coverURL: URL?, source: SongSource = .qq) {
+        self.id = id
+        self.name = name
+        self.coverURL = coverURL
+        self.source = source
+    }
 }
 
-/// 专辑搜索结果（网易云 / QQ音乐通用）
+/// QQ 音乐专辑模型
 struct Album: Identifiable, Hashable {
     let id: String
     let name: String
@@ -302,8 +208,18 @@ struct Album: Identifiable, Hashable {
     let coverURL: URL?
     let source: SongSource
     var trackCount: Int?
+
+    init(id: String, name: String, artistName: String, coverURL: URL?, source: SongSource = .qq, trackCount: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.artistName = artistName
+        self.coverURL = coverURL
+        self.source = source
+        self.trackCount = trackCount
+    }
 }
 
+/// QQ 音乐歌单模型
 struct Playlist: Identifiable, Hashable, Codable {
     let id: Int
     let name: String
@@ -311,65 +227,20 @@ struct Playlist: Identifiable, Hashable, Codable {
     let trackCount: Int
     let creatorName: String
     let specialType: Int
-    /// 歌单来源（网易云 / QQ音乐），非网易云歌单用对应接口加载
     let source: SongSource
 
-    init(id: Int, name: String, coverURL: URL?, trackCount: Int = 0, source: SongSource = .netease) {
+    init(id: Int, name: String, coverURL: URL?, trackCount: Int = 0, creatorName: String = "", source: SongSource = .qq) {
         self.id = id
         self.name = name
         self.coverURL = coverURL
         self.trackCount = trackCount
-        self.creatorName = ""
+        self.creatorName = creatorName
         self.specialType = 0
         self.source = source
     }
-
-    init?(json: [String: Any]) {
-        guard let id = json["id"] as? Int else { return nil }
-        self.id = id
-        name = json["name"] as? String ?? ""
-        trackCount = json["trackCount"] as? Int ?? 0
-        let pic = json["coverImgUrl"] as? String ?? json["picUrl"] as? String ?? ""
-        coverURL = pic.isEmpty ? nil : URL(string: pic)
-        creatorName = (json["creator"] as? [String: Any])?["nickname"] as? String ?? ""
-        specialType = json["specialType"] as? Int ?? 0
-        source = .netease
-    }
-
-    init?(personalizedJSON json: [String: Any]) {
-        guard let id = json["id"] as? Int else { return nil }
-        self.id = id
-        name = json["name"] as? String ?? ""
-        trackCount = 0
-        let pic = json["picUrl"] as? String ?? ""
-        coverURL = pic.isEmpty ? nil : URL(string: pic)
-        creatorName = ""
-        specialType = json["specialType"] as? Int ?? 0
-        source = .netease
-    }
-
-    var isNetEaseLikedPlaylist: Bool {
-        source == .netease && (specialType == 5 || name == "我喜欢的音乐" || name.localizedCaseInsensitiveContains("liked songs"))
-    }
 }
 
-struct TopList: Identifiable, Hashable {
-    let id: Int
-    let name: String
-    let coverURL: URL?
-    let updateFrequency: String
-
-    init?(json: [String: Any]) {
-        guard let id = json["id"] as? Int else { return nil }
-        self.id = id
-        name = json["name"] as? String ?? ""
-        let pic = json["coverImgUrl"] as? String ?? ""
-        coverURL = pic.isEmpty ? nil : URL(string: pic)
-        updateFrequency = json["updateFrequency"] as? String ?? ""
-    }
-}
-
-/// QQ 峰尖榜总览项
+/// QQ 巅峰榜总览项
 struct QQTopInfo: Identifiable, Hashable {
     let id: Int
     let name: String
@@ -378,19 +249,11 @@ struct QQTopInfo: Identifiable, Hashable {
     let coverURL: URL?
 }
 
-/// 酷狗官方排行榜总览项
-struct KugouTopInfo: Identifiable, Hashable {
-    let id: Int
-    let name: String
-    let updateFrequency: String
-    let coverURL: URL?
-}
-
 struct LyricLine: Identifiable, Hashable {
     let id: UUID
     let time: Double
     let text: String
-    /// 歌词翻译（网易云 tlyric，可空）
+    /// 歌词翻译（QQ trans，可空）
     var translation: String?
 
     init(time: Double, text: String, translation: String? = nil) {
@@ -402,7 +265,7 @@ struct LyricLine: Identifiable, Hashable {
 }
 
 enum LyricParser {
-    /// 解析歌词；可选传入翻译歌词（网易云 tlyric），按时间戳合并到对应行
+    /// 解析歌词；可选传入翻译歌词，按时间戳合并到对应行
     static func parse(_ raw: String, translationRaw: String? = nil) -> [LyricLine] {
         var lines = parseCore(raw, offset: declaredOffsetSeconds(in: raw))
         if let translationRaw, !translationRaw.isEmpty {
@@ -479,62 +342,6 @@ enum LyricTiming {
     }
 }
 
-struct NetEaseUser: Identifiable, Hashable, Codable {
-    let uid: Int
-    let nickname: String
-    let avatarURL: URL?
-    /// 网易云会员类型：0 无会员；非 0 有 VIP；>= 11 为黑胶 SVIP（接口字段 profile.vipType）
-    let vipType: Int
-
-    var id: Int { uid }
-
-    /// VIP 标识：nil 表示无会员
-    var vipBadge: String? {
-        if vipType >= 11 { return "SVIP" }
-        if vipType > 0 { return "VIP" }
-        return nil
-    }
-
-    init?(json: [String: Any]) {
-        guard let id = json["userId"] as? Int ?? (json["id"] as? Int) else { return nil }
-        uid = id
-        nickname = json["nickname"] as? String ?? ""
-        let pic = json["avatarUrl"] as? String ?? ""
-        avatarURL = pic.isEmpty ? nil : URL(string: pic)
-        vipType = json["vipType"] as? Int ?? 0
-    }
-
-    enum CodingKeys: String, CodingKey { case uid, nickname, avatarURL, vipType }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        uid = try c.decode(Int.self, forKey: .uid)
-        nickname = try c.decode(String.self, forKey: .nickname)
-        avatarURL = try c.decodeIfPresent(URL.self, forKey: .avatarURL)
-        vipType = try c.decodeIfPresent(Int.self, forKey: .vipType) ?? 0
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(uid, forKey: .uid)
-        try c.encode(nickname, forKey: .nickname)
-        try c.encodeIfPresent(avatarURL, forKey: .avatarURL)
-        try c.encode(vipType, forKey: .vipType)
-    }
-}
-/// 听歌排行条目（网易云听歌记录）
-struct PlayRecordItem: Identifiable, Hashable {
-    let song: Song
-    let playCount: Int
-    var id: Int { song.id }
-}
-
-/// 听歌排行结果（列表 + 真实总数，避免被接口单次上限截断）
-struct PlayRecordResult {
-    let items: [PlayRecordItem]
-    let totalCount: Int
-}
-
 // MARK: - 歌曲评论
 
 struct SongComment: Identifiable, Hashable {
@@ -553,20 +360,6 @@ struct SongComment: Identifiable, Hashable {
         self.avatarURL = avatarURL
         self.time = time
         self.likedCount = likedCount
-        self.isHot = isHot
-    }
-
-    init?(json: [String: Any], isHot: Bool = false) {
-        guard let id = json["commentId"] as? Int else { return nil }
-        self.id = id
-        content = json["content"] as? String ?? ""
-        let user = json["user"] as? [String: Any]
-        nickname = user?["nickname"] as? String ?? ""
-        let avatar = user?["avatarUrl"] as? String ?? ""
-        avatarURL = avatar.isEmpty ? nil : URL(string: avatar)
-        let ms = json["time"] as? Int ?? 0
-        time = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-        likedCount = json["likedCount"] as? Int ?? 0
         self.isHot = isHot
     }
 }

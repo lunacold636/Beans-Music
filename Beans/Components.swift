@@ -451,7 +451,6 @@ extension View {
 }
 
 private struct BeansDetailMiniPlayerModifier: ViewModifier {
-    @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var theme: ThemeStore
     @ObservedObject private var favorites = FavoritesStore.shared
@@ -480,7 +479,6 @@ private struct BeansDetailMiniPlayerModifier: ViewModifier {
                     usesSystemInteractiveDismissal: false
                 ) {
                     PlayerView(isPresented: $showPlayer)
-                        .environmentObject(auth)
                         .environmentObject(player)
                         .environmentObject(player.clock)
                         .environmentObject(theme)

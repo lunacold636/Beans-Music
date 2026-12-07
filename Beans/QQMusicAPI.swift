@@ -31,7 +31,7 @@ final class QQMusicAPI {
     // MARK: - 基础请求
 
     private func get(_ urlString: String, referer: String = "https://y.qq.com/", cookie: String = "") async throws -> [String: Any] {
-        guard let url = URL(string: urlString) else { throw NetEaseError.unknown("请求地址无效") }
+        guard let url = URL(string: urlString) else { throw BeansAPIError.unknown("请求地址无效") }
         let startedAt = Date()
         BeansLogger.shared.log("QQ HTTP GET 开始 url=\(Self.sanitizedURL(urlString)) referer=\(referer) cookie=\(Self.cookieSummary(cookie))", level: .debug)
         var request = URLRequest(url: url)
@@ -44,12 +44,12 @@ final class QQMusicAPI {
             BeansLogger.shared.log("QQ HTTP GET 完成 status=\(status) bytes=\(data.count) elapsed=\(Self.elapsed(startedAt))", level: .debug)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 BeansLogger.shared.log("QQ HTTP GET 非 200 status=\(status) response=\(Self.responseSummary(data))", level: .warn)
-                throw NetEaseError.network
+                throw BeansAPIError.network
             }
             guard let json = parseJSON(data) else {
                 BeansLogger.shared.log("QQ HTTP GET JSON 解析失败 response=\(Self.responseSummary(data))", level: .error)
                 let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-                throw NetEaseError.decoding(String(snippet))
+                throw BeansAPIError.decoding(String(snippet))
             }
             BeansLogger.shared.log("QQ HTTP GET JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
@@ -63,7 +63,7 @@ final class QQMusicAPI {
     private func musicu(_ payload: [String: Any], cookie: String = "", timeout: TimeInterval = 6) async throws -> [String: Any] {
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let url = URL(string: base) else {
-            throw NetEaseError.unknown("请求参数错误")
+            throw BeansAPIError.unknown("请求参数错误")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -84,12 +84,12 @@ final class QQMusicAPI {
             BeansLogger.shared.log("QQ musicu POST 完成 status=\(status) bytes=\(data.count) elapsed=\(Self.elapsed(startedAt))", level: .debug)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 BeansLogger.shared.log("QQ musicu 非 200 status=\(status) response=\(Self.responseSummary(data))", level: .warn)
-                throw NetEaseError.network
+                throw BeansAPIError.network
             }
             guard let json = parseJSON(data) else {
                 BeansLogger.shared.log("QQ musicu JSON 解析失败 response=\(Self.responseSummary(data))", level: .error)
                 let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-                throw NetEaseError.decoding(String(snippet))
+                throw BeansAPIError.decoding(String(snippet))
             }
             BeansLogger.shared.log("QQ musicu JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
@@ -101,7 +101,7 @@ final class QQMusicAPI {
 
     /// 表单 POST（fcg 老接口统一走这里，如 H5 评论接口）
     private func postForm(_ urlString: String, body: [String: Any], referer: String = "https://y.qq.com/", cookie: String = "") async throws -> [String: Any] {
-        guard let url = URL(string: urlString) else { throw NetEaseError.unknown("请求地址无效") }
+        guard let url = URL(string: urlString) else { throw BeansAPIError.unknown("请求地址无效") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -113,11 +113,11 @@ final class QQMusicAPI {
         request.httpBody = comps.query?.data(using: .utf8)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw NetEaseError.network
+            throw BeansAPIError.network
         }
         guard let json = parseJSON(data) else {
             let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-            throw NetEaseError.decoding(String(snippet))
+            throw BeansAPIError.decoding(String(snippet))
         }
         return json
     }
@@ -214,7 +214,7 @@ final class QQMusicAPI {
 
     /// 移动端 musicu.fcg 请求（使用 Android 移动端 UA 与固定设备指纹）
     private func mobileMusicu(module: String, method: String, param: [String: Any], timeout: TimeInterval = 10) async throws -> [String: Any] {
-        guard let url = URL(string: base) else { throw NetEaseError.unknown("请求地址无效") }
+        guard let url = URL(string: base) else { throw BeansAPIError.unknown("请求地址无效") }
         let payload: [String: Any] = [
             "comm": mobileComm(),
             "req_0": [
@@ -224,7 +224,7 @@ final class QQMusicAPI {
             ],
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
-            throw NetEaseError.unknown("请求参数错误")
+            throw BeansAPIError.unknown("请求参数错误")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -239,10 +239,10 @@ final class QQMusicAPI {
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw NetEaseError.network
+            throw BeansAPIError.network
         }
         guard let json = parseJSON(data) else {
-            throw NetEaseError.decoding("QQ mobileMusicu JSON 解析失败")
+            throw BeansAPIError.decoding("QQ mobileMusicu JSON 解析失败")
         }
         return (json["req_0"] as? [String: Any])?["data"] as? [String: Any] ?? [:]
     }
@@ -318,8 +318,9 @@ final class QQMusicAPI {
         return []
     }
 
-    /// 搜索歌手（移动端 DoSearchForQQMusicMobile search_type=1 为主，smartbox_new 兜底）
-    func searchArtists(keyword: String, limit: Int = 30) async throws -> [Artist] {
+    /// 搜索歌手（移动端 DoSearchForQQMusicMobile search_type=1 为主，支持 page 翻页）
+    func searchArtists(keyword: String, limit: Int = 30, page: Int = 1) async throws -> [Artist] {
+        let safePage = max(page, 1)
         if let data = try? await mobileMusicu(
             module: "music.search.SearchCgiService",
             method: "DoSearchForQQMusicMobile",
@@ -328,7 +329,7 @@ final class QQMusicAPI {
                 "query": keyword,
                 "search_type": 1,
                 "num_per_page": limit,
-                "page_num": 1,
+                "page_num": safePage,
                 "highlight": 0,
                 "grp": 1,
             ]
@@ -349,8 +350,9 @@ final class QQMusicAPI {
                     source: .qq
                 ))
             }
-            if !artists.isEmpty { return artists }
+            if !artists.isEmpty || safePage > 1 { return artists }
         }
+        guard safePage == 1 else { return [] }
         // 兜底：smartbox_new.fcg 联想接口
         if let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&s_from=pc_header&type=1&key=\(encoded)"),
@@ -391,8 +393,9 @@ final class QQMusicAPI {
         return []
     }
 
-    /// 搜索专辑（移动端 DoSearchForQQMusicMobile search_type=2 为主）
-    func searchAlbums(keyword: String, limit: Int = 30) async throws -> [Album] {
+    /// 搜索专辑（移动端 DoSearchForQQMusicMobile search_type=2 为主，支持 page 翻页）
+    func searchAlbums(keyword: String, limit: Int = 30, page: Int = 1) async throws -> [Album] {
+        let safePage = max(page, 1)
         if let data = try? await mobileMusicu(
             module: "music.search.SearchCgiService",
             method: "DoSearchForQQMusicMobile",
@@ -401,18 +404,18 @@ final class QQMusicAPI {
                 "query": keyword,
                 "search_type": 2,
                 "num_per_page": limit,
-                "page_num": 1,
+                "page_num": safePage,
                 "highlight": 0,
                 "grp": 1,
             ]
         ) {
             let body = data["body"] as? [String: Any] ?? [:]
             let list = body["item_album"] as? [[String: Any]] ?? []
-            if !list.isEmpty {
+            if !list.isEmpty || safePage > 1 {
                 return parseAlbumItems(list)
             }
         }
-        if let url = clientSearchURL(keyword: keyword, limit: limit, type: 8),
+        if let url = clientSearchURL(keyword: keyword, limit: limit, type: 8, page: safePage),
            let json = try? await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html") {
             let list = ((json["data"] as? [String: Any])?["album"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
             if !list.isEmpty {
@@ -1643,7 +1646,7 @@ final class QQMusicAPI {
     /// 比旧的 RecommendPlaylist musicu 接口更接近官网实际展示内容。
     func hotPlaylists(limit: Int = 18) async throws -> [Playlist] {
         guard let url = URL(string: "https://y.qq.com/") else {
-            throw NetEaseError.unknown("QQ 音乐官网地址无效")
+            throw BeansAPIError.unknown("QQ 音乐官网地址无效")
         }
         var request = URLRequest(url: url)
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5", forHTTPHeaderField: "User-Agent")
@@ -1654,7 +1657,7 @@ final class QQMusicAPI {
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard status == 200, let html = String(data: data, encoding: .utf8) else {
             BeansLogger.shared.log("QQ 官网热门歌单加载失败 status=\(status) bytes=\(data.count)", level: .error)
-            throw NetEaseError.network
+            throw BeansAPIError.network
         }
 
         if let initialData = Self.initialData(from: html) {
@@ -1678,7 +1681,7 @@ final class QQMusicAPI {
 
         let pattern = #""imgurl"\s*:\s*"([^"]+)".*?"dissname"\s*:\s*"([^"]*)".*?"listennum"\s*:\s*([0-9]+).*?"dissid"\s*:\s*([0-9]+)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
-            throw NetEaseError.decoding("QQ 官网热门歌单解析器初始化失败")
+            throw BeansAPIError.decoding("QQ 官网热门歌单解析器初始化失败")
         }
         let range = NSRange(html.startIndex..<html.endIndex, in: html)
         var playlists: [Playlist] = []
