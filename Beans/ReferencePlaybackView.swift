@@ -16,10 +16,8 @@ private struct ReferencePlaybackPresentationMetrics {
 struct ReferencePlaybackView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var localLibrary = LocalLibraryStore.shared
     @ObservedObject private var appleLayout = AppleMusicLayoutStore.shared
 
     let song: Song?
@@ -45,19 +43,13 @@ struct ReferencePlaybackView: View {
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
     @AppStorage("beans.appleMusic.showLyricPreview") private var showLyricPreview = true
     private let downloadFeatureUnlocked = true
-    @State private var lyricCenters: [UUID: CGFloat] = [:]
-    @State private var focusedLyricID: UUID?
-    @State private var previewLyricID: UUID?
-    @State private var lyricsViewportHeight: CGFloat = 0
-    @State private var isDraggingLyrics = false
-    @State private var resumeTask: Task<Void, Never>?
 
     private func layoutEntry(_ part: AppleMusicLayoutPart) -> PlayerLayoutEntry {
         appleLayout.entry(for: part)
     }
 
     private var isLiked: Bool {
-        favorites.isLiked(song) || localLibrary.containsSong(song)
+        favorites.isLiked(song)
     }
 
     var body: some View {
@@ -72,11 +64,17 @@ struct ReferencePlaybackView: View {
 
                     ZStack {
                         if showLyrics {
-                            lyricsPage
-                                .transition(.asymmetric(
-                                    insertion: .move(edge: .bottom).combined(with: .opacity),
-                                    removal: .move(edge: .top).combined(with: .opacity)
-                                ))
+                            ReferenceLyricsPageView(
+                                lyrics: lyrics,
+                                lyricOffset: lyricOffset,
+                                primaryColor: primaryColor,
+                                secondaryColor: secondaryColor,
+                                onDismissLyrics: { showLyrics = false }
+                            )
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .move(edge: .top).combined(with: .opacity)
+                            ))
                         } else {
                             coverPage(size: geometry.size)
                                 .transition(.asymmetric(
@@ -93,12 +91,6 @@ struct ReferencePlaybackView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .background {
-            HighRefreshConfigurator()
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
-        .onDisappear { resumeTask?.cancel() }
     }
 
     /// 顶部栏：左上角退出按钮（歌词页时右侧顺带展示当前歌曲缩略信息）
@@ -250,9 +242,13 @@ struct ReferencePlaybackView: View {
                 showLyrics = true
             }
 
-            if showLyricPreview, !previewLyrics.isEmpty {
-                MiniLyricsPreview(lines: Array(previewLyrics.prefix(2)), primary: primaryColor, secondary: secondaryColor) {
-                    guard !lyrics.isEmpty else { return }
+            if showLyricPreview, !lyrics.isEmpty {
+                ReferenceLiveLyricsPreview(
+                    lyrics: lyrics,
+                    lyricOffset: lyricOffset,
+                    primary: primaryColor,
+                    secondary: secondaryColor
+                ) {
                     BeansHaptics.tap()
                     showLyrics = true
                 }
@@ -314,72 +310,6 @@ struct ReferencePlaybackView: View {
         .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.title)))
     }
 
-    private var lyricsPage: some View {
-        VStack(spacing: 0) {
-            if lyrics.isEmpty {
-                emptyLyricsView
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 26) {
-                            Color.clear.frame(height: max(88, lyricsViewportHeight * 0.30))
-                            ForEach(lyrics) { line in
-                                lyricLine(line, isFocused: line.id == currentVisualLyricID, proxy: proxy)
-                                    .id(line.id)
-                                    .background {
-                                        GeometryReader { rowGeometry in
-                                            Color.clear.preference(
-                                                key: ReferenceLyricCenterKey.self,
-                                                value: [line.id: rowGeometry.frame(in: .named("referenceLyricsViewport")).midY]
-                                            )
-                                        }
-                                    }
-                            }
-                            Color.clear.frame(height: max(110, lyricsViewportHeight * 0.34))
-                        }
-                        .padding(.horizontal, 28)
-                    }
-                    .coordinateSpace(name: "referenceLyricsViewport")
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: .black, location: 0.12),
-                                .init(color: .black, location: 0.84),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .background {
-                        GeometryReader { viewport in
-                            Color.clear
-                                .onAppear { lyricsViewportHeight = viewport.size.height }
-                                .onChange(of: viewport.size.height) { lyricsViewportHeight = $0 }
-                        }
-                    }
-                    .onPreferenceChange(ReferenceLyricCenterKey.self) { centers in
-                        lyricCenters = centers
-                        if previewLyricID == nil {
-                            updateFocusedLyric(from: centers)
-                        }
-                    }
-                    .simultaneousGesture(lyricsDragGesture(proxy: proxy))
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                            scrollToPlaybackLyric(proxy: proxy, animated: false)
-                        }
-                    }
-                    .onChange(of: currentPlaybackLyricID) { _ in
-                        guard !isDraggingLyrics, previewLyricID == nil else { return }
-                        scrollToPlaybackLyric(proxy: proxy, animated: true)
-                    }
-                }
-            }
-        }
-    }
-
     private var lyricsHeader: some View {
         HStack(spacing: 12) {
             Button {
@@ -408,8 +338,8 @@ struct ReferencePlaybackView: View {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 compactActionButton(
-                    icon: localLibrary.containsSong(song) ? "heart.fill" : "heart",
-                    active: localLibrary.containsSong(song)
+                    icon: isLiked ? "heart.fill" : "heart",
+                    active: isLiked
                 ) {
                     onFavorite()
                 }
@@ -554,35 +484,95 @@ struct ReferencePlaybackView: View {
         .buttonStyle(.plain)
     }
 
-    private var emptyLyricsView: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            Image(systemName: "quote.bubble")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.white.opacity(0.42))
-            Text("暂无歌词")
-                .font(BeansFont.appFont(15, .semibold))
-                .foregroundStyle(.white.opacity(0.86))
-            Text("点击封面区域返回歌曲页面")
-                .font(BeansFont.appFont(12))
-                .foregroundStyle(.white.opacity(0.46))
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            BeansHaptics.tap()
-            showLyrics = false
-        }
+    private var subtitle: String {
+        guard let song else { return "" }
+        let parts = [song.artists, song.album].filter { !$0.isEmpty }
+        return parts.isEmpty ? "未知歌曲" : parts.joined(separator: " · ")
     }
 
-    private var previewLyrics: [LyricLine] {
+    private var commentsGesture: some Gesture {
+        DragGesture(minimumDistance: 25)
+            .onEnded { value in
+                guard value.translation.height < -54, abs(value.translation.height) > abs(value.translation.width) else { return }
+                BeansHaptics.medium()
+                onComments()
+            }
+    }
+
+    private var primaryColor: Color {
+        if primaryHex.hasPrefix("#"), let color = Color(hex: primaryHex) { return color }
+        return .white
+    }
+
+    private var secondaryColor: Color {
+        if secondaryHex.hasPrefix("#"), let color = Color(hex: secondaryHex) { return color }
+        return .white.opacity(0.58)
+    }
+
+    private var accentColor: Color {
+        if accentHex.hasPrefix("#"), let color = Color(hex: accentHex) { return color }
+        return Color(red: 1.0, green: 0.28, blue: 0.36)
+    }
+
+    private var volumeColor: Color {
+        if volumeHex.hasPrefix("#"), let color = Color(hex: volumeHex) { return color }
+        return primaryColor
+    }
+}
+
+/// 封面页底部 2 行实时歌词预览（仅该叶子视图订阅 PlaybackClock，避免封面与背景以 5Hz 重绘）
+private struct ReferenceLiveLyricsPreview: View {
+    @EnvironmentObject private var clock: PlaybackClock
+    let lyrics: [LyricLine]
+    let lyricOffset: Double
+    let primary: Color
+    let secondary: Color
+    let onTap: () -> Void
+
+    private var previewLines: [LyricLine] {
         guard !lyrics.isEmpty else { return [] }
-        let current = currentPlaybackLyricIndex ?? 0
-        let start = max(current - 1, 0)
-        let end = min(start + 3, lyrics.count)
+        let progress = LyricTiming.effectiveProgress(clock.progress, userOffset: lyricOffset)
+        var low = 0
+        var high = lyrics.count - 1
+        var answer = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if lyrics[mid].time <= progress {
+                answer = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        let start = max(answer - 1, 0)
+        let end = min(start + 2, lyrics.count)
         return Array(lyrics[start..<end])
     }
+
+    var body: some View {
+        if !previewLines.isEmpty {
+            MiniLyricsPreview(lines: previewLines, primary: primary, secondary: secondary, action: onTap)
+        }
+    }
+}
+
+/// 全屏歌词页叶子视图（独立订阅 PlaybackClock，避免切回封面页时继续触发父视图重绘）
+private struct ReferenceLyricsPageView: View {
+    @EnvironmentObject private var player: PlayerManager
+    @EnvironmentObject private var clock: PlaybackClock
+
+    let lyrics: [LyricLine]
+    let lyricOffset: Double
+    let primaryColor: Color
+    let secondaryColor: Color
+    let onDismissLyrics: () -> Void
+
+    @State private var lyricCenters: [UUID: CGFloat] = [:]
+    @State private var focusedLyricID: UUID?
+    @State private var previewLyricID: UUID?
+    @State private var lyricsViewportHeight: CGFloat = 0
+    @State private var isDraggingLyrics = false
+    @State private var resumeTask: Task<Void, Never>?
 
     private var currentPlaybackLyricIndex: Int? {
         guard !lyrics.isEmpty else { return nil }
@@ -612,10 +602,93 @@ struct ReferencePlaybackView: View {
         return isDraggingLyrics ? focusedLyricID : currentPlaybackLyricID
     }
 
-    private var subtitle: String {
-        guard let song else { return "" }
-        let parts = [song.artists, song.album].filter { !$0.isEmpty }
-        return parts.isEmpty ? "未知歌曲" : parts.joined(separator: " · ")
+    var body: some View {
+        VStack(spacing: 0) {
+            if lyrics.isEmpty {
+                emptyLyricsView
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 26) {
+                            Color.clear.frame(height: max(88, lyricsViewportHeight * 0.30))
+                            ForEach(lyrics) { line in
+                                lyricLine(line, isFocused: line.id == currentVisualLyricID, proxy: proxy)
+                                    .id(line.id)
+                                    .background {
+                                        GeometryReader { rowGeometry in
+                                            Color.clear.preference(
+                                                key: ReferenceLyricCenterKey.self,
+                                                value: [line.id: rowGeometry.frame(in: .named("referenceLyricsViewport")).midY]
+                                            )
+                                        }
+                                    }
+                            }
+                            Color.clear.frame(height: max(110, lyricsViewportHeight * 0.34))
+                        }
+                        .padding(.horizontal, 28)
+                    }
+                    .coordinateSpace(name: "referenceLyricsViewport")
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black, location: 0.12),
+                                .init(color: .black, location: 0.84),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .background {
+                        GeometryReader { viewport in
+                            Color.clear
+                                .onAppear { lyricsViewportHeight = viewport.size.height }
+                                .onChange(of: viewport.size.height) { lyricsViewportHeight = $0 }
+                        }
+                    }
+                    .onPreferenceChange(ReferenceLyricCenterKey.self) { centers in
+                        lyricCenters = centers
+                        if previewLyricID == nil {
+                            updateFocusedLyric(from: centers)
+                        }
+                    }
+                    .simultaneousGesture(lyricsDragGesture(proxy: proxy))
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                            scrollToPlaybackLyric(proxy: proxy, animated: false)
+                        }
+                    }
+                    .onChange(of: currentPlaybackLyricID) { _ in
+                        guard !isDraggingLyrics, previewLyricID == nil else { return }
+                        scrollToPlaybackLyric(proxy: proxy, animated: true)
+                    }
+                }
+            }
+        }
+        .onDisappear { resumeTask?.cancel() }
+    }
+
+    private var emptyLyricsView: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Image(systemName: "quote.bubble")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.white.opacity(0.42))
+            Text("暂无歌词")
+                .font(BeansFont.appFont(15, .semibold))
+                .foregroundStyle(.white.opacity(0.86))
+            Text("点击封面区域返回歌曲页面")
+                .font(BeansFont.appFont(12))
+                .foregroundStyle(.white.opacity(0.46))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            BeansHaptics.tap()
+            onDismissLyrics()
+        }
     }
 
     private func lyricLine(_ line: LyricLine, isFocused: Bool, proxy: ScrollViewProxy) -> some View {
@@ -730,35 +803,6 @@ struct ReferencePlaybackView: View {
                 schedulePreviewReset(proxy: proxy)
             }
     }
-
-    private var commentsGesture: some Gesture {
-        DragGesture(minimumDistance: 25)
-            .onEnded { value in
-                guard value.translation.height < -54, abs(value.translation.height) > abs(value.translation.width) else { return }
-                BeansHaptics.medium()
-                onComments()
-            }
-    }
-
-    private var primaryColor: Color {
-        if primaryHex.hasPrefix("#"), let color = Color(hex: primaryHex) { return color }
-        return .white
-    }
-
-    private var secondaryColor: Color {
-        if secondaryHex.hasPrefix("#"), let color = Color(hex: secondaryHex) { return color }
-        return .white.opacity(0.58)
-    }
-
-    private var accentColor: Color {
-        if accentHex.hasPrefix("#"), let color = Color(hex: accentHex) { return color }
-        return Color(red: 1.0, green: 0.28, blue: 0.36)
-    }
-
-    private var volumeColor: Color {
-        if volumeHex.hasPrefix("#"), let color = Color(hex: volumeHex) { return color }
-        return primaryColor
-    }
 }
 
 private struct ReferenceScrubber: View {
@@ -858,7 +902,6 @@ private struct ReferenceSystemVolumeView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
-        view.showsRouteButton = false
         styleVolumeSlider(in: view)
         return view
     }

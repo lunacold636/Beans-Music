@@ -37,13 +37,11 @@ struct RootView: View {
     @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
-    /// 强制高刷新率：用于修复部分页面被系统稳定在 60Hz 的问题。
-    @AppStorage("beans.enableHighRefresh") private var enableHighRefresh = true
     @AppStorage("beans.legacyTabCornerRadius") private var legacyTabCornerRadius = 32.0
     @AppStorage("beans.legacyTabWidth") private var legacyTabWidth = 356.0
     @AppStorage("beans.legacyTabOffsetX") private var legacyTabOffsetX = 0.0
     @AppStorage("beans.legacyTabOffsetY") private var legacyTabOffsetY = 0.0
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @State private var showWhatsNew = false
     @State private var updateInfo: UpdateChecker.ReleaseInfo?
     @State private var showUpdateAlert = false
@@ -127,11 +125,6 @@ struct RootView: View {
                 }
             #endif
         }
-        .background {
-            HighRefreshConfigurator()
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
         .preferredColorScheme(themeMode.colorScheme)
         .fullScreenCover(isPresented: $showPlayer) {
             if #available(iOS 18.0, *) {
@@ -156,14 +149,6 @@ struct RootView: View {
         .onAppear {
             // 启动已完成：标记本次启动正常（供下次启动检测闪退）
             CrashReporter.shared.markLaunchCompleted()
-            enableHighRefresh = true
-            HighRefreshKeeper.shared.configure(enabled: true)
-        }
-        .onChange(of: enableHighRefresh) { _ in
-            if !enableHighRefresh {
-                enableHighRefresh = true
-            }
-            HighRefreshKeeper.shared.configure(enabled: true)
         }
         .overlay {
             if showUpdateAlert, let info = updateInfo {

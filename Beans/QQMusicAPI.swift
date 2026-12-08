@@ -21,7 +21,15 @@ final class QQMusicAPI {
     private let base = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private let searchBase = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"
     private let session: URLSession
-    private let lyricCache = NSCache<NSString, NSString>()
+    private final class CachedLyricEntry: NSObject {
+        let lyric: String
+        let translation: String?
+        init(lyric: String, translation: String?) {
+            self.lyric = lyric
+            self.translation = translation
+        }
+    }
+    private let lyricCache = NSCache<NSString, CachedLyricEntry>()
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -621,7 +629,7 @@ final class QQMusicAPI {
            let mapid = Self.likedMapID(favJson), mapid > 1000 {
             try Task.checkCancellation()
             BeansLogger.shared.log("QQ 我的喜欢旧接口成功 mapid=\(mapid)", level: .info)
-            let detailURL = "https://c.y.qq.com/qzone/fcgi-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(mapid)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+            let detailURL = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(mapid)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
             if let detailJson = try? await get(detailURL, referer: "https://y.qq.com/", cookie: qqAuth.cookieHeader),
                let cdlist = detailJson["cdlist"] as? [[String: Any]],
                let rawSongs = cdlist.first?["songlist"] as? [[String: Any]] {
@@ -831,10 +839,9 @@ final class QQMusicAPI {
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
         let preferredBR = Self.qqBR(for: quality)
-        let fallbackBRs = [preferredBR, "F000", "M800", "M500", "C400"]
-        var seenBRs = Set<String>()
-        // 独家 VIP 曲库并不保证所有档位都存在；避免同一 BR 因不同显示音质重复请求。
-        for br in fallbackBRs where seenBRs.insert(br).inserted {
+        let fallbackBRs = Self.downwardBRChain(startingAt: preferredBR)
+        // 独家 VIP 曲库并不保证所有档位都存在；仅向下兼容降级，不反向升档。
+        for br in fallbackBRs {
             if let url = try await vkeyURL(songmid: songmid, mediaMid: resolvedMediaMid, br: br, uin: uin, loginKey: loginKey, guid: guid, qqAuth: qqAuth) {
                 return url
             }
@@ -854,10 +861,9 @@ final class QQMusicAPI {
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
         let preferredBR = Self.qqBR(for: quality)
-        let fallbackBRs = [preferredBR, "F000", "M800", "M500", "C400"]
-        var seenBRs = Set<String>()
+        let fallbackBRs = Self.downwardBRChain(startingAt: preferredBR)
         var attemptedBRs: [String] = []
-        for br in fallbackBRs where seenBRs.insert(br).inserted {
+        for br in fallbackBRs {
             attemptedBRs.append(br)
             if let url = try await vkeyURL(
                 songmid: songmid,
@@ -872,6 +878,16 @@ final class QQMusicAPI {
             }
         }
         return nil
+    }
+
+    private static func downwardBRChain(startingAt br: String) -> [String] {
+        switch br.uppercased() {
+        case "F000": return ["F000", "M800", "M500", "C400"]
+        case "M800": return ["M800", "M500", "C400"]
+        case "M500": return ["M500", "C400"]
+        case "C400": return ["C400"]
+        default: return [br, "M800", "M500", "C400"]
+        }
     }
 
     /// 兼容旧调用方：使用当前官方播放音质。
@@ -925,7 +941,7 @@ final class QQMusicAPI {
         ]
         var seenFilenames = Set<String>()
         filenames = filenames.filter { seenFilenames.insert($0).inserted }
-        var param: [String: Any] = [
+        let param: [String: Any] = [
             "filename": filenames,
             "guid": guid,
             "songmid": Array(repeating: songmid, count: filenames.count),
@@ -981,9 +997,9 @@ final class QQMusicAPI {
             return nil
         }
         let sips = reqData["sip"] as? [String] ?? []
-        let cdnBases = Self.qqCDNBases(from: sips)
-        var unverifiedCandidate: String?
-        for info in playableInfos {
+        let cdnBases = Array(Self.qqCDNBases(from: sips).prefix(3))
+        var indeterminateCandidate: String?
+        for info in playableInfos.prefix(2) {
             guard let purl = info["purl"] as? String, !purl.isEmpty else { continue }
             let candidateURLs: [String]
             if purl.hasPrefix("http") {
@@ -996,25 +1012,25 @@ final class QQMusicAPI {
                 }
             }
             for candidate in candidateURLs {
+                try Task.checkCancellation()
                 guard let url = URL(string: candidate) else { continue }
-                unverifiedCandidate = unverifiedCandidate ?? candidate
                 switch await probeAudioURL(url, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : "") {
                 case .playable:
                     let filename = info["filename"] as? String ?? "unknown"
                     BeansLogger.shared.log("QQ 音频地址验证成功：音质=\(br) 文件=\(filename)", level: .debug)
                     return candidate
                 case .forbidden:
+                    // 明确 403/404/HTML 的候选绝不兜底保留，继续检查下一候选或降级 BR。
                     continue
                 case .indeterminate:
-                    unverifiedCandidate = unverifiedCandidate ?? candidate
+                    indeterminateCandidate = indeterminateCandidate ?? candidate
                 }
             }
         }
-        // 某些 QQ CDN 不支持 Range 探测，但 AVPlayer 携带 Referer/Cookie 仍可播放。
-        // 不要把“探测被拒绝”误判成会员没有播放权限，交给播放器继续验证。
-        if let unverifiedCandidate {
-            BeansLogger.shared.log("QQ CDN 拒绝预探测，保留地址交给 AVPlayer：音质=\(br)", level: .debug)
-            return unverifiedCandidate
+        // 仅在网络波动或节点不支持 Range 探测（非明确 403/404）时保留地址交给 AVPlayer 验证。
+        if let indeterminateCandidate {
+            BeansLogger.shared.log("QQ CDN 预探测超时或不支持 Range，保留地址交给 AVPlayer：音质=\(br)", level: .debug)
+            return indeterminateCandidate
         }
         BeansLogger.shared.log("QQ vkey 返回地址但 CDN 验证失败：音质=\(br) 候选=\(playableInfos.count)", level: .debug)
         return nil
@@ -1029,7 +1045,7 @@ final class QQMusicAPI {
     /// 在交给 AVPlayer 前验证 CDN，避免 purl 非空但实际 404 的假成功地址。
     private func probeAudioURL(_ url: URL, cookie: String) async -> AudioProbeResult {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 6
+        request.timeoutInterval = 3.5
         request.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
         request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0", forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
@@ -1118,18 +1134,25 @@ final class QQMusicAPI {
         return result
     }
 
-    /// QQ 音乐歌词（LRC 文本，带内存缓存避免视图重绘重复拉取）
-    func lyric(songmid: String) async throws -> String? {
+    /// QQ 音乐歌词与翻译（LRC 文本，带内存缓存避免视图重绘重复拉取）
+    func lyricWithTranslation(songmid: String) async throws -> (lyric: String, translation: String?)? {
         let cacheKey = songmid as NSString
         if let cached = lyricCache.object(forKey: cacheKey) {
-            return cached as String
+            return (cached.lyric, cached.translation)
         }
         guard let mid = songmid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
         let url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(mid)&format=json&nobase64=1&g_tk=5381"
         let json = try await get(url, referer: "https://y.qq.com/portal/player.html")
         guard let lyric = json["lyric"] as? String, !lyric.isEmpty else { return nil }
-        lyricCache.setObject(lyric as NSString, forKey: cacheKey)
-        return lyric
+        let rawTrans = (json["trans"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trans = (rawTrans?.isEmpty == false) ? rawTrans : nil
+        lyricCache.setObject(CachedLyricEntry(lyric: lyric, translation: trans), forKey: cacheKey)
+        return (lyric, trans)
+    }
+
+    /// QQ 音乐歌词（LRC 文本，兼容旧调用）
+    func lyric(songmid: String) async throws -> String? {
+        try await lyricWithTranslation(songmid: songmid)?.lyric
     }
 
     // MARK: - 评论区 / 排行榜 / 推荐 / 歌单
@@ -1155,7 +1178,9 @@ final class QQMusicAPI {
         let commentTotal = ((json["comment"] as? [String: Any])?["commenttotal"] as? Int) ?? 0
         var seen = Set<String>()
         var result: [SongComment] = []
-        for item in hot + normal {
+        let taggedItems: [(item: [String: Any], isHot: Bool)] =
+            hot.map { ($0, true) } + normal.map { ($0, false) }
+        for (item, isHotItem) in taggedItems {
             let rootID = item["rootcommentid"] as? String ?? ""
             let commentID = item["commentid"] as? String ?? ""
             let key = rootID + "_" + commentID
@@ -1176,7 +1201,7 @@ final class QQMusicAPI {
                 avatarURL: avatar.isEmpty ? nil : URL(string: avatar),
                 time: time > 0 ? Date(timeIntervalSince1970: time) : Date(),
                 likedCount: item["praisenum"] as? Int ?? 0,
-                isHot: true
+                isHot: isHotItem
             ))
         }
         return QQCommentPage(comments: result, total: commentTotal)
@@ -1661,8 +1686,8 @@ final class QQMusicAPI {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard id > 0, !trimmedName.isEmpty else { return nil }
         let cover = normalizedQQImageURL(item["imgurl"] ?? item["picurl"] ?? item["pic_url"] ?? item["cover"])
-        let count = integerValue(item["listennum"] ?? item["songnum"] ?? item["song_cnt"] ?? item["listen_num"])
-        return Playlist(id: id, name: trimmedName, coverURL: cover, trackCount: count, source: .qq)
+        let songCount = integerValue(item["songnum"] ?? item["song_cnt"])
+        return Playlist(id: id, name: trimmedName, coverURL: cover, trackCount: songCount, source: .qq)
     }
 
     /// 兼容 GetUserPlaylist 在不同客户端版本中的嵌套位置。
@@ -1762,10 +1787,10 @@ final class QQMusicAPI {
                   !seen.contains(id) else { continue }
             let image = Self.decodeJSONStringValue(String(html[imageRange]))
             let name = Self.decodeJSONStringValue(String(html[nameRange]))
-            let count = Int(html[countRange]) ?? 0
+            _ = countRange
             guard !name.isEmpty else { continue }
             seen.insert(id)
-            playlists.append(Playlist(id: id, name: name, coverURL: Self.normalizedQQImageURL(image), trackCount: count, source: .qq))
+            playlists.append(Playlist(id: id, name: name, coverURL: Self.normalizedQQImageURL(image), trackCount: 0, source: .qq))
             if playlists.count >= max(1, limit) { break }
         }
         BeansLogger.shared.log("QQ 官网热门歌单加载完成 count=\(playlists.count) elapsed=\(Self.elapsed(startedAt))", level: playlists.isEmpty ? .warn : .info)
@@ -1830,8 +1855,8 @@ final class QQMusicAPI {
     }
 
     private func playlistSongs(listID: Int, preferredCookie: String?, limit: Int) async throws -> [Song] {
-        let pageSize = 300
         let targetLimit = limit > 0 ? limit : Int.max
+        let requestNum = limit > 0 ? limit : 300
         BeansLogger.shared.log("QQ 歌单歌曲加载开始 listID=\(listID) limit=\(limit > 0 ? String(limit) : "无上限") preferredCookie=\(preferredCookie == nil ? "无" : "有")", level: .info)
         if listID == Self.qqLikedPlaylistID {
             return try await favoriteSongs(limit: limit)
@@ -1843,12 +1868,13 @@ final class QQMusicAPI {
                 if !result.contains(value) { result.append(value) }
             }
         for loginUin in loginUins {
+            try Task.checkCancellation()
             let detailURL = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(listID)&loginUin=\(loginUin)&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
             if let detailJson = try? await get(detailURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: cookie),
                let cdlist = detailJson["cdlist"] as? [[String: Any]],
                let songlist = cdlist.first?["songlist"] as? [[String: Any]],
                !songlist.isEmpty {
-                let songs = songlist.prefix(limit).compactMap { item -> Song? in
+                let songs = songlist.prefix(targetLimit).compactMap { item -> Song? in
                     // 部分接口返回会把歌曲包在 track_info 里，先解包再走统一解析
                     let raw = (item["track_info"] as? [String: Any]) ?? item
                     return song(from: raw)
@@ -1858,17 +1884,18 @@ final class QQMusicAPI {
         }
         // 兜底：musicu GetPlaylistDetail
         for loginUin in loginUins {
+            try Task.checkCancellation()
             let payload: [String: Any] = [
                 "comm": ["ct": 24, "cv": 0, "uin": Int(loginUin) ?? 0, "g_tk": qqAuth.gtk, "platform": "yqq"],
                 "req_1": [
                     "module": "music.playlist.PlayListDataServer",
                     "method": "GetPlaylistDetail",
-                    "param": ["id": listID, "uin": Int(loginUin) ?? 0, "song_begin": 0, "song_num": limit]
+                    "param": ["id": listID, "uin": Int(loginUin) ?? 0, "song_begin": 0, "song_num": requestNum]
                 ]
             ]
             guard let json = try? await musicu(payload, cookie: cookie) else { continue }
             let list = nestedArray(json, path: ["req_1", "data", "songlist"])
-            let songs = list.prefix(limit).compactMap { item -> Song? in
+            let songs = list.prefix(targetLimit).compactMap { item -> Song? in
                 let raw = (item["track_info"] as? [String: Any]) ?? item
                 return song(from: raw)
             }
@@ -1896,7 +1923,8 @@ final class QQMusicAPI {
         var begin = firstPage.count
 
         while true {
-            let detailURL = "https://c.y.qq.com/qzone/fcgi-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(listID)&loginUin=\(loginUin)&hostUin=0&song_begin=\(begin)&song_num=\(pageSize)&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+            try Task.checkCancellation()
+            let detailURL = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(listID)&loginUin=\(loginUin)&hostUin=0&song_begin=\(begin)&song_num=\(pageSize)&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
             guard let detailJson = try? await get(detailURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: cookie),
                   let cdlist = detailJson["cdlist"] as? [[String: Any]],
                   let songlist = cdlist.first?["songlist"] as? [[String: Any]],
@@ -2072,6 +2100,7 @@ final class QQMusicAPI {
             source: .qq,
             qqMid: mid.isEmpty ? nil : mid,
             qqMediaMid: mediaMid,
+            qqAlbumMid: albumMid.isEmpty ? nil : albumMid,
             fee: fee
         )
     }

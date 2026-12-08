@@ -13,8 +13,6 @@ struct BeansApp: App {
     init() {
         _ = CrashReporter.shared
         UserDefaults.standard.set(false, forKey: "beans.pauseHomeRendering")
-        HighRefreshKeeper.registerDefaults()
-        HighRefreshKeeper.shared.configureFromDefaults()
         UserDefaults.standard.register(defaults: [
             "beans.themeMode": BeansThemeMode.system.rawValue,
             "beans.language": AppLanguage.chinese.rawValue,
@@ -33,7 +31,8 @@ struct BeansApp: App {
             "beans.haptics.enabled": true,
             "beans.playback.autoResumeLast": false,
             "beans.playback.autoSkipOnFailure": true,
-            AudioCacheManager.maxSizeMBKey: 1024
+            AudioCacheManager.maxSizeMBKey: 5120,
+            AudioCacheManager.wifiOnlyKey: true
         ])
     }
 

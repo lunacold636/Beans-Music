@@ -30,8 +30,7 @@ struct BeansLogEntry: Identifiable, Equatable {
 
 // MARK: - 全局日志中心
 
-/// 全局日志中心：内存环形缓存（供 App 内查看）+ 文件持久化（Documents/BeansLogs/beans-日期.log，可导出分享）。
-/// 任意线程可调用 log()，界面更新自动切回主线程。
+/// 全局日志中心：线程安全格式化 + 内存环形缓存 + 后台串行队列落盘（不阻塞主线程）。
 final class BeansLogger: ObservableObject {
     static let shared = BeansLogger()
 
@@ -40,8 +39,10 @@ final class BeansLogger: ObservableObject {
     private let maxEntries = 5000
     private let maxLogFileBytes = 10 * 1024 * 1024
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.beans.logger.io", qos: .utility)
     private var recentEntries: [BeansLogEntry] = []
 
+    private static let formatterLock = NSLock()
     private static let lineFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -62,12 +63,22 @@ final class BeansLogger: ObservableObject {
     }
 
     static func dateString(_ date: Date) -> String {
-        lineFormatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return lineFormatter.string(from: date)
     }
 
-    /// 记录一条日志（任意线程可调用）
+    private static func fileStampString(_ date: Date) -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return fileStampFormatter.string(from: date)
+    }
+
+    /// 记录一条日志（任意线程可调用，文件写入异步串行执行）
     func log(_ message: String, level: BeansLogLevel = .debug) {
-        let entry = BeansLogEntry(date: Date(), level: level, message: message)
+        let now = Date()
+        let entry = BeansLogEntry(date: now, level: level, message: message)
+        let formattedLine = "[\(Self.dateString(now))] [\(level.rawValue)] \(message)"
         lock.lock()
         recentEntries.append(entry)
         if recentEntries.count > maxEntries {
@@ -78,7 +89,9 @@ final class BeansLogger: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.entries = snapshot
         }
-        write(entry.line)
+        ioQueue.async { [weak self] in
+            self?.writeOnIOQueue(formattedLine, date: now)
+        }
     }
 
     /// 全部日志文本（按时间正序）
@@ -97,7 +110,10 @@ final class BeansLogger: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.entries = []
         }
-        try? FileManager.default.removeItem(at: logDirectory)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            try? FileManager.default.removeItem(at: self.logDirectory)
+        }
         log("日志已清空", level: .info)
     }
 
@@ -110,22 +126,25 @@ final class BeansLogger: ObservableObject {
         return dir
     }
 
-    private var currentFileURL: URL {
-        logDirectory.appendingPathComponent("beans-\(Self.fileStampFormatter.string(from: Date())).log")
+    private func fileURL(for date: Date) -> URL {
+        logDirectory.appendingPathComponent("beans-\(Self.fileStampString(date)).log")
     }
 
-    /// 导出日志文件（不存在则先生成一份完整日志）
+    /// 导出日志文件（等待挂起写入刷盘后返回）
     func exportLogURL() -> URL {
-        let url = currentFileURL
-        if !FileManager.default.fileExists(atPath: url.path) {
-            try? fullText.write(to: url, atomically: true, encoding: .utf8)
+        let now = Date()
+        let fallbackText = fullText
+        return ioQueue.sync {
+            let url = fileURL(for: now)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try? fallbackText.write(to: url, atomically: true, encoding: .utf8)
+            }
+            return url
         }
-        return url
     }
 
-    private func write(_ line: String) {
-        let url = currentFileURL
-        // 单日日志过大时轮转到 .1，避免无限膨胀
+    private func writeOnIOQueue(_ line: String, date: Date) {
+        let url = fileURL(for: date)
         let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
         if fileSize > maxLogFileBytes {
             let rotated = url.deletingPathExtension().appendingPathExtension("1.log")

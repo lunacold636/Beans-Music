@@ -18,7 +18,7 @@ struct MiniPlayerView: View {
     @State private var swipeOffset: CGFloat = 0
     @State private var suppressTapAfterSwipe = false
     @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
 
     private var coverSize: CGFloat { 44 }

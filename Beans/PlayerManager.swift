@@ -114,11 +114,15 @@ final class PlayerManager: NSObject, ObservableObject {
     private let historyKey = "beans.history"
     private let countsKey = "beans.playcounts"
     private let playbackStateKey = "beans.player.playbackState.v1"
+    private let playbackProgressKey = "beans.player.progress.v1"
+    private let playbackDurationKey = "beans.player.duration.v1"
+    private let playbackIndexKey = "beans.player.currentIndex.v1"
     private let audioMixKey = "beans.audio.mixothers.v1"
     private let playModeKey = "beans.player.playMode"
     private let autoSkipOnFailureKey = "beans.playback.autoSkipOnFailure"
     private let autoResumeLastPlaybackKey = "beans.playback.autoResumeLast"
     private let defaults = UserDefaults.standard
+    private let persistenceQueue = DispatchQueue(label: "com.beans.player.persistence", qos: .utility)
     private var didAttemptAutoResume = false
 
     private struct PersistedPlaybackState: Codable {
@@ -143,7 +147,7 @@ final class PlayerManager: NSObject, ObservableObject {
         loadPlayCounts()
         restorePersistedPlaybackState()
         equalizerSettingsObserver = NotificationCenter.default.addObserver(
-            forName: BeansEqualizer.settingsDidChange,
+            forName: BeansEqualizer.enabledDidChange,
             object: BeansEqualizer.shared,
             queue: .main
         ) { [weak self] _ in
@@ -306,7 +310,6 @@ final class PlayerManager: NSObject, ObservableObject {
 
     func removeFromQueue(at index: Int) {
         guard queue.indices.contains(index), queue.count > 1 else { return }
-        let removedID = queue[index].id
         queue.remove(at: index)
         if index < currentIndex {
             currentIndex -= 1
@@ -314,7 +317,7 @@ final class PlayerManager: NSObject, ObservableObject {
             currentIndex = min(currentIndex, queue.count - 1)
             loadCurrent()
         }
-        buildPlayOrder(avoiding: removedID)
+        buildPlayOrder()
         savePersistedPlaybackState()
     }
 
@@ -394,13 +397,20 @@ final class PlayerManager: NSObject, ObservableObject {
 
     // MARK: - 播放顺序
 
-    private func buildPlayOrder(avoiding removedID: Int? = nil) {
+    private func buildPlayOrder() {
         switch playMode {
         case .shuffle:
-            var indices = Array(queue.indices).filter { $0 != removedID }
-            indices.shuffle()
-            playOrder = indices
-            orderPosition = 0
+            if queue.indices.contains(currentIndex) {
+                var others = Array(queue.indices).filter { $0 != currentIndex }
+                others.shuffle()
+                playOrder = [currentIndex] + others
+                orderPosition = 0
+            } else {
+                var indices = Array(queue.indices)
+                indices.shuffle()
+                playOrder = indices
+                orderPosition = 0
+            }
         default:
             playOrder = Array(queue.indices)
             orderPosition = currentIndex
@@ -469,9 +479,10 @@ final class PlayerManager: NSObject, ObservableObject {
             await MainActor.run {
                 AudioCacheManager.shared.cancelBackgroundCache()
             }
-            // 1) 优先命中本地音频缓存：0 API 请求、0 流量秒播
+            let quality = BeansAudioQuality.current
+            // 1) 优先命中同音质或更高音质的本地音频缓存：0 API 请求、0 流量秒播
             let cachedURL = await MainActor.run {
-                AudioCacheManager.shared.cachedFileURL(for: song)
+                AudioCacheManager.shared.cachedFileURL(for: song, quality: quality)
             }
             if let cachedURL {
                 BeansLogger.shared.log("▶ 命中本地音频缓存：\(song.name) - \(song.artists)", level: .info)
@@ -483,7 +494,6 @@ final class PlayerManager: NSObject, ObservableObject {
             }
 
             // 2) 未命中则走 QQ 音乐官方 vkey 接口流式起播
-            let quality = BeansAudioQuality.current
             BeansLogger.shared.log("▶ 开始播放：\(song.name) - \(song.artists)｜id=\(song.id) 音质=\(quality.rawValue)", level: .info)
             var urlString: String?
             var qqOfficialBR: String?
@@ -755,11 +765,13 @@ final class PlayerManager: NSObject, ObservableObject {
                             level: .info
                         )
                         if !url.isFileURL {
+                            let resolvedBR = self.activeQQOfficialBR
                             Task { @MainActor in
                                 AudioCacheManager.shared.cacheInBackground(
                                     song: song,
                                     remoteURL: url,
-                                    headers: capturedHeaders
+                                    headers: capturedHeaders,
+                                    br: resolvedBR
                                 )
                             }
                         }
@@ -790,7 +802,7 @@ final class PlayerManager: NSObject, ObservableObject {
                     self.progress = time.seconds
                     if abs(time.seconds - self.lastPersistedProgress) >= 2.0 {
                         self.lastPersistedProgress = time.seconds
-                        self.savePersistedPlaybackState()
+                        self.savePersistedProgressOnly()
                     }
                 }
             }
@@ -1073,7 +1085,7 @@ final class PlayerManager: NSObject, ObservableObject {
         )
     }
 
-    /// 输出设备变化（插拔耳机 / 切换扬声器 / 来电路由等）后重新激活会话，避免播放无声
+    /// 输出设备变化处理：拔出耳机/断开蓝牙时遵循系统规范暂停播放（绝不自动外放）；新设备接入后按需恢复会话。
     @objc private func handleRouteChange(_ notification: Notification) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
@@ -1081,11 +1093,16 @@ final class PlayerManager: NSObject, ObservableObject {
             }
             return
         }
+        let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        let reason = rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+        if reason == .oldDeviceUnavailable {
+            player?.pause()
+            isPlaying = false
+            updateNowPlaying()
+            return
+        }
         sessionConfigured = false
         configureAudioSession()
-        if isPlaying, player?.timeControlStatus != .playing {
-            player?.playImmediately(atRate: Float(rate))
-        }
     }
 
     // MARK: - 来电/中断处理
@@ -1122,8 +1139,16 @@ final class PlayerManager: NSObject, ObservableObject {
             // 中断结束后系统可能停用了音频会话，重新激活避免无声
             sessionConfigured = false
             configureAudioSession()
+            let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+            let shouldResume = wasPlayingBeforeInterruption && (options.contains(.shouldResume) || mixesWithOthers)
             wasPlayingBeforeInterruption = false
-            isPlaying = false
+            if shouldResume {
+                player?.playImmediately(atRate: Float(rate))
+                isPlaying = true
+            } else if !mixesWithOthers {
+                isPlaying = false
+            }
             updateNowPlaying()
         @unknown default:
             break
@@ -1162,9 +1187,20 @@ final class PlayerManager: NSObject, ObservableObject {
         playCounts = saved
     }
 
+    /// 播放期间仅轻量保存进度标量，避免每 2 秒在主线程序列化整个播放队列。
+    private func savePersistedProgressOnly() {
+        guard !queue.isEmpty, queue.indices.contains(currentIndex) else { return }
+        defaults.set(progress, forKey: playbackProgressKey)
+        defaults.set(duration, forKey: playbackDurationKey)
+        defaults.set(currentIndex, forKey: playbackIndexKey)
+    }
+
     private func savePersistedPlaybackState() {
         guard !queue.isEmpty, queue.indices.contains(currentIndex) else {
             defaults.removeObject(forKey: playbackStateKey)
+            defaults.removeObject(forKey: playbackProgressKey)
+            defaults.removeObject(forKey: playbackDurationKey)
+            defaults.removeObject(forKey: playbackIndexKey)
             return
         }
         let state = PersistedPlaybackState(
@@ -1174,8 +1210,14 @@ final class PlayerManager: NSObject, ObservableObject {
             duration: duration,
             savedAt: Date()
         )
-        if let data = try? JSONEncoder().encode(state) {
-            defaults.set(data, forKey: playbackStateKey)
+        defaults.set(progress, forKey: playbackProgressKey)
+        defaults.set(duration, forKey: playbackDurationKey)
+        defaults.set(currentIndex, forKey: playbackIndexKey)
+        let key = playbackStateKey
+        persistenceQueue.async {
+            if let data = try? JSONEncoder().encode(state) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 
@@ -1184,9 +1226,18 @@ final class PlayerManager: NSObject, ObservableObject {
               let saved = try? JSONDecoder().decode(PersistedPlaybackState.self, from: data),
               !saved.queue.isEmpty else { return }
         queue = saved.queue
-        currentIndex = min(max(saved.currentIndex, 0), saved.queue.count - 1)
-        duration = max(saved.duration, currentSong?.duration ?? 0)
-        progress = max(0, min(saved.progress, max(duration, currentSong?.duration ?? 0)))
+        let storedIndex = defaults.object(forKey: playbackIndexKey) != nil
+            ? defaults.integer(forKey: playbackIndexKey)
+            : saved.currentIndex
+        currentIndex = min(max(storedIndex, 0), saved.queue.count - 1)
+        let storedDuration = defaults.object(forKey: playbackDurationKey) != nil
+            ? defaults.double(forKey: playbackDurationKey)
+            : saved.duration
+        let storedProgress = defaults.object(forKey: playbackProgressKey) != nil
+            ? defaults.double(forKey: playbackProgressKey)
+            : saved.progress
+        duration = max(storedDuration, currentSong?.duration ?? 0)
+        progress = max(0, min(storedProgress, max(duration, currentSong?.duration ?? 0)))
         isPlaying = false
         isBuffering = false
         loadFailed = false
@@ -1222,9 +1273,13 @@ final class PlayerManager: NSObject, ObservableObject {
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             } else if lastNowPlayingArtworkKey != artworkKey {
                 lastNowPlayingArtworkKey = artworkKey
-                Task {
-                    if let data = try? Data(contentsOf: artworkURL), let image = UIImage(data: data) {
-                        Self.nowPlayingArtworkCache.setObject(image, forKey: artworkURL as NSURL)
+                let expectedSongKey = song.identityKey
+                Task { [weak self] in
+                    guard let (data, _) = try? await URLSession.shared.data(from: artworkURL),
+                          let image = UIImage(data: data) else { return }
+                    Self.nowPlayingArtworkCache.setObject(image, forKey: artworkURL as NSURL)
+                    await MainActor.run { [weak self] in
+                        guard let self, self.currentSong?.identityKey == expectedSongKey else { return }
                         var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                         updated[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                         MPNowPlayingInfoCenter.default().nowPlayingInfo = updated

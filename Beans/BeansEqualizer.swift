@@ -64,6 +64,7 @@ struct BeansEqualizerCustomPreset: Identifiable, Codable, Hashable {
 final class BeansEqualizer: ObservableObject {
     static let shared = BeansEqualizer()
     static let settingsDidChange = Notification.Name("beans.equalizer.settingsDidChange")
+    static let enabledDidChange = Notification.Name("beans.equalizer.enabledDidChange")
 
     static let bandFrequencies: [Double] = [31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
     static let maximumGain: Double = 12
@@ -132,6 +133,7 @@ final class BeansEqualizer: ObservableObject {
         processingEnabled = enabled
         configurationLock.unlock()
         defaults.set(enabled, forKey: Self.enabledKey)
+        NotificationCenter.default.post(name: Self.enabledDidChange, object: self)
         notifySettingsChanged()
     }
 
@@ -360,7 +362,8 @@ final class BeansEqualizer: ObservableObject {
 
     fileprivate func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
         guard frameCount > 0 else { return }
-        configurationLock.lock()
+        // 实时音频渲染线程严禁阻塞等待主线程锁；若恰好撞上参数写入，跳过本帧直通避免爆音/优先级反转。
+        guard configurationLock.try() else { return }
         defer { configurationLock.unlock() }
         guard processingEnabled, processingFormatIsFloat32 else { return }
 

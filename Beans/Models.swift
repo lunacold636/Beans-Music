@@ -25,8 +25,8 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable, Sendable {
     /// 对应的 QQ 音乐 vkey 档位前缀。
     var qqBR: String {
         switch self {
-        case .standard, .higher: return "M500"
-        case .exhigh: return "M800"
+        case .standard: return "M500"
+        case .higher, .exhigh: return "M800"
         case .lossless, .hires: return "F000"
         }
     }
@@ -287,7 +287,7 @@ enum LyricParser {
         var lines: [LyricLine] = []
         for line in raw.components(separatedBy: .newlines) {
             parseTimes(in: line).forEach { time in
-                let text = line.replacingOccurrences(of: #"\[\d{2}:\d{2}(\.\d{1,3})?\]"#, with: "", options: .regularExpression)
+                let text = line.replacingOccurrences(of: #"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]"#, with: "", options: .regularExpression)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 lines.append(LyricLine(time: max(0, time + offset), text: text))
             }

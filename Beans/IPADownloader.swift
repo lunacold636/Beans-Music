@@ -70,6 +70,14 @@ extension IPADownloader: URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let dest = destination else { return }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let err = BeansAPIError.httpStatus(http.statusCode, "安装包下载失败")
+            isDownloading = false
+            continuation?.resume(throwing: err)
+            continuation = nil
+            state = .failed(message: err.localizedDescription)
+            return
+        }
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.removeItem(at: dest)
