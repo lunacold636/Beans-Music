@@ -16,7 +16,14 @@ struct BeansApp: App {
         HighRefreshKeeper.registerDefaults()
         HighRefreshKeeper.shared.configureFromDefaults()
         UserDefaults.standard.register(defaults: [
+            "beans.themeMode": BeansThemeMode.system.rawValue,
+            "beans.language": AppLanguage.chinese.rawValue,
+            "beans.tabLabelsVisible": true,
+            "beans.showSongVIPBadge": true,
             "beans.uiStyle": BeansUIStyle.nativeClean.rawValue,
+            AccentTheme.key: BeansAccent.emerald.rawValue,
+            "beans.accent.custom": "#32D76D",
+            "beans.background.syncAll": true,
             "beans.coverPlayerStyle": BeansCoverPlayerStyle.appleMusic.rawValue,
             "beans.appleMusic.showVolume": false,
             "beans.homeHideUsername": true,

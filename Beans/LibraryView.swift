@@ -17,15 +17,11 @@ struct LibraryView: View {
     @State private var libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
     @State private var navigationPath: [LibraryRoute] = []
     @State private var legacyRoute: LibraryRoute?
-    @State private var showCreatePlaylist = false
-    @State private var newPlaylistName = ""
-    @State private var pendingDelete: Playlist?
-    @State private var showDeleteConfirm = false
-    @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = false
+    @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = true
     @State private var qqPlaylists: [Playlist] = []
     @State private var qqLoading = false
     @State private var qqSavedAt = Date.distantPast
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
     private var orderedQQPlaylists: [Playlist] {
         SyncedPlaylistOrderStore.shared.ordered(qqPlaylists, source: .qq)
@@ -129,17 +125,6 @@ struct LibraryView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
                     .environmentObject(theme)
-            }
-            .alert("新建歌单", isPresented: $showCreatePlaylist) {
-                TextField("歌单名称", text: $newPlaylistName)
-                Button("创建") { createPlaylist() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("输入歌单名称，创建后同步到 QQ 音乐")
-            }
-            .confirmationDialog("确定删除歌单「\(pendingDelete?.name ?? "")」吗？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-                Button("删除", role: .destructive) { confirmDeletePlaylist() }
-                Button("取消", role: .cancel) {}
             }
             .beansNavigationDestination(for: LibraryRoute.self) { route in
                 libraryDestination(route)
@@ -259,13 +244,10 @@ struct LibraryView: View {
 
     private var qqPlaylistsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "我的歌单", trailing: qqAuth.isLoggedIn ? (qqPlaylists.isEmpty ? "新建" : "新建 · \(qqPlaylists.count) 个") : nil) {
-                if qqAuth.isLoggedIn {
-                    BeansHaptics.tap()
-                    newPlaylistName = ""
-                    showCreatePlaylist = true
-                }
-            }
+            SectionHeader(
+                title: "我的歌单",
+                trailing: qqAuth.isLoggedIn && !qqPlaylists.isEmpty ? "\(qqPlaylists.count) 个" : nil
+            )
             if !qqAuth.isLoggedIn {
                 EmptyStateView(icon: "music.note.list", text: "在右上角设置中登录 QQ 音乐后即可同步歌单")
             } else if qqLoading {
@@ -299,14 +281,6 @@ struct LibraryView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                BeansHaptics.tap()
-                                requestDelete(playlist)
-                            } label: {
-                                Label("删除歌单", systemImage: "trash")
-                            }
-                        }
                         Divider().overlay(Color.beansComment.opacity(0.12))
                     }
                 }
@@ -365,54 +339,6 @@ struct LibraryView: View {
         }
         for i in qqPlaylists.indices where qqPlaylists[i].coverURL == nil {
             if let url = covers[qqPlaylists[i].id] { qqPlaylists[i].coverURL = url }
-        }
-    }
-
-    private func createPlaylist() {
-        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            ToastCenter.shared.show("请输入歌单名称")
-            return
-        }
-        guard qqAuth.isLoggedIn else {
-            ToastCenter.shared.show("请先在设置中登录 QQ 音乐")
-            return
-        }
-        Task {
-            do {
-                let ok = try await QQMusicAPI.shared.createPlaylist(name: name)
-                if ok {
-                    ToastCenter.shared.show("歌单「\(name)」已创建")
-                    newPlaylistName = ""
-                    await loadQQPlaylists(force: true)
-                } else {
-                    ToastCenter.shared.show("创建失败，请确认已登录 QQ 音乐")
-                }
-            } catch {
-                ToastCenter.shared.show("创建失败：\(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func requestDelete(_ playlist: Playlist) {
-        pendingDelete = playlist
-        showDeleteConfirm = true
-    }
-
-    private func confirmDeletePlaylist() {
-        guard let playlist = pendingDelete else { return }
-        Task {
-            do {
-                let ok = try await QQMusicAPI.shared.deletePlaylist(dirid: playlist.id)
-                if ok {
-                    ToastCenter.shared.show("已删除歌单「\(playlist.name)」")
-                    await loadQQPlaylists(force: true)
-                } else {
-                    ToastCenter.shared.show("删除失败，请确认已登录 QQ 音乐")
-                }
-            } catch {
-                ToastCenter.shared.show("删除失败：\(error.localizedDescription)")
-            }
         }
     }
 
