@@ -22,6 +22,7 @@ struct PlayerView: View {
     @State private var showArtistHome = false
     @State private var pickedArtistName = ""
     @State private var showArtistPicker = false
+    @State private var favoriteInFlight = false
 
     @AppStorage("beans.playerLayoutMode") private var layoutMode = false
     @ObservedObject private var appleLayout = AppleMusicLayoutStore.shared
@@ -72,10 +73,22 @@ struct PlayerView: View {
                             closePlayer()
                         },
                         onFavorite: {
-                            guard let song else { return }
+                            guard let song, !favoriteInFlight else { return }
+                            let targetLiked = !favorites.isLiked(song)
+                            favoriteInFlight = true
                             Task {
-                                let ok = await favorites.toggle(song)
-                                if ok { BeansHaptics.select() }
+                                defer { favoriteInFlight = false }
+                                let ok = await favorites.setLiked(song, liked: targetLiked)
+                                if ok {
+                                    BeansHaptics.select()
+                                    if QQMusicAuth.shared.isLoggedIn {
+                                        ToastCenter.shared.show(targetLiked ? "已添加到 QQ 音乐「我的喜欢」" : "已从「我的喜欢」取消喜欢")
+                                    } else {
+                                        ToastCenter.shared.show(targetLiked ? "已添加到本地「我的喜欢」" : "已取消喜欢")
+                                    }
+                                } else {
+                                    ToastCenter.shared.show("同步到 QQ 音乐「我的喜欢」失败，请检查登录状态")
+                                }
                             }
                         },
                         onQueue: {

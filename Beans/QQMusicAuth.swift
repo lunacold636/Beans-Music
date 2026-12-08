@@ -370,6 +370,9 @@ final class QQMusicAuth: ObservableObject {
             if let nick = str("nick") ?? str("nickname") {
                 dict["nick"] = nick
             }
+            if let euin = str("encryptUin") ?? str("encrypt_uin") ?? str("euin") {
+                dict["euin"] = euin
+            }
             if !dict.isEmpty { return dict }
         }
 

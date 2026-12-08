@@ -104,6 +104,18 @@ struct PlaylistView: View {
                 )
         }
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .beansQQFavoritesDidMutate)) { note in
+            guard playlist.id == QQMusicAPI.qqLikedPlaylistID,
+                  let song = note.userInfo?["song"] as? Song,
+                  let liked = note.userInfo?["liked"] as? Bool else { return }
+            tracks.removeAll { existing in
+                existing.identityKey == song.identityKey
+                    || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
+            }
+            if liked {
+                tracks.insert(song, at: 0)
+            }
+        }
     }
 
     private var header: some View {
