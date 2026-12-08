@@ -25,7 +25,8 @@ final class AudioCacheManager: ObservableObject {
     private var activeCacheKey: String?
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.beans.audiocache.network", qos: .utility)
-    private var isOnWiFi = true
+    private let ioQueue = DispatchQueue(label: "com.beans.audiocache.io", qos: .utility)
+    private var isOnWiFi = false
 
     private init() {
         let fm = FileManager.default
@@ -218,23 +219,27 @@ final class AudioCacheManager: ObservableObject {
         let dir = cacheDirectory
         usedBytes = 0
         cachedCount = 0
-        Task.detached(priority: .utility) {
+        ioQueue.async {
             let fm = FileManager.default
             if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 for url in files {
                     try? fm.removeItem(at: url)
                 }
             }
+            Task { @MainActor in
+                AudioCacheManager.shared.usedBytes = 0
+                AudioCacheManager.shared.cachedCount = 0
+            }
         }
     }
 
     func refreshStats() {
         let dir = cacheDirectory
-        Task.detached(priority: .utility) {
+        ioQueue.async {
             let entries = Self.scanEntries(in: dir)
             let total = entries.reduce(Int64(0)) { $0 + $1.size }
             let count = entries.count
-            await MainActor.run {
+            Task { @MainActor in
                 AudioCacheManager.shared.usedBytes = total
                 AudioCacheManager.shared.cachedCount = count
             }
@@ -249,7 +254,7 @@ final class AudioCacheManager: ObservableObject {
         }
         let dir = cacheDirectory
         let maxBytes = Int64(limitMB) * 1024 * 1024
-        Task.detached(priority: .utility) {
+        ioQueue.async {
             let fm = FileManager.default
             var entries = Self.scanEntries(in: dir).sorted { $0.modified < $1.modified }
             var total = entries.reduce(Int64(0)) { $0 + $1.size }
@@ -261,7 +266,7 @@ final class AudioCacheManager: ObservableObject {
             }
             let finalBytes = max(0, total)
             let finalCount = entries.count
-            await MainActor.run {
+            Task { @MainActor in
                 AudioCacheManager.shared.usedBytes = finalBytes
                 AudioCacheManager.shared.cachedCount = finalCount
             }

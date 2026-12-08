@@ -23,19 +23,38 @@ final class FavoritesStore: ObservableObject {
 
     @discardableResult
     func toggle(_ song: Song) async -> Bool {
-        let liked = !isLiked(song)
-        await MainActor.run {
-            updateQQ(song, liked: liked)
-        }
-        guard let mid = song.qqMid, !mid.isEmpty else {
-            BeansLogger.shared.log("QQ 红心缺少 songmid，已保留本地收藏：\(song.name) liked=\(liked)", level: .warn)
+        await setLiked(song, liked: !isLiked(song))
+    }
+
+    /// 显式设置红心状态并返回真实同步结果（已登录时严格以 QQ 云端返回为准；未登录时仅写本地）。
+    @discardableResult
+    func setLiked(_ song: Song, liked: Bool) async -> Bool {
+        let qqAuth = QQMusicAuth.shared
+        if qqAuth.isLoggedIn {
+            guard song.id > 0 || (song.qqMid?.isEmpty == false) else {
+                BeansLogger.shared.log("QQ 红心缺少歌曲标识，无法同步：\(song.name) liked=\(liked)", level: .warn)
+                return false
+            }
+            let ok = (try? await QQMusicAPI.shared.like(song: song, liked: liked)) ?? false
+            guard ok else {
+                BeansLogger.shared.log("QQ 红心云端同步失败：\(song.name) liked=\(liked)", level: .warn)
+                return false
+            }
+            let accountID = qqAuth.rawUin.isEmpty ? qqAuth.playlistUin : qqAuth.rawUin
+            SyncedPlaylistCache.shared.invalidateSongs(
+                playlistID: QQMusicAPI.qqLikedPlaylistID,
+                source: .qq,
+                accountID: accountID
+            )
+            await MainActor.run {
+                updateQQ(song, liked: liked)
+                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+            }
             return true
         }
-        if QQMusicAuth.shared.isLoggedIn {
-            let ok = (try? await QQMusicAPI.shared.like(song: song, liked: liked)) ?? false
-            if !ok {
-                BeansLogger.shared.log("QQ 红心云端同步失败，已保留本地收藏：\(song.name) liked=\(liked)", level: .warn)
-            }
+
+        await MainActor.run {
+            updateQQ(song, liked: liked)
         }
         return true
     }

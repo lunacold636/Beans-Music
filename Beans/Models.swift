@@ -229,6 +229,15 @@ enum QQPlaylistKind: String, Codable, Hashable {
     case collected
     /// 外部发现/搜索歌单（支持收藏）
     case discover
+
+    var sortRank: Int {
+        switch self {
+        case .liked: return 0
+        case .created: return 1
+        case .collected: return 2
+        case .discover: return 3
+        }
+    }
 }
 
 /// QQ 音乐歌单模型
@@ -315,30 +324,63 @@ struct LyricLine: Identifiable, Hashable {
 }
 
 enum LyricParser {
-    /// 解析歌词；可选传入翻译歌词，按时间戳合并到对应行
+    private static let offsetRegex = try? NSRegularExpression(pattern: #"\[offset:([+-]?\d+)\]"#)
+    private static let timeTagRegex = try? NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#)
+
+    /// 解析歌词；可选传入翻译歌词，按最近时间戳（±150ms 容差）合并到对应行
     static func parse(_ raw: String, translationRaw: String? = nil) -> [LyricLine] {
         var lines = parseCore(raw, offset: declaredOffsetSeconds(in: raw))
         if let translationRaw, !translationRaw.isEmpty {
             let trans = parseCore(translationRaw, offset: declaredOffsetSeconds(in: translationRaw))
-            var byTime: [Double: String] = [:]
-            for t in trans where !t.text.isEmpty {
-                byTime[t.time] = t.text
-            }
-            for i in lines.indices {
-                if let tr = byTime[lines[i].time], !tr.isEmpty {
-                    lines[i].translation = tr
+                .filter { !$0.text.isEmpty }
+            if !trans.isEmpty {
+                for i in lines.indices {
+                    if let matched = nearestTranslation(for: lines[i].time, in: trans, tolerance: 0.15) {
+                        lines[i].translation = matched
+                    }
                 }
             }
         }
         return lines
     }
 
+    private static func nearestTranslation(for time: Double, in sortedTrans: [LyricLine], tolerance: Double) -> String? {
+        var low = 0
+        var high = sortedTrans.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if sortedTrans[mid].time < time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var bestIdx = low
+        var bestDiff = abs(sortedTrans[low].time - time)
+        if low > 0 {
+            let prevDiff = abs(sortedTrans[low - 1].time - time)
+            if prevDiff < bestDiff {
+                bestDiff = prevDiff
+                bestIdx = low - 1
+            }
+        }
+        return bestDiff <= tolerance ? sortedTrans[bestIdx].text : nil
+    }
+
     private static func parseCore(_ raw: String, offset: Double) -> [LyricLine] {
         var lines: [LyricLine] = []
         for line in raw.components(separatedBy: .newlines) {
-            parseTimes(in: line).forEach { time in
-                let text = line.replacingOccurrences(of: #"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]"#, with: "", options: .regularExpression)
+            let times = parseTimes(in: line)
+            guard !times.isEmpty else { continue }
+            let text: String
+            if let regex = timeTagRegex {
+                let nsRange = NSRange(line.startIndex..., in: line)
+                text = regex.stringByReplacingMatches(in: line, options: [], range: nsRange, withTemplate: "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            for time in times {
                 lines.append(LyricLine(time: max(0, time + offset), text: text))
             }
         }
@@ -346,8 +388,7 @@ enum LyricParser {
     }
 
     private static func declaredOffsetSeconds(in raw: String) -> Double {
-        let pattern = #"\[offset:([+-]?\d+)\]"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = offsetRegex,
               let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
               let range = Range(match.range(at: 1), in: raw),
               let milliseconds = Double(raw[range]) else {
@@ -357,11 +398,10 @@ enum LyricParser {
     }
 
     private static func parseTimes(in line: String) -> [Double] {
+        guard let regex = timeTagRegex else { return [] }
         var times: [Double] = []
-        let pattern = #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
-        let regex = try? NSRegularExpression(pattern: pattern)
         let range = NSRange(line.startIndex..., in: line)
-        regex?.enumerateMatches(in: line, options: [], range: range) { match, _, _ in
+        regex.enumerateMatches(in: line, options: [], range: range) { match, _, _ in
             guard let match else { return }
             guard let minuteRange = Range(match.range(at: 1), in: line),
                   let secondRange = Range(match.range(at: 2), in: line) else { return }

@@ -62,6 +62,7 @@ final class DownloadManager {
                 let (downloaded, downloadResponse) = try await URLSession.shared.download(for: request)
                 response = downloadResponse
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    try? FileManager.default.removeItem(at: downloaded)
                     lastError = BeansAPIError.unknown("下载失败（HTTP \(http.statusCode)）")
                     continue
                 }
