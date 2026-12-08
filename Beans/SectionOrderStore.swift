@@ -6,14 +6,11 @@ enum SectionOrderStore {
     static let libraryKey = "beans.library.sectionOrder"
     static let homeKey = "beans.home.sectionOrder"
 
-    static let libraryDefaults = ["我的歌单", "最近播放", "本地音乐库"]
+    static let libraryDefaults = ["我的歌单", "最近播放"]
     static let homeDefaults = ["每日推荐", "排行榜", "歌单广场"]
 
     static func load(_ key: String, defaults: [String]) -> [String] {
         var order = UserDefaults.standard.stringArray(forKey: key) ?? defaults
-        if key == libraryKey, order == ["本地音乐库", "我的歌单", "最近播放"] {
-            order = libraryDefaults
-        }
         for item in defaults where !order.contains(item) { order.append(item) }
         order = order.filter { defaults.contains($0) }
         if order.isEmpty { order = defaults }

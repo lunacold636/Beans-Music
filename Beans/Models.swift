@@ -1,7 +1,7 @@
 import Foundation
 
 /// 音质等级（QQ 音乐官方档位）。
-enum BeansAudioQuality: String, CaseIterable, Identifiable, Sendable {
+enum BeansAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
     case standard
     case higher
     case exhigh
