@@ -37,10 +37,6 @@ struct RootView: View {
     @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
-    @AppStorage("beans.legacyTabCornerRadius") private var legacyTabCornerRadius = 32.0
-    @AppStorage("beans.legacyTabWidth") private var legacyTabWidth = 356.0
-    @AppStorage("beans.legacyTabOffsetX") private var legacyTabOffsetX = 0.0
-    @AppStorage("beans.legacyTabOffsetY") private var legacyTabOffsetY = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @State private var showWhatsNew = false
     @State private var updateInfo: UpdateChecker.ReleaseInfo?
@@ -60,14 +56,6 @@ struct RootView: View {
         if #available(iOS 26, *) { return true }
         #endif
         return false
-    }
-
-    private var legacyTabResolvedWidth: CGFloat {
-        min(CGFloat(legacyTabWidth), max(300, UIScreen.main.bounds.width - 28))
-    }
-
-    private var isNativeClean: Bool {
-        BeansUIStyle(rawValue: uiStyleRaw) == .nativeClean
     }
 
     private var usesSystemPlayerDismissal: Bool {
@@ -113,15 +101,13 @@ struct RootView: View {
             } else {
                 rootTabs
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        legacyFloatingTabBar
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        dockedBottomArea
                     }
             }
             #else
             rootTabs
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    legacyFloatingTabBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    dockedBottomArea
                 }
             #endif
         }
@@ -258,39 +244,34 @@ struct RootView: View {
         }
     }
 
-    private var legacyFloatingTabBar: some View {
-        VStack(spacing: 8) {
+    private var dockedBottomArea: some View {
+        VStack(spacing: 0) {
             if player.currentSong != nil {
                 MiniPlayerView(
                     showPlayer: $showPlayer,
                     presentation: .dock,
                     transitionNamespace: nowPlayingTransition
                 )
-                    .environmentObject(player.clock)
-                    .padding(.horizontal, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                .environmentObject(player.clock)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            KumoneGlassTabBar(
+            DockedBottomTabBar(
                 items: RootTab.allCases.map {
-                    KumoneGlassTabBar.Item(tab: $0, title: $0.title, icon: $0.icon)
+                    DockedBottomTabBar.Item(tab: $0, title: $0.title, icon: $0.icon)
                 },
                 selection: $selection,
-                labelsVisible: tabLabelsVisible,
-                accentIsNativeClean: isNativeClean,
-                onHomeLongPress: nil
+                labelsVisible: tabLabelsVisible
             ) { tab in
                 guard selection != tab else { return }
                 BeansHaptics.select()
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                withAnimation(.easeInOut(duration: 0.2)) {
                     selection = tab
                 }
             }
-            .frame(width: legacyTabResolvedWidth)
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 12)
-        .offset(x: CGFloat(legacyTabOffsetX), y: CGFloat(legacyTabOffsetY))
     }
 
     @ViewBuilder
@@ -449,7 +430,9 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 }
 #endif
 
-private struct KumoneGlassTabBar: View {
+/// 贴底固定式底栏（Docked Tab Bar）：横向通栏铺满、紧贴屏幕底部安全区并延伸背景至 Home Indicator 下方，
+/// 彻底消除悬浮胶囊四周缝隙导致的误触穿透，同时让上方迷你播放条整体下移到更顺手的拇指热区。
+private struct DockedBottomTabBar: View {
     struct Item: Identifiable {
         let tab: RootTab
         let title: String
@@ -460,111 +443,45 @@ private struct KumoneGlassTabBar: View {
     let items: [Item]
     @Binding var selection: RootTab
     var labelsVisible: Bool
-    var accentIsNativeClean: Bool
-    var onHomeLongPress: (() -> Void)?
     var onSelect: (RootTab) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var dragX: CGFloat?
-    @State private var isDragging = false
 
-    private let innerInset: CGFloat = 4
-    private let contentHeight: CGFloat = 56
-    private let settle = Animation.spring(response: 0.35, dampingFraction: 0.82)
+    private let barHeight: CGFloat = 49
 
     var body: some View {
-        GeometryReader { geo in
-            let count = max(items.count, 1)
-            let cellW = geo.size.width / CGFloat(count)
-            let selectedIndex = items.firstIndex(where: { $0.tab == selection }) ?? 0
-            let restX = cellW * (CGFloat(selectedIndex) + 0.5)
-            let pillX = isDragging
-                ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
-                : restX
-
-            ZStack(alignment: .leading) {
-                selectionPill
-                    .frame(width: cellW - 8, height: contentHeight)
-                    .position(x: pillX, y: geo.size.height / 2)
-
-                HStack(spacing: 0) {
-                    ForEach(items) { item in
-                        itemLabel(item)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        HStack(spacing: 0) {
+            ForEach(items) { item in
+                let isSelected = selection == item.tab
+                Button {
+                    onSelect(item.tab)
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 20, weight: isSelected ? .semibold : .regular))
+                            .symbolVariant(.fill)
+                        if labelsVisible {
+                            Text(item.title)
+                                .font(BeansFont.appFont(10, isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
                     }
+                    .foregroundStyle(isSelected ? Color.beansAmber : Color.beansComment)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
-            }
-            .contentShape(Rectangle())
-            .gesture(dragGesture(cellW: cellW, count: count))
-        }
-        .frame(height: contentHeight)
-        .padding(innerInset)
-        .background { Capsule().fill(.regularMaterial) }
-        .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(colorScheme == .dark ? 0.08 : 0.20), lineWidth: 0.5)
-        }
-        .clipShape(Capsule())
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.26 : 0.12), radius: 12, y: 4)
-        .padding(.horizontal, 12)
-    }
-
-    private func itemLabel(_ item: Item) -> some View {
-        let isSelected = selection == item.tab
-        return VStack(spacing: 3) {
-            Image(systemName: item.icon)
-                .font(.system(size: 23, weight: .semibold))
-                .symbolVariant(.fill)
-            if labelsVisible {
-                Text(item.title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
+                .buttonStyle(.plain)
             }
         }
-        .foregroundStyle(isSelected
-                         ? AnyShapeStyle(accentIsNativeClean ? Color.red : Color.beansAmber)
-                         : AnyShapeStyle(Color.primary.opacity(0.8)))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .frame(height: barHeight)
         .contentShape(Rectangle())
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-            guard item.tab == .discover else { return }
-            BeansHaptics.select()
-            onHomeLongPress?()
-        })
-    }
-
-    private var selectionPill: some View {
-        Capsule(style: .continuous)
-            .fill(colorScheme == .dark
-                  ? Color.white.opacity(0.10)
-                  : Color.black.opacity(0.075))
-    }
-
-    private func index(for x: CGFloat, cellW: CGFloat, count: Int) -> Int {
-        min(max(Int(x / cellW), 0), count - 1)
-    }
-
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if !isDragging && abs(value.translation.width) < 8 { return }
-                isDragging = true
-                dragX = value.location.x
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                if tab != selection {
-                    selection = tab
-                    onSelect(tab)
-                }
-            }
-            .onEnded { value in
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                withAnimation(settle) {
-                    selection = tab
-                    onSelect(tab)
-                    dragX = nil
-                }
-                isDragging = false
-            }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                .frame(height: 0.5)
+        }
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
     }
 }
 
