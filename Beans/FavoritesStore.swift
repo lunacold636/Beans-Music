@@ -8,6 +8,8 @@ final class FavoritesStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let qqKey = "beans.fav.qq.v1"
+    private var lastMutationAt: Date = .distantPast
+    private var delayedPlaylistNotifyTask: Task<Void, Never>?
 
     private init() {
         qqFavoriteSongs = Self.loadSongs(qqKey)
@@ -47,19 +49,38 @@ final class FavoritesStore: ObservableObject {
                 accountID: accountID
             )
             await MainActor.run {
+                lastMutationAt = Date()
                 updateQQ(song, liked: liked)
-                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                NotificationCenter.default.post(
+                    name: .beansQQFavoritesDidMutate,
+                    object: nil,
+                    userInfo: ["song": song, "liked": liked]
+                )
+                // QQ 音乐「我的喜欢」存在 1~2 秒最终一致性延迟，延后通知歌单列表刷新曲目数，避免立刻拉回旧快照。
+                delayedPlaylistNotifyTask?.cancel()
+                delayedPlaylistNotifyTask = Task {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                }
             }
             return true
         }
 
         await MainActor.run {
+            lastMutationAt = Date()
             updateQQ(song, liked: liked)
+            NotificationCenter.default.post(
+                name: .beansQQFavoritesDidMutate,
+                object: nil,
+                userInfo: ["song": song, "liked": liked]
+            )
         }
         return true
     }
 
     func removeQQFavorite(_ song: Song) {
+        lastMutationAt = Date()
         updateQQ(song, liked: false)
     }
 
@@ -67,7 +88,11 @@ final class FavoritesStore: ObservableObject {
     @MainActor
     func syncQQFromCloud() async {
         guard QQMusicAuth.shared.isLoggedIn else { return }
+        // 刚完成本地确认的红心写操作时，跳过短暂窗口内的覆盖，防止 QQ 云端读副本延迟把红心回滚。
+        guard Date().timeIntervalSince(lastMutationAt) >= 4.0 else { return }
+        let startedAt = Date()
         guard let songs = try? await QQMusicAPI.shared.favoriteSongs(), !songs.isEmpty else { return }
+        guard lastMutationAt <= startedAt else { return }
         qqFavoriteSongs = songs
         saveSongs(qqFavoriteSongs, key: qqKey)
     }

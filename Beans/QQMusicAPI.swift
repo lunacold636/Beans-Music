@@ -80,7 +80,12 @@ final class QQMusicAPI {
     }
 
     /// musicu.fcg 统一入口：POST JSON body（与 wp_MusicApi 一致）；登录后附加 QQ Cookie
-    private func musicu(_ payload: [String: Any], cookie: String = "", timeout: TimeInterval = 6) async throws -> [String: Any] {
+    private func musicu(
+        _ payload: [String: Any],
+        cookie: String = "",
+        timeout: TimeInterval = 6,
+        userAgent: String = "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)"
+    ) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let url = URL(string: base) else {
@@ -91,7 +96,7 @@ final class QQMusicAPI {
         // musicu 偶发挂起/风控，搜索保持短超时，歌单同步允许更长时间完成回退请求。
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)", forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         if !cookie.isEmpty {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -495,24 +500,44 @@ final class QQMusicAPI {
 
     // MARK: - 歌单管理（双向同步：创建 / 删除 / 收藏 / 增删歌曲 / 我喜欢）
 
+    private static let androidWriteUserAgent = "QQMusic 20090008(android 13)"
+
+    /// Android 客户端风格写接口 comm（所有值为字符串，与官方客户端 / qqmusic_api 一致，支持微信与 QQ 登录态）。
     private static func writeComm(qqAuth: QQMusicAuth) -> [String: Any] {
         let uinStr = qqAuth.uin
         var comm: [String: Any] = [
-            "ct": 11,
-            "cv": 13020508,
-            "v": 13020508,
-            "g_tk": qqAuth.gtk,
-            "platform": "yqq",
+            "ct": "11",
+            "cv": "20090008",
+            "v": "20090008",
             "tmeAppID": "qqmusic",
-            "tmeLoginType": qqAuth.isWeChatLogin ? 1 : 2,
+            "tmeLoginType": qqAuth.isWeChatLogin ? "1" : "2",
         ]
         if let num = Int(uinStr), num > 0 {
-            comm["uin"] = num
             comm["qq"] = uinStr
         }
         let key = qqAuth.loginKey
         if !key.isEmpty {
             comm["authst"] = key
+        }
+        return comm
+    }
+
+    /// Web Cookie 风格写接口兜底 comm（适配纯网页 Cookie 登录态）。
+    private static func webWriteComm(qqAuth: QQMusicAuth) -> [String: Any] {
+        let uinStr = qqAuth.playlistUin
+        var comm: [String: Any] = [
+            "ct": 24,
+            "cv": 4747474,
+            "g_tk": qqAuth.gtk,
+            "platform": "yqq.json",
+            "format": "json",
+            "inCharset": "utf-8",
+            "outCharset": "utf-8",
+            "notice": 0,
+            "need_new_code": 1,
+        ]
+        if let num = Int(uinStr), num > 0 {
+            comm["uin"] = num
         }
         return comm
     }
@@ -547,7 +572,7 @@ final class QQMusicAPI {
                 "param": ["dirName": name],
             ],
         ]
-        if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
+        if let json = try? await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent),
            let req = json["req_1"] as? [String: Any],
            Self.optionalInt(req["code"]) == 0,
            let data = req["data"] as? [String: Any] {
@@ -602,7 +627,7 @@ final class QQMusicAPI {
                 "param": ["dirId": dirid],
             ],
         ]
-        if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
+        if let json = try? await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent),
            let req = json["req_1"] as? [String: Any],
            Self.optionalInt(req["code"]) == 0,
            let data = req["data"] as? [String: Any] {
@@ -658,7 +683,7 @@ final class QQMusicAPI {
                 ],
             ],
         ]
-        let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
+        let json = try await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent)
         guard let req = json["req_1"] as? [String: Any],
               Self.optionalInt(req["code"]) == 0,
               let data = req["data"] as? [String: Any],
@@ -691,29 +716,49 @@ final class QQMusicAPI {
                 songInfos.append(["songId": sid, "songType": 0])
             }
         }
-        guard !songInfos.isEmpty else { return false }
-        let payload: [String: Any] = [
-            "comm": Self.writeComm(qqAuth: qqAuth),
-            "req_1": [
-                "module": "music.musicasset.PlaylistDetailWrite",
-                "method": add ? "AddSonglist" : "DelSonglist",
-                "param": [
-                    "dirId": dirid,
-                    "tid": tid,
-                    "bFmtUtf8": true,
-                    "v_songInfo": songInfos,
-                ],
-            ],
-        ]
-        let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
-        guard let req = json["req_1"] as? [String: Any],
-              Self.optionalInt(req["code"]) == 0,
-              let data = req["data"] as? [String: Any],
-              Self.optionalInt(data["retCode"]) == 0 else {
+        guard !songInfos.isEmpty else {
+            BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲失败：未能解析歌曲数字 ID dirid=\(dirid)", level: .warn)
             return false
         }
-        BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲 dirid=\(dirid) count=\(songInfos.count) ok=true", level: .info)
-        return true
+        let reqBody: [String: Any] = [
+            "module": "music.musicasset.PlaylistDetailWrite",
+            "method": add ? "AddSonglist" : "DelSonglist",
+            "param": [
+                "dirId": dirid,
+                "tid": tid,
+                "bFmtUtf8": true,
+                "v_songInfo": songInfos,
+            ],
+        ]
+        let attempts: [(label: String, comm: [String: Any], cookie: String, ua: String)] = [
+            ("android", Self.writeComm(qqAuth: qqAuth), qqAuth.playlistCookieHeader, Self.androidWriteUserAgent),
+            ("web", Self.webWriteComm(qqAuth: qqAuth), qqAuth.cookieHeader, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+        ]
+        var lastError: Error?
+        for attempt in attempts {
+            let payload: [String: Any] = [
+                "comm": attempt.comm,
+                "req_1": reqBody,
+            ]
+            do {
+                let json = try await musicu(payload, cookie: attempt.cookie, timeout: 15, userAgent: attempt.ua)
+                let req = json["req_1"] as? [String: Any]
+                let reqCode = Self.optionalInt(req?["code"])
+                let data = req?["data"] as? [String: Any]
+                let retCode = Self.optionalInt(data?["retCode"])
+                if reqCode == 0, retCode == 0 {
+                    BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲成功（\(attempt.label)）dirid=\(dirid) count=\(songInfos.count)", level: .info)
+                    return true
+                }
+                let msg = data?["msg"] as? String ?? ""
+                BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲失败（\(attempt.label)）dirid=\(dirid) code=\(reqCode.map(String.init) ?? "nil") retCode=\(retCode.map(String.init) ?? "nil") msg=\(msg)", level: .warn)
+            } catch {
+                lastError = error
+                BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲异常（\(attempt.label)）dirid=\(dirid) error=\(error.localizedDescription)", level: .warn)
+            }
+        }
+        if let lastError { throw lastError }
+        return false
     }
 
     /// 我喜欢（红心）歌单歌曲列表（dirid=201 解析真实歌单 ID，再拉歌单详情）
@@ -953,35 +998,9 @@ final class QQMusicAPI {
 
     // MARK: - 红心收藏
 
-    /// 红心 / 取消红心：优先走官方 PlaylistDetailWrite（dirId=201），兼容微信与 QQ 登录态；失败时回退 do_dissong_op。
+    /// 红心 / 取消红心：直接写入 QQ 音乐云端「我的喜欢」歌单（PlaylistDetailWrite dirId=201），兼容微信与 QQ 登录态。
     func like(song: Song, liked: Bool) async throws -> Bool {
-        if let ok = try? await modifyPlaylistSongs(dirid: 201, tid: 0, songs: [song], add: liked), ok {
-            return true
-        }
-        if let mid = song.qqMid, !mid.isEmpty {
-            return try await like(songmid: mid, liked: liked)
-        }
-        return false
-    }
-
-    /// 红心 / 取消红心（musicu.fcg music.srfDissong do_dissong_op 回退路径）
-    func like(songmid: String, liked: Bool) async throws -> Bool {
-        let qqAuth = QQMusicAuth.shared
-        let payload: [String: Any] = [
-            "comm": Self.writeComm(qqAuth: qqAuth),
-            "req_0": [
-                "module": "music.srfDissong",
-                "method": "do_dissong_op",
-                "param": [
-                    "songmid": [songmid],
-                    "op": liked ? 1 : 2,
-                ],
-            ],
-        ]
-        let json = try await musicu(payload, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : "")
-        let req = json["req_0"] as? [String: Any]
-        let code = req?["code"] as? Int ?? -1
-        return code == 0
+        try await modifyPlaylistSongs(dirid: 201, tid: 0, songs: [song], add: liked)
     }
 
     // MARK: - 播放 / 歌词
