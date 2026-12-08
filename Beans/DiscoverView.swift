@@ -52,9 +52,9 @@ struct DiscoverView: View {
     @AppStorage("beans.homeGreetingGradientStartHex") private var homeGreetingGradientStartHex = ""
     @AppStorage("beans.homeGreetingGradientEndHex") private var homeGreetingGradientEndHex = ""
     @AppStorage("beans.homeGreetingFont") private var homeGreetingFontName = ""
-    @AppStorage("beans.homeHideUsername") private var homeHideUsername = false
+    @AppStorage("beans.homeHideUsername") private var homeHideUsername = true
     @AppStorage("beans.pauseHomeRendering") private var homeRenderingPaused = false
-    @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = false
+    @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = true
     @AppStorage("beans.homeHeaderHideRefresh") private var homeHeaderHideRefresh = true
     @AppStorage("beans.homeWallpaperBlur") private var homeWallpaperBlur = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue

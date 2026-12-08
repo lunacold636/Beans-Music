@@ -328,8 +328,8 @@ final class ThemeStore: ObservableObject {
     @Published private(set) var backgroundImagePathDark: String = ""
     /// 壁纸库：所有已上传壁纸的文件路径
     @Published var wallpaperPaths: [String] = []
-    /// 全局 UI 风格：影响玻璃容器、卡片透明度与边框质感
-    @Published var uiStyle: BeansUIStyle = .liquid
+    /// 全局 UI 风格：默认 Apple 简洁
+    @Published var uiStyle: BeansUIStyle = .nativeClean
 
     private let customAccentKey = "beans.accent.custom"
     private let backgroundKey = "beans.background.custom"
@@ -346,9 +346,13 @@ final class ThemeStore: ObservableObject {
     private var wallpapersRestored = false
 
     private init() {
-        accent = BeansAccent(rawValue: UserDefaults.standard.string(forKey: AccentTheme.key) ?? "") ?? .amber
-        let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
-        customAccentHex = (savedAccent?.isEmpty ?? true) ? nil : savedAccent
+        accent = BeansAccent(rawValue: UserDefaults.standard.string(forKey: AccentTheme.key) ?? "") ?? .emerald
+        if UserDefaults.standard.object(forKey: customAccentKey) == nil {
+            customAccentHex = "#32D76D"
+        } else {
+            let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
+            customAccentHex = (savedAccent?.isEmpty ?? true) ? nil : savedAccent
+        }
         let legacyBackground = UserDefaults.standard.string(forKey: backgroundKey) ?? ""
         let hasSplitBackground = UserDefaults.standard.object(forKey: backgroundLightKey) != nil
             || UserDefaults.standard.object(forKey: backgroundDarkKey) != nil
@@ -382,7 +386,7 @@ final class ThemeStore: ObservableObject {
             UserDefaults.standard.set(BeansUIStyle.nativeClean.rawValue, forKey: uiStyleKey)
             uiStyle = .nativeClean
         } else {
-            uiStyle = savedUIStyle == "outline" ? .clear : (BeansUIStyle(rawValue: savedUIStyle) ?? .liquid)
+            uiStyle = savedUIStyle == "outline" ? .clear : (BeansUIStyle(rawValue: savedUIStyle) ?? .nativeClean)
         }
     }
 

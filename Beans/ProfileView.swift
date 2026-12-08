@@ -52,8 +52,8 @@ struct SettingsView: View {
     @AppStorage("beans.homeGreetingGradientEndHex") private var homeGreetingGradientEndHex = ""
     @AppStorage("beans.homeGreetingFont") private var homeGreetingFontName = ""
     @AppStorage("beans.pauseHomeRendering") private var homeRenderingPaused = false
-    @AppStorage("beans.homeHideUsername") private var homeHideUsername = false
-    @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = false
+    @AppStorage("beans.homeHideUsername") private var homeHideUsername = true
+    @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = true
     @AppStorage("beans.homeHeaderHideRefresh") private var homeHeaderHideRefresh = true
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
@@ -287,7 +287,6 @@ struct SettingsView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         qqAccountSection
-                        themeSection
                         playbackSection
                         equalizerSection
                         backupSection
