@@ -21,6 +21,7 @@ struct PlaylistView: View {
     @State private var sortMode: PlaylistSortMode = .original
     @State private var isCollectedState: Bool = false
     @State private var collectInFlight = false
+    @State private var removingSongKeys: Set<String> = []
     @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = true
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
@@ -95,7 +96,12 @@ struct PlaylistView: View {
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            isCollectedState = (playlist.qqKind == .collected)
+            isCollectedState = playlist.qqKind == .collected
+                || SyncedPlaylistCache.shared.isCollected(
+                    playlistID: playlist.id,
+                    source: .qq,
+                    accountID: cacheAccountID
+                )
         }
         .task { await load() }
     }
@@ -263,10 +269,14 @@ struct PlaylistView: View {
     }
 
     private func removeTrackFromCloud(_ song: Song) {
+        let key = song.identityKey
+        guard !removingSongKeys.contains(key) else { return }
+        removingSongKeys.insert(key)
         Task {
+            defer { removingSongKeys.remove(key) }
             let ok: Bool
             if playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked {
-                ok = await favorites.toggle(song)
+                ok = await favorites.setLiked(song, liked: false)
             } else if let dirid = playlist.qqDirID, dirid > 0 {
                 ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: dirid, tid: playlist.id, songs: [song])) ?? false
             } else {
@@ -274,7 +284,7 @@ struct PlaylistView: View {
             }
             if ok {
                 BeansHaptics.success()
-                tracks.removeAll { $0.identityKey == song.identityKey }
+                tracks.removeAll { $0.identityKey == key }
                 SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
                 ToastCenter.shared.show(
                     playlist.id == QQMusicAPI.qqLikedPlaylistID
@@ -283,7 +293,7 @@ struct PlaylistView: View {
                 )
                 NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
             } else {
-                ToastCenter.shared.show("云端移除失败，请稍后重试")
+                ToastCenter.shared.show("云端移除失败，请检查登录状态或稍后重试")
             }
         }
     }

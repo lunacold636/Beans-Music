@@ -123,7 +123,13 @@ final class QQMusicAPI {
         }
     }
 
-    /// 表单 POST（fcg 老接口统一走这里，如 H5 评论接口）
+    private static let formURLEncodedAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
+    /// 表单 POST（fcg 老接口统一走这里，如 H5 评论接口；参数值做严格 RFC 3986 表单编码避免 &/=/+ 截断）
     private func postForm(_ urlString: String, body: [String: Any], referer: String = "https://y.qq.com/", cookie: String = "") async throws -> [String: Any] {
         guard let url = URL(string: urlString) else { throw BeansAPIError.unknown("请求地址无效") }
         var request = URLRequest(url: url)
@@ -132,9 +138,12 @@ final class QQMusicAPI {
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5", forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue(cookie.isEmpty ? "uin=0; qqmusic_fromtag=66" : cookie, forHTTPHeaderField: "Cookie")
-        var comps = URLComponents()
-        comps.queryItems = body.map { URLQueryItem(name: $0.key, value: "\($0.value)") }
-        request.httpBody = comps.query?.data(using: .utf8)
+        let encoded = body.map { key, value -> String in
+            let k = key.addingPercentEncoding(withAllowedCharacters: Self.formURLEncodedAllowed) ?? key
+            let v = "\(value)".addingPercentEncoding(withAllowedCharacters: Self.formURLEncodedAllowed) ?? "\(value)"
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
+        request.httpBody = encoded.data(using: .utf8)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw BeansAPIError.network
@@ -540,10 +549,12 @@ final class QQMusicAPI {
         ]
         if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
            let req = json["req_1"] as? [String: Any],
-           Self.integerValue(req["code"]) == 0 {
-            let data = req["data"] as? [String: Any] ?? [:]
-            if Self.integerValue(data["dirId"]) > 0 || Self.integerValue(data["retCode"]) == 0 {
-                BeansLogger.shared.log("QQ 云端新建歌单成功（musicu）：\(name)", level: .info)
+           Self.optionalInt(req["code"]) == 0,
+           let data = req["data"] as? [String: Any] {
+            let dirID = Self.optionalInt(data["dirId"]) ?? 0
+            let retCode = Self.optionalInt(data["retCode"])
+            if dirID > 0 || retCode == 0 {
+                BeansLogger.shared.log("QQ 云端新建歌单成功（musicu）：\(name) dirId=\(dirID)", level: .info)
                 return true
             }
         }
@@ -593,9 +604,11 @@ final class QQMusicAPI {
         ]
         if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
            let req = json["req_1"] as? [String: Any],
-           Self.integerValue(req["code"]) == 0 {
-            let data = req["data"] as? [String: Any] ?? [:]
-            if Self.integerValue(data["dirId"]) > 0 || Self.integerValue(data["retCode"]) == 0 {
+           Self.optionalInt(req["code"]) == 0,
+           let data = req["data"] as? [String: Any] {
+            let deletedDirID = Self.optionalInt(data["dirId"]) ?? 0
+            let retCode = Self.optionalInt(data["retCode"])
+            if deletedDirID > 0 || retCode == 0 {
                 BeansLogger.shared.log("QQ 云端删除歌单成功（musicu）：dirid=\(dirid)", level: .info)
                 return true
             }
@@ -647,12 +660,13 @@ final class QQMusicAPI {
         ]
         let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
         guard let req = json["req_1"] as? [String: Any],
-              Self.integerValue(req["code"]) == 0,
-              let data = req["data"] as? [String: Any] else {
+              Self.optionalInt(req["code"]) == 0,
+              let data = req["data"] as? [String: Any],
+              Self.optionalInt(data["result"]) == 0 else {
             return false
         }
-        let failedIDs = (data["v_failedPlaylistId"] as? [Any] ?? []).map { Self.integerValue($0) }
-        let ok = Self.integerValue(data["result"]) == 0 && !failedIDs.contains(dissid)
+        let failedIDs = (data["v_failedPlaylistId"] as? [Any] ?? []).compactMap { Self.optionalInt($0) }
+        let ok = !failedIDs.contains(dissid)
         BeansLogger.shared.log("QQ 云端\(collected ? "收藏" : "取消收藏")歌单 dissid=\(dissid) ok=\(ok)", level: .info)
         return ok
     }
@@ -693,13 +707,13 @@ final class QQMusicAPI {
         ]
         let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
         guard let req = json["req_1"] as? [String: Any],
-              Self.integerValue(req["code"]) == 0 else {
+              Self.optionalInt(req["code"]) == 0,
+              let data = req["data"] as? [String: Any],
+              Self.optionalInt(data["retCode"]) == 0 else {
             return false
         }
-        let data = req["data"] as? [String: Any] ?? [:]
-        let ok = Self.integerValue(data["retCode"]) == 0
-        BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲 dirid=\(dirid) count=\(songInfos.count) ok=\(ok)", level: .info)
-        return ok
+        BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲 dirid=\(dirid) count=\(songInfos.count) ok=true", level: .info)
+        return true
     }
 
     /// 我喜欢（红心）歌单歌曲列表（dirid=201 解析真实歌单 ID，再拉歌单详情）
@@ -1738,11 +1752,8 @@ final class QQMusicAPI {
         BeansLogger.shared.log("QQ 歌单列表加载结束 count=\(playlists.count) likedPresent=\(playlists.contains { $0.id == Self.qqLikedPlaylistID }) names=\(playlists.map(\.name).joined(separator: " | "))", level: playlists.isEmpty ? .error : .info)
 
         playlists.sort { lhs, rhs in
-            let a = lhs.qqKind == .liked || lhs.name.contains("我喜欢") || lhs.name.contains("我的喜欢") || lhs.name.contains("喜欢的音乐")
-            let b = rhs.qqKind == .liked || rhs.name.contains("我喜欢") || rhs.name.contains("我的喜欢") || rhs.name.contains("喜欢的音乐")
-            if a != b { return a }
-            if lhs.qqKind != rhs.qqKind {
-                return lhs.qqKind == .created
+            if lhs.qqKind.sortRank != rhs.qqKind.sortRank {
+                return lhs.qqKind.sortRank < rhs.qqKind.sortRank
             }
             return lhs.name < rhs.name
         }
@@ -1797,12 +1808,20 @@ final class QQMusicAPI {
         )
     }
 
-    private static func integerValue(_ value: Any?) -> Int {
+    private static func optionalInt(_ value: Any?) -> Int? {
         if let value = value as? Int { return value }
-        if let value = value as? NSNumber { return value.intValue }
+        if let value = value as? NSNumber {
+            // 避免把 Bool 误当成 0/1
+            if CFGetTypeID(value) == CFBooleanGetTypeID() { return nil }
+            return value.intValue
+        }
         if let value = value as? Double { return Int(value) }
-        if let value = value as? String { return Int(value) ?? 0 }
-        return 0
+        if let value = value as? String { return Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private static func integerValue(_ value: Any?) -> Int {
+        optionalInt(value) ?? 0
     }
 
     private static func decodeJSONStringValue(_ value: String) -> String {

@@ -32,6 +32,7 @@ final class IPADownloader: NSObject, ObservableObject {
     }
 
     /// 下载指定版本 IPA 到临时目录，返回本地文件 URL；分享结束后由调用方删除。
+    @MainActor
     func download(assetURL: URL, version: String) async throws -> URL {
         cancelQuietly()
         let dir = FileManager.default.temporaryDirectory
@@ -48,6 +49,7 @@ final class IPADownloader: NSObject, ObservableObject {
         }
     }
 
+    @MainActor
     private func cancelQuietly() {
         task?.cancel()
         task = nil

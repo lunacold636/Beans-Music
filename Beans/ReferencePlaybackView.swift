@@ -573,6 +573,7 @@ private struct ReferenceLyricsPageView: View {
     @State private var lyricsViewportHeight: CGFloat = 0
     @State private var isDraggingLyrics = false
     @State private var resumeTask: Task<Void, Never>?
+    @AppStorage("beans.lyricTranslation") private var showLyricTranslation = true
 
     private var currentPlaybackLyricIndex: Int? {
         guard !lyrics.isEmpty else { return nil }
@@ -703,7 +704,7 @@ private struct ReferenceLyricsPageView: View {
                         .font(BeansFont.appFont(isFocused ? 27 : 23, isFocused ? .bold : .semibold))
                         .foregroundStyle(primaryColor.opacity(isFocused ? 1 : 0.36))
                         .fixedSize(horizontal: false, vertical: true)
-                    if isFocused, let translation = line.translation, !translation.isEmpty {
+                    if showLyricTranslation, isFocused, let translation = line.translation, !translation.isEmpty {
                         Text(translation)
                             .font(BeansFont.appFont(15, .medium))
                             .foregroundStyle(secondaryColor.opacity(0.72))

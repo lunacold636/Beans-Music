@@ -2,6 +2,26 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaToolbox
+import os
+
+/// 堆分配的 os_unfair_lock 封装：避免实时音频线程调用 ObjC NSLock，支持零阻塞 tryLock()。
+private final class RealtimeUnfairLock {
+    private let storage: UnsafeMutablePointer<os_unfair_lock>
+
+    init() {
+        storage = .allocate(capacity: 1)
+        storage.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        storage.deinitialize(count: 1)
+        storage.deallocate()
+    }
+
+    func lock() { os_unfair_lock_lock(storage) }
+    func unlock() { os_unfair_lock_unlock(storage) }
+    func tryLock() -> Bool { os_unfair_lock_trylock(storage) }
+}
 
 enum BeansEqualizerPreset: String, CaseIterable, Identifiable {
     case flat
@@ -77,7 +97,7 @@ final class BeansEqualizer: ObservableObject {
     @Published private(set) var customPresets: [BeansEqualizerCustomPreset]
 
     private let defaults = UserDefaults.standard
-    private let configurationLock = NSLock()
+    private let configurationLock = RealtimeUnfairLock()
     private var processingEnabled = false
     private var processingGains: [Double] = Array(repeating: 0, count: 10)
     private var processingPreampLinear: Float = 1
@@ -363,7 +383,7 @@ final class BeansEqualizer: ObservableObject {
     fileprivate func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
         guard frameCount > 0 else { return }
         // 实时音频渲染线程严禁阻塞等待主线程锁；若恰好撞上参数写入，跳过本帧直通避免爆音/优先级反转。
-        guard configurationLock.try() else { return }
+        guard configurationLock.tryLock() else { return }
         defer { configurationLock.unlock() }
         guard processingEnabled, processingFormatIsFloat32 else { return }
 

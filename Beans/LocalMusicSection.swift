@@ -565,6 +565,7 @@ struct AddToLocalPlaylistSheet: View {
     let song: Song
     @State private var qqCreatedPlaylists: [Playlist] = []
     @State private var loadingQQ = false
+    @State private var addingQQPlaylistID: Int?
     @State private var showCreateField = false
     @State private var newName = ""
     @State private var message: String?
@@ -603,11 +604,17 @@ struct AddToLocalPlaylistSheet: View {
                                                 .foregroundStyle(Color.beansComment)
                                         }
                                         Spacer()
-                                        Image(systemName: "plus.circle.fill")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(Color.beansAmber)
+                                        if addingQQPlaylistID == playlist.id {
+                                            ProgressView()
+                                                .scaleEffect(0.8)
+                                        } else {
+                                            Image(systemName: "plus.circle.fill")
+                                                .font(.system(size: 15))
+                                                .foregroundStyle(Color.beansAmber)
+                                        }
                                     }
                                 }
+                                .disabled(addingQQPlaylistID != nil)
                             }
                         }
                     }
@@ -703,29 +710,44 @@ struct AddToLocalPlaylistSheet: View {
     private func loadQQCreatedPlaylists() async {
         guard qqAuth.isLoggedIn else { return }
         let accountID = qqAuth.rawUin.isEmpty ? qqAuth.playlistUin : qqAuth.rawUin
-        if let cached = SyncedPlaylistCache.shared.cachedPlaylists(source: .qq, accountID: accountID) {
+        let cache = SyncedPlaylistCache.shared
+        if let cached = cache.cachedPlaylists(source: .qq, accountID: accountID) {
             let filtered = cached.playlists.filter { $0.qqKind == .created && ($0.qqDirID ?? 0) > 0 }
             if !filtered.isEmpty {
                 qqCreatedPlaylists = filtered
-                return
+                if cache.isFresh(cached) {
+                    return
+                }
             }
         }
-        loadingQQ = true
+        loadingQQ = qqCreatedPlaylists.isEmpty
         defer { loadingQQ = false }
         let all = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
-        qqCreatedPlaylists = all.filter { $0.qqKind == .created && ($0.qqDirID ?? 0) > 0 }
+        if !all.isEmpty {
+            cache.savePlaylists(all, source: .qq, accountID: accountID)
+            qqCreatedPlaylists = all.filter { $0.qqKind == .created && ($0.qqDirID ?? 0) > 0 }
+        }
     }
 
     private func addSongToQQCloudPlaylist(_ playlist: Playlist) {
+        guard addingQQPlaylistID == nil else { return }
         guard let dirid = playlist.qqDirID, dirid > 0 else {
             ToastCenter.shared.show("未获取到云端歌单 ID")
             return
         }
+        let accountID = qqAuth.rawUin.isEmpty ? qqAuth.playlistUin : qqAuth.rawUin
+        addingQQPlaylistID = playlist.id
         Task {
+            defer { addingQQPlaylistID = nil }
             do {
                 let ok = try await QQMusicAPI.shared.addSongsToPlaylist(dirid: dirid, tid: playlist.id, songs: [song])
                 if ok {
                     BeansHaptics.success()
+                    SyncedPlaylistCache.shared.invalidateSongs(
+                        playlistID: playlist.id,
+                        source: .qq,
+                        accountID: accountID
+                    )
                     ToastCenter.shared.show("已同步加入 QQ 歌单「\(playlist.name)」")
                     NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
                     dismiss()

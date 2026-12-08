@@ -59,7 +59,10 @@ final class SyncedPlaylistCache {
     }
 
     func saveSongs(_ songs: [Song], playlist: Playlist, accountID: String) {
-        guard !songs.isEmpty else { return }
+        if songs.isEmpty {
+            invalidateSongs(playlistID: playlist.id, source: playlist.source, accountID: accountID)
+            return
+        }
         lock.lock()
         songEntries[cacheKey(source: playlist.source, accountID: "\(accountID)|\(playlist.id)")] = SongEntry(
             songs: songs,
@@ -68,6 +71,19 @@ final class SyncedPlaylistCache {
         let snapshot = songEntries
         lock.unlock()
         persistAsync(snapshot, key: songsKey)
+    }
+
+    func invalidateSongs(playlistID: Int, source: SongSource, accountID: String) {
+        lock.lock()
+        songEntries.removeValue(forKey: cacheKey(source: source, accountID: "\(accountID)|\(playlistID)"))
+        let snapshot = songEntries
+        lock.unlock()
+        persistAsync(snapshot, key: songsKey)
+    }
+
+    func isCollected(playlistID: Int, source: SongSource, accountID: String) -> Bool {
+        guard let entry = cachedPlaylists(source: source, accountID: accountID) else { return false }
+        return entry.playlists.contains { $0.id == playlistID && $0.qqKind == .collected }
     }
 
     func isFresh(_ entry: PlaylistEntry, now: Date = Date()) -> Bool {

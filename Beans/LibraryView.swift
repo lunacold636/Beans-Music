@@ -21,6 +21,7 @@ struct LibraryView: View {
     @State private var newPlaylistName = ""
     @State private var pendingActionPlaylist: Playlist?
     @State private var showPlaylistActionConfirm = false
+    @State private var playlistActionInFlight = false
     @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = true
     @State private var qqPlaylists: [Playlist] = []
     @State private var qqLoading = false
@@ -446,9 +447,11 @@ struct LibraryView: View {
     }
 
     private func confirmPlaylistAction() {
-        guard let target = pendingActionPlaylist else { return }
+        guard !playlistActionInFlight, let target = pendingActionPlaylist else { return }
         pendingActionPlaylist = nil
+        playlistActionInFlight = true
         Task {
+            defer { playlistActionInFlight = false }
             do {
                 let ok: Bool
                 let successMessage: String
@@ -471,9 +474,20 @@ struct LibraryView: View {
                 if ok {
                     BeansHaptics.success()
                     qqPlaylists.removeAll { $0.id == target.id }
+                    SyncedPlaylistCache.shared.invalidateSongs(
+                        playlistID: target.id,
+                        source: .qq,
+                        accountID: qqCacheAccountID
+                    )
                     SyncedPlaylistCache.shared.savePlaylists(qqPlaylists, source: .qq, accountID: qqCacheAccountID)
+                    qqSavedAt = Date()
                     ToastCenter.shared.show(successMessage)
-                    await loadQQPlaylists(force: true)
+                    // QQ 音乐歌单删除/取消收藏存在 1~3 秒最终一致性延迟，延迟后台校准避免立刻拉回旧数据。
+                    Task {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        guard !Task.isCancelled else { return }
+                        await loadQQPlaylists(force: true)
+                    }
                 } else {
                     ToastCenter.shared.show("同步失败，请检查 QQ 音乐登录态或稍后再试")
                 }
