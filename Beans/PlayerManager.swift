@@ -99,6 +99,8 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 记录 QQ 官方 vkey 已经尝试过的 BR，官方地址实际打不开时继续换档位。
     private var attemptedQQOfficialBRsBySong: [String: Set<String>] = [:]
     private var activeQQOfficialBR: String?
+    /// 记录当前歌曲在当前音质下已尝试过的 QQ CDN 域名，避免单节点 -1004 直接降级音质。
+    private var attemptedQQCDNHostsForCurrentAttempt: Set<String> = []
     /// KVO 与 AVPlayerItemFailedToPlayToEndTime 可能同时报告同一次失败。
     private var playbackRecoveryInFlightSongKey: String?
     /// 同一首歌的多个 AVFoundation 失败回调只允许弹一次提示并自动切歌一次。
@@ -447,6 +449,7 @@ final class PlayerManager: NSObject, ObservableObject {
         let generation = loadGeneration
         attemptedQQOfficialBRsBySong.removeValue(forKey: song.identityKey)
         activeQQOfficialBR = nil
+        attemptedQQCDNHostsForCurrentAttempt.removeAll()
         playbackRecoveryInFlightSongKey = nil
         finalizedFailureSongKey = nil
         failureAutoSkipWorkItem?.cancel()
@@ -527,6 +530,55 @@ final class PlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// 同音质下切换 QQ 备用 CDN 节点重试（最多切 2 个备用节点），避免单节点瞬时 -1004 直接降级无损音质。
+    @discardableResult
+    private func retryQQAlternateCDNIfNeeded(failedURL: URL) -> Bool {
+        guard !failedURL.isFileURL,
+              isQQAudioHost(failedURL.host),
+              let song = currentSong else { return false }
+        if playbackRecoveryInFlightSongKey == song.identityKey {
+            return true
+        }
+        if let failedHost = failedURL.host?.lowercased() {
+            attemptedQQCDNHostsForCurrentAttempt.insert(failedHost)
+        }
+        guard attemptedQQCDNHostsForCurrentAttempt.count < 3,
+              let altURL = QQMusicAPI.alternateCDNURL(
+                for: failedURL,
+                excludingHosts: attemptedQQCDNHostsForCurrentAttempt
+              ) else {
+            return false
+        }
+        if let altHost = altURL.host?.lowercased() {
+            attemptedQQCDNHostsForCurrentAttempt.insert(altHost)
+        }
+        playbackRecoveryInFlightSongKey = song.identityKey
+        let generation = loadGeneration
+        let resume = progress
+        let currentBR = activeQQOfficialBR
+        BeansLogger.shared.log(
+            "QQ CDN 节点不可用，保留当前音质切换备用节点重试：歌曲=\(song.name)｜BR=\(currentBR ?? "?")｜节点=\(altURL.host ?? "?")",
+            level: .debug
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self,
+                  generation == self.loadGeneration,
+                  self.currentSong?.identityKey == song.identityKey else {
+                if self?.playbackRecoveryInFlightSongKey == song.identityKey {
+                    self?.playbackRecoveryInFlightSongKey = nil
+                }
+                return
+            }
+            self.playbackRecoveryInFlightSongKey = nil
+            self.setupPlayer(
+                url: altURL,
+                resumeAt: resume,
+                qqOfficialBR: currentBR
+            )
+        }
+        return true
+    }
+
     @discardableResult
     private func retryQQOfficialIfNeeded() -> Bool {
         guard let song = currentSong,
@@ -542,6 +594,7 @@ final class PlayerManager: NSObject, ObservableObject {
             return false
         }
         attemptedQQOfficialBRsBySong[song.identityKey, default: []].insert(nextBR)
+        attemptedQQCDNHostsForCurrentAttempt.removeAll()
         playbackRecoveryInFlightSongKey = song.identityKey
         let generation = loadGeneration
         let resume = progress
@@ -587,6 +640,9 @@ final class PlayerManager: NSObject, ObservableObject {
     ) {
         guard ensurePlaybackAllowed(), let loadedSong = currentSong else { return }
         activeQQOfficialBR = qqOfficialBR
+        if !url.isFileURL, let host = url.host?.lowercased() {
+            attemptedQQCDNHostsForCurrentAttempt.insert(host)
+        }
         if let songKey = currentSong?.identityKey, !attemptedQQOfficialBRs.isEmpty {
             attemptedQQOfficialBRsBySong[songKey, default: []].formUnion(attemptedQQOfficialBRs)
         }
@@ -643,6 +699,7 @@ final class PlayerManager: NSObject, ObservableObject {
                     try? FileManager.default.removeItem(at: url)
                     Task { @MainActor in AudioCacheManager.shared.refreshStats() }
                 }
+                if self.retryQQAlternateCDNIfNeeded(failedURL: url) { return }
                 if self.retryQQOfficialIfNeeded() { return }
                 self.finishUnrecoverablePlaybackFailure(song: loadedSong, reason: "AVPlayerItem 加载失败")
             }
@@ -667,6 +724,7 @@ final class PlayerManager: NSObject, ObservableObject {
                             "播放地址长时间未开始：歌曲=\(self.currentSong?.name ?? "?")｜URL=\(self.playbackURLSummary(url))",
                             level: .debug
                         )
+                        if self.retryQQAlternateCDNIfNeeded(failedURL: url) { return }
                         if self.retryQQOfficialIfNeeded() { return }
                         self.finishUnrecoverablePlaybackFailure(
                             song: loadedSong,
@@ -770,6 +828,7 @@ final class PlayerManager: NSObject, ObservableObject {
                 try? FileManager.default.removeItem(at: url)
                 Task { @MainActor in AudioCacheManager.shared.refreshStats() }
             }
+            if self.retryQQAlternateCDNIfNeeded(failedURL: url) { return }
             if self.retryQQOfficialIfNeeded() { return }
             self.finishUnrecoverablePlaybackFailure(song: loadedSong, reason: "播放中断失败")
         }
