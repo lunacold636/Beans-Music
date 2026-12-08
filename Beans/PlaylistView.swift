@@ -286,8 +286,9 @@ struct PlaylistView: View {
         removingSongKeys.insert(key)
         Task {
             defer { removingSongKeys.remove(key) }
+            let isLikedPlaylist = playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked
             let ok: Bool
-            if playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked {
+            if isLikedPlaylist {
                 ok = await favorites.setLiked(song, liked: false)
             } else if let dirid = playlist.qqDirID, dirid > 0 {
                 ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: dirid, tid: playlist.id, songs: [song])) ?? false
@@ -299,11 +300,14 @@ struct PlaylistView: View {
                 tracks.removeAll { $0.identityKey == key }
                 SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
                 ToastCenter.shared.show(
-                    playlist.id == QQMusicAPI.qqLikedPlaylistID
+                    isLikedPlaylist
                         ? "已取消喜欢「\(song.name)」"
                         : "已从云端歌单移除「\(song.name)」"
                 )
-                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                // 「我的喜欢」分支已由 FavoritesStore.setLiked 统一延后通知，避免重复触发两轮刷新。
+                if !isLikedPlaylist {
+                    NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                }
             } else {
                 ToastCenter.shared.show("云端移除失败，请检查登录状态或稍后重试")
             }

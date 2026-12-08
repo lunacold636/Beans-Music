@@ -8,6 +8,8 @@ final class FavoritesStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let qqKey = "beans.fav.qq.v1"
+    private let inFlightLock = NSLock()
+    private var inFlightKeys: Set<String> = []
     private var lastMutationAt: Date = .distantPast
     private var delayedPlaylistNotifyTask: Task<Void, Never>?
 
@@ -31,6 +33,10 @@ final class FavoritesStore: ObservableObject {
     /// 显式设置红心状态并返回真实同步结果（已登录时严格以 QQ 云端返回为准；未登录时仅写本地）。
     @discardableResult
     func setLiked(_ song: Song, liked: Bool) async -> Bool {
+        let key = song.identityKey
+        guard beginInFlight(key) else { return false }
+        defer { endInFlight(key) }
+
         let qqAuth = QQMusicAuth.shared
         if qqAuth.isLoggedIn {
             guard song.id > 0 || (song.qqMid?.isEmpty == false) else {
@@ -95,6 +101,18 @@ final class FavoritesStore: ObservableObject {
         guard lastMutationAt <= startedAt else { return }
         qqFavoriteSongs = songs
         saveSongs(qqFavoriteSongs, key: qqKey)
+    }
+
+    private func beginInFlight(_ key: String) -> Bool {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
+        return inFlightKeys.insert(key).inserted
+    }
+
+    private func endInFlight(_ key: String) {
+        inFlightLock.lock()
+        inFlightKeys.remove(key)
+        inFlightLock.unlock()
     }
 
     private func updateQQ(_ song: Song, liked: Bool) {
