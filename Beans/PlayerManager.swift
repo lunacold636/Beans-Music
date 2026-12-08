@@ -480,7 +480,19 @@ final class PlayerManager: NSObject, ObservableObject {
                 AudioCacheManager.shared.cancelBackgroundCache()
             }
             let quality = BeansAudioQuality.current
-            // 1) 优先命中同音质或更高音质的本地音频缓存：0 API 请求、0 流量秒播
+            // 1) 最高优先级：命中已持久化下载的本地歌曲（Documents/Downloads），断网 100% 离线秒播
+            let downloadedURL = await MainActor.run {
+                DownloadedSongsStore.shared.fileURL(for: song)
+            }
+            if let downloadedURL {
+                BeansLogger.shared.log("▶ 命中本地已下载歌曲：\(song.name) - \(song.artists)", level: .info)
+                await MainActor.run {
+                    guard generation == self.loadGeneration else { return }
+                    self.setupPlayer(url: downloadedURL, resumeAt: initialProgress)
+                }
+                return
+            }
+            // 2) 其次命中同音质或更高音质的播放缓存（Caches）：0 API 请求、0 流量秒播
             let cachedURL = await MainActor.run {
                 AudioCacheManager.shared.cachedFileURL(for: song, quality: quality)
             }

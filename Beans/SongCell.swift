@@ -127,10 +127,12 @@ struct SongCell: View {
         let result = await DownloadManager.shared.download(song: song, quality: quality)
         switch result {
         case .success(let downloaded):
+            BeansHaptics.success()
             if downloaded.downgraded {
-                ToastCenter.shared.show("目标音质不可用，已降级为 \(downloaded.actualQuality.displayName)", duration: 3)
+                ToastCenter.shared.show("已保存到「本地歌曲」（降级为 \(downloaded.actualQuality.displayName)）", duration: 3)
+            } else {
+                ToastCenter.shared.show("已保存到「本地歌曲」（\(downloaded.actualQuality.displayName)）", duration: 2.5)
             }
-            shareFile = ShareFileItem(url: downloaded.url)
         case .failure(let error):
             ToastCenter.shared.show("下载失败：\(error.localizedDescription)", duration: 3)
         }

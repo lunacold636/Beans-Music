@@ -9,7 +9,7 @@ struct DownloadResult {
     let downgraded: Bool
 }
 
-/// 歌曲下载（纯 QQ 音乐官方源）：若已命中本地音频缓存则直接导出，否则下载到临时目录后呼出系统分享保存。
+/// 歌曲下载（纯 QQ 音乐官方源）：持久化保存到本机 `Documents/Downloads/`（不受缓存淘汰影响），支持随时离线播放与导出。
 @MainActor
 final class DownloadManager {
     static let shared = DownloadManager()
@@ -18,21 +18,25 @@ final class DownloadManager {
 
     @discardableResult
     func download(song: Song, quality: DownloadQuality) async -> Result<DownloadResult, Error> {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BeansShare", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let safeName = "\(song.name) - \(song.artists)"
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
+        // 1) 若已持久化下载同音质或更高音质，直接复用
+        if let existing = DownloadedSongsStore.shared.match(song),
+           let existingURL = DownloadedSongsStore.shared.fileURL(for: existing),
+           existing.quality.qqBR == quality.qqBR {
+            BeansLogger.shared.log("下载命中已持久化本地歌曲：\(song.name) [\(quality.qqBR)]", level: .info)
+            return .success(DownloadResult(url: existingURL, requestedQuality: quality, actualQuality: existing.quality, downgraded: false))
+        }
 
-        // 仅当本地缓存精确命中目标音质档位时直接导出，避免低音质缓存冒充无损
+        // 2) 仅当播放缓存精确命中目标音质档位时直接持久化复制，避免低音质缓存冒充无损
         if let cached = AudioCacheManager.shared.cachedFileURL(for: song, exactBR: quality.qqBR) {
             let ext = cached.pathExtension.isEmpty ? quality.defaultFileExtension : cached.pathExtension
-            let dest = dir.appendingPathComponent("\(safeName).\(ext)")
-            try? FileManager.default.removeItem(at: dest)
-            if (try? FileManager.default.copyItem(at: cached, to: dest)) != nil {
-                BeansLogger.shared.log("下载命中同音质本地缓存：\(song.name) [\(quality.qqBR)]", level: .info)
-                return .success(DownloadResult(url: dest, requestedQuality: quality, actualQuality: quality, downgraded: false))
+            if let saved = try? DownloadedSongsStore.shared.saveDownloadedFile(
+                from: cached,
+                song: song,
+                quality: quality,
+                fileExtension: ext
+            ), let persistedURL = DownloadedSongsStore.shared.fileURL(for: saved) {
+                BeansLogger.shared.log("下载命中同音质播放缓存并持久化：\(song.name) [\(quality.qqBR)]", level: .info)
+                return .success(DownloadResult(url: persistedURL, requestedQuality: quality, actualQuality: quality, downgraded: false))
             }
         }
 
@@ -79,12 +83,21 @@ final class DownloadManager {
 
             let actualQuality = Self.downloadQuality(forQQBR: br)
             let ext = fileExtension(for: remoteURL, response: response, quality: actualQuality)
-            let dest = dir.appendingPathComponent("\(safeName).\(ext)")
-            try? FileManager.default.removeItem(at: dest)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let saved: DownloadedSong
             do {
-                try FileManager.default.moveItem(at: tempURL, to: dest)
+                saved = try DownloadedSongsStore.shared.saveDownloadedFile(
+                    from: tempURL,
+                    song: song,
+                    quality: actualQuality,
+                    fileExtension: ext
+                )
             } catch {
                 lastError = BeansAPIError.unknown("保存失败：\(error.localizedDescription)")
+                continue
+            }
+            guard let dest = DownloadedSongsStore.shared.fileURL(for: saved) else {
+                lastError = BeansAPIError.unknown("保存后的本地文件不可读取")
                 continue
             }
             let downgraded = index > 0 || actualQuality != quality

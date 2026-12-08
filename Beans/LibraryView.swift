@@ -2,6 +2,7 @@ import SwiftUI
 
 private enum LibraryRoute: Hashable {
     case playlist(Playlist)
+    case localSongs
 }
 
 struct LibraryView: View {
@@ -9,6 +10,7 @@ struct LibraryView: View {
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var downloadedSongs = DownloadedSongsStore.shared
 
     @State private var showHistory = false
     @State private var showSectionSort = false
@@ -28,8 +30,31 @@ struct LibraryView: View {
     @State private var qqSavedAt = Date.distantPast
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
+    /// 「我的歌单」列表：排除已单独提取到顶部「收藏」入口的「我的喜欢」歌单。
     private var orderedQQPlaylists: [Playlist] {
-        SyncedPlaylistOrderStore.shared.ordered(qqPlaylists, source: .qq)
+        let regular = qqPlaylists.filter { $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked }
+        return SyncedPlaylistOrderStore.shared.ordered(regular, source: .qq)
+    }
+
+    private var resolvedLikedPlaylist: Playlist {
+        if let existing = qqPlaylists.first(where: { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked }) {
+            return existing
+        }
+        return Playlist(
+            id: QQMusicAPI.qqLikedPlaylistID,
+            name: "我的喜欢",
+            coverURL: URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png"),
+            trackCount: favorites.qqFavoriteSongs.count,
+            source: .qq,
+            qqDirID: 201,
+            qqKind: .liked
+        )
+    }
+
+    private var likedSongCount: Int {
+        let cloudCount = qqPlaylists.first(where: { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked })?.trackCount ?? 0
+        let localCount = favorites.qqFavoriteSongs.count
+        return max(cloudCount, localCount)
     }
 
     private var qqCacheAccountID: String {
@@ -76,10 +101,9 @@ struct LibraryView: View {
                         } else {
                             header
                         }
+                        quickActionsRow
                         ForEach(libraryOrder, id: \.self) { key in
                             switch key {
-                            case "本地音乐库":
-                                LocalMusicSection()
                             case "我的歌单":
                                 qqPlaylistsSection
                             case "最近播放":
@@ -169,7 +193,70 @@ struct LibraryView: View {
             PlaylistView(playlist: playlist)
                 .environmentObject(player)
                 .environmentObject(theme)
+        case .localSongs:
+            LocalSongsView()
+                .environmentObject(player)
+                .environmentObject(theme)
         }
+    }
+
+    /// 顶部快捷入口栏（参考 QQ 音乐：收藏 + 本地歌曲）
+    private var quickActionsRow: some View {
+        HStack(spacing: 12) {
+            quickActionButton(
+                title: "收藏",
+                count: likedSongCount,
+                icon: "heart.fill",
+                iconColor: Color(red: 0.93, green: 0.25, blue: 0.30)
+            ) {
+                BeansHaptics.tap()
+                openRoute(.playlist(resolvedLikedPlaylist))
+            }
+
+            quickActionButton(
+                title: "本地歌曲",
+                count: downloadedSongs.items.count,
+                icon: "arrow.down.circle.fill",
+                iconColor: Color.beansAmber
+            ) {
+                BeansHaptics.tap()
+                openRoute(.localSongs)
+            }
+        }
+    }
+
+    private func quickActionButton(
+        title: String,
+        count: Int,
+        icon: String,
+        iconColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(BeansFont.appFont(12.5, .medium))
+                            .foregroundStyle(Color.beansComment)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .beansCardShadow(radius: 8, y: 3)
+        }
+        .buttonStyle(GlassPressButtonStyle(scale: 0.97))
     }
 
     private func openRoute(_ route: LibraryRoute) {
@@ -289,7 +376,7 @@ struct LibraryView: View {
                 EmptyStateView(icon: "music.note.list", text: "在右上角设置中登录 QQ 音乐后即可同步歌单")
             } else if qqLoading {
                 LoadingStateView()
-            } else if qqPlaylists.isEmpty {
+            } else if orderedQQPlaylists.isEmpty {
                 EmptyStateView(icon: "music.note.list", text: "暂无歌单，下拉刷新试试")
             } else {
                 VStack(spacing: 0) {

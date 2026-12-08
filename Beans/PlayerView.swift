@@ -422,17 +422,16 @@ struct PlayerView: View {
         let result = await DownloadManager.shared.download(song: song, quality: quality)
         switch result {
         case .success(let downloadResult):
+            BeansHaptics.success()
             if downloadResult.downgraded {
-                ToastCenter.shared.show("目标音质不可用，已降级为 \(downloadResult.actualQuality.displayName)", duration: 3)
+                ToastCenter.shared.show("已保存到「本地歌曲」（降级为 \(downloadResult.actualQuality.displayName)）", duration: 3)
             } else {
-                ToastCenter.shared.show("下载完成：\(downloadResult.actualQuality.displayName)", duration: 2)
+                ToastCenter.shared.show("已保存到「本地歌曲」（\(downloadResult.actualQuality.displayName)）", duration: 2.5)
             }
             BeansLogger.shared.log(
-                "下载完成，弹出分享：\(song.name)（请求=\(downloadResult.requestedQuality.rawValue) 实际=\(downloadResult.actualQuality.rawValue)\(downloadResult.downgraded ? "，已自动降级" : "")）",
+                "下载完成并持久化到本地歌曲：\(song.name)（请求=\(downloadResult.requestedQuality.rawValue) 实际=\(downloadResult.actualQuality.rawValue)\(downloadResult.downgraded ? "，已自动降级" : "")）",
                 level: .info
             )
-            sharedFileURL = downloadResult.url
-            shareFile = ShareFileItem(url: downloadResult.url)
         case .failure(let error):
             BeansLogger.shared.log("下载失败：\(song.name) - \(error.localizedDescription)", level: .error)
             ToastCenter.shared.show("下载失败：\(error.localizedDescription)", duration: 3)
