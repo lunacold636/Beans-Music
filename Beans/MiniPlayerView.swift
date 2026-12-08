@@ -21,10 +21,10 @@ struct MiniPlayerView: View {
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
 
-    private var coverSize: CGFloat { 44 }
-    private var controlSize: CGFloat { 38 }
-    private var containerRadius: CGFloat { 22 }
-    private var verticalPadding: CGFloat { 8 }
+    private var coverSize: CGFloat { 40 }
+    private var controlSize: CGFloat { 36 }
+    private var containerRadius: CGFloat { 18 }
+    private var verticalPadding: CGFloat { 6 }
 
     private var currentLyricLine: LyricLine? {
         guard !miniLyrics.isEmpty else { return nil }
@@ -97,10 +97,10 @@ struct MiniPlayerView: View {
             }
             .buttonStyle(GlassPressButtonStyle())
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
         .padding(.vertical, verticalPadding)
-        .frame(minHeight: 60)
+        .frame(minHeight: 54)
         .offset(x: swipeOffset)
         .background {
             if presentation.showsCardSurface {
