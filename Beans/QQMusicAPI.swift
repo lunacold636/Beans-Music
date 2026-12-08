@@ -1828,12 +1828,12 @@ final class QQMusicAPI {
     }
 
     private static func optionalInt(_ value: Any?) -> Int? {
-        if let value = value as? Int { return value }
-        if let value = value as? NSNumber {
-            // 避免把 Bool 误当成 0/1
-            if CFGetTypeID(value) == CFBooleanGetTypeID() { return nil }
-            return value.intValue
+        // Darwin Swift 中 CFBoolean 做 `as? Int` 会桥接为 0/1，必须在 `as? Int` 之前拦截。
+        if let num = value as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            return num.intValue
         }
+        if let value = value as? Int { return value }
         if let value = value as? Double { return Int(value) }
         if let value = value as? String { return Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
