@@ -32,7 +32,7 @@ final class FavoritesStore: ObservableObject {
             return true
         }
         if QQMusicAuth.shared.isLoggedIn {
-            let ok = (try? await QQMusicAPI.shared.like(songmid: mid, liked: liked)) ?? false
+            let ok = (try? await QQMusicAPI.shared.like(song: song, liked: liked)) ?? false
             if !ok {
                 BeansLogger.shared.log("QQ 红心云端同步失败，已保留本地收藏：\(song.name) liked=\(liked)", level: .warn)
             }

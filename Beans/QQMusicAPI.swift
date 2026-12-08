@@ -484,13 +484,70 @@ final class QQMusicAPI {
         return hots.compactMap { $0["k"] as? String }.prefix(limit).map { $0 }
     }
 
-    // MARK: - 歌单管理（创建 / 删除 / 我喜欢）
+    // MARK: - 歌单管理（双向同步：创建 / 删除 / 收藏 / 增删歌曲 / 我喜欢）
 
-    /// 创建歌单（create_playlist.fcg，需登录；code 0 成功 / 21 重名 / 1 未登录）
-    /// URL 与表单同时携带 format=json/outCharset，兼容 while(1); 与 JSONP 响应，code 支持 Int/String 两种形态
+    private static func writeComm(qqAuth: QQMusicAuth) -> [String: Any] {
+        let uinStr = qqAuth.uin
+        var comm: [String: Any] = [
+            "ct": 11,
+            "cv": 13020508,
+            "v": 13020508,
+            "g_tk": qqAuth.gtk,
+            "platform": "yqq",
+            "tmeAppID": "qqmusic",
+            "tmeLoginType": qqAuth.isWeChatLogin ? 1 : 2,
+        ]
+        if let num = Int(uinStr), num > 0 {
+            comm["uin"] = num
+            comm["qq"] = uinStr
+        }
+        let key = qqAuth.loginKey
+        if !key.isEmpty {
+            comm["authst"] = key
+        }
+        return comm
+    }
+
+    private func resolveNumericSongID(for song: Song, qqAuth: QQMusicAuth) async -> Int {
+        if song.id > 0 { return song.id }
+        guard let mid = song.qqMid, !mid.isEmpty else { return 0 }
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0, "uin": qqAuth.isLoggedIn ? qqAuth.uin : "0"],
+            "songinfo": [
+                "module": "music.pf_song_detail_svr",
+                "method": "get_song_detail_yqq",
+                "param": ["song_mid": mid],
+            ],
+        ]
+        guard let json = try? await musicu(payload, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : ""),
+              let block = json["songinfo"] as? [String: Any],
+              let data = block["data"] as? [String: Any],
+              let track = data["track_info"] as? [String: Any] else { return 0 }
+        return Self.integerValue(track["id"])
+    }
+
+    /// 创建 QQ 云端自建歌单（优先官方 musicu PlaylistBaseWrite.AddPlaylist，失败回退 create_playlist.fcg）
     func createPlaylist(name: String) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
         guard qqAuth.isLoggedIn else { return false }
+        let payload: [String: Any] = [
+            "comm": Self.writeComm(qqAuth: qqAuth),
+            "req_1": [
+                "module": "music.musicasset.PlaylistBaseWrite",
+                "method": "AddPlaylist",
+                "param": ["dirName": name],
+            ],
+        ]
+        if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
+           let req = json["req_1"] as? [String: Any],
+           Self.integerValue(req["code"]) == 0 {
+            let data = req["data"] as? [String: Any] ?? [:]
+            if Self.integerValue(data["dirId"]) > 0 || Self.integerValue(data["retCode"]) == 0 {
+                BeansLogger.shared.log("QQ 云端新建歌单成功（musicu）：\(name)", level: .info)
+                return true
+            }
+        }
+
         let gtk = qqAuth.gtk
         let json = try await postForm("https://c.y.qq.com/splcloud/fcgi-bin/create_playlist.fcg?g_tk=\(gtk)&format=json&inCharset=utf8&outCharset=utf-8", body: [
             "loginUin": qqAuth.rawUin,
@@ -522,17 +579,35 @@ final class QQMusicAPI {
         return nil
     }
 
-    /// 删除歌单（fcg_fav_modsongdir.fcg，需登录；返回 JSONP，parseJSON 自动剥离）
+    /// 删除 QQ 云端自建歌单（需要真实 dirid；优先官方 musicu PlaylistBaseWrite.DelPlaylist，失败回退 JSON 版 fcg_fav_modsongdir）
     func deletePlaylist(dirid: Int) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
-        guard qqAuth.isLoggedIn else { return false }
+        guard qqAuth.isLoggedIn, dirid > 0, dirid != 201 else { return false }
+        let payload: [String: Any] = [
+            "comm": Self.writeComm(qqAuth: qqAuth),
+            "req_1": [
+                "module": "music.musicasset.PlaylistBaseWrite",
+                "method": "DelPlaylist",
+                "param": ["dirId": dirid],
+            ],
+        ]
+        if let json = try? await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15),
+           let req = json["req_1"] as? [String: Any],
+           Self.integerValue(req["code"]) == 0 {
+            let data = req["data"] as? [String: Any] ?? [:]
+            if Self.integerValue(data["dirId"]) > 0 || Self.integerValue(data["retCode"]) == 0 {
+                BeansLogger.shared.log("QQ 云端删除歌单成功（musicu）：dirid=\(dirid)", level: .info)
+                return true
+            }
+        }
+
         let gtk = qqAuth.gtk
-        let json = try await postForm("https://c.y.qq.com/splcloud/fcgi-bin/fcg_fav_modsongdir.fcg?g_tk=\(gtk)", body: [
+        let json = try await postForm("https://c.y.qq.com/splcloud/fcgi-bin/fcg_fav_modsongdir.fcg?g_tk=\(gtk)&format=json&inCharset=utf8&outCharset=utf-8", body: [
             "loginUin": qqAuth.rawUin,
             "hostUin": 0,
-            "format": "fs",
-            "inCharset": "GB2312",
-            "outCharset": "gb2312",
+            "format": "json",
+            "inCharset": "utf8",
+            "outCharset": "utf-8",
             "notice": 0,
             "platform": "yqq",
             "needNewCode": 0,
@@ -542,10 +617,89 @@ final class QQMusicAPI {
             "deldirids": dirid,
             "forcedel": 1,
             "formsender": 1,
+            "utf8": 1,
             "source": 103,
         ], cookie: qqAuth.cookieHeader)
-        let code = json["code"] as? Int ?? -1
+        let code = Self.extractCode(json) ?? -1
         return code == 0
+    }
+
+    /// 收藏 / 取消收藏他人歌单（musicu PlaylistFavWrite.FavPlaylist / CancelFavPlaylist）
+    func setPlaylistCollected(dissid: Int, collected: Bool) async throws -> Bool {
+        let qqAuth = QQMusicAuth.shared
+        guard qqAuth.isLoggedIn, dissid > 0 else { return false }
+        var euin = qqAuth.encryptUin
+        if euin.isEmpty {
+            _ = try? await favoriteSongs(limit: 1)
+            euin = qqAuth.encryptUin
+        }
+        let targetUin = !euin.isEmpty ? euin : qqAuth.playlistUin
+        let payload: [String: Any] = [
+            "comm": Self.writeComm(qqAuth: qqAuth),
+            "req_1": [
+                "module": "music.musicasset.PlaylistFavWrite",
+                "method": collected ? "FavPlaylist" : "CancelFavPlaylist",
+                "param": [
+                    "uin": targetUin,
+                    "v_playlistId": [dissid],
+                ],
+            ],
+        ]
+        let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
+        guard let req = json["req_1"] as? [String: Any],
+              Self.integerValue(req["code"]) == 0,
+              let data = req["data"] as? [String: Any] else {
+            return false
+        }
+        let failedIDs = (data["v_failedPlaylistId"] as? [Any] ?? []).map { Self.integerValue($0) }
+        let ok = Self.integerValue(data["result"]) == 0 && !failedIDs.contains(dissid)
+        BeansLogger.shared.log("QQ 云端\(collected ? "收藏" : "取消收藏")歌单 dissid=\(dissid) ok=\(ok)", level: .info)
+        return ok
+    }
+
+    /// 往 QQ 云端自建歌单（或 dirid=201 我喜欢）添加歌曲
+    func addSongsToPlaylist(dirid: Int, tid: Int = 0, songs: [Song]) async throws -> Bool {
+        try await modifyPlaylistSongs(dirid: dirid, tid: tid, songs: songs, add: true)
+    }
+
+    /// 从 QQ 云端自建歌单（或 dirid=201 我喜欢）移除歌曲
+    func removeSongsFromPlaylist(dirid: Int, tid: Int = 0, songs: [Song]) async throws -> Bool {
+        try await modifyPlaylistSongs(dirid: dirid, tid: tid, songs: songs, add: false)
+    }
+
+    private func modifyPlaylistSongs(dirid: Int, tid: Int, songs: [Song], add: Bool) async throws -> Bool {
+        let qqAuth = QQMusicAuth.shared
+        guard qqAuth.isLoggedIn, dirid > 0, !songs.isEmpty else { return false }
+        var songInfos: [[String: Any]] = []
+        for song in songs {
+            let sid = await resolveNumericSongID(for: song, qqAuth: qqAuth)
+            if sid > 0 {
+                songInfos.append(["songId": sid, "songType": 0])
+            }
+        }
+        guard !songInfos.isEmpty else { return false }
+        let payload: [String: Any] = [
+            "comm": Self.writeComm(qqAuth: qqAuth),
+            "req_1": [
+                "module": "music.musicasset.PlaylistDetailWrite",
+                "method": add ? "AddSonglist" : "DelSonglist",
+                "param": [
+                    "dirId": dirid,
+                    "tid": tid,
+                    "bFmtUtf8": true,
+                    "v_songInfo": songInfos,
+                ],
+            ],
+        ]
+        let json = try await musicu(payload, cookie: qqAuth.cookieHeader, timeout: 15)
+        guard let req = json["req_1"] as? [String: Any],
+              Self.integerValue(req["code"]) == 0 else {
+            return false
+        }
+        let data = req["data"] as? [String: Any] ?? [:]
+        let ok = Self.integerValue(data["retCode"]) == 0
+        BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲 dirid=\(dirid) count=\(songInfos.count) ok=\(ok)", level: .info)
+        return ok
     }
 
     /// 我喜欢（红心）歌单歌曲列表（dirid=201 解析真实歌单 ID，再拉歌单详情）
@@ -608,6 +762,10 @@ final class QQMusicAPI {
                 guard let json = try? await musicu(pagePayload, cookie: cookie, timeout: 20) else {
                     try Task.checkCancellation()
                     break
+                }
+                if let req = json["req_1"] as? [String: Any],
+                   let data = req["data"] as? [String: Any] {
+                    qqAuth.updateEncryptUin((data["encrypt_login"] as? String) ?? ((data["dirinfo"] as? [String: Any])?["encrypt_uin"] as? String))
                 }
                 let rawPage = Self.favoriteSongArray(from: json)
                 let pageSongs = rawPage.compactMap { song(from: Self.unwrapQQSong($0)) }
@@ -781,18 +939,22 @@ final class QQMusicAPI {
 
     // MARK: - 红心收藏
 
-    /// 红心 / 取消红心（musicu.fcg music.srfDissong do_dissong_op，借鉴 qqmusicapi 逆向实现）
+    /// 红心 / 取消红心：优先走官方 PlaylistDetailWrite（dirId=201），兼容微信与 QQ 登录态；失败时回退 do_dissong_op。
+    func like(song: Song, liked: Bool) async throws -> Bool {
+        if let ok = try? await modifyPlaylistSongs(dirid: 201, tid: 0, songs: [song], add: liked), ok {
+            return true
+        }
+        if let mid = song.qqMid, !mid.isEmpty {
+            return try await like(songmid: mid, liked: liked)
+        }
+        return false
+    }
+
+    /// 红心 / 取消红心（musicu.fcg music.srfDissong do_dissong_op 回退路径）
     func like(songmid: String, liked: Bool) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
         let payload: [String: Any] = [
-            "comm": [
-                "ct": 24,
-                "cv": 0,
-                "uin": qqAuth.isLoggedIn ? qqAuth.uin : "0",
-                "g_tk": 5381,
-                "platform": "yqq",
-                "format": "json",
-            ],
+            "comm": Self.writeComm(qqAuth: qqAuth),
             "req_0": [
                 "module": "music.srfDissong",
                 "method": "do_dissong_op",
@@ -1449,8 +1611,9 @@ final class QQMusicAPI {
         var playlists: [Playlist] = []
         var seen = Set<Int>()
 
-        func append(_ item: [String: Any]) {
-            guard let playlist = Self.playlist(fromQQDiss: item), !seen.contains(playlist.id) else { return }
+        func append(_ item: [String: Any], kind: QQPlaylistKind, defaultCreator: String = "") {
+            guard let playlist = Self.playlist(fromQQDiss: item, kind: kind, defaultCreator: defaultCreator),
+                  !seen.contains(playlist.id) else { return }
             let text = playlist.name + " " + (item["hostname"] as? String ?? "")
             if text.lowercased().contains("qzone") || text.contains("空间") || text.contains("背景音乐") { return }
             seen.insert(playlist.id)
@@ -1471,10 +1634,12 @@ final class QQMusicAPI {
                     continue
                 }
                 let data = created["data"] as? [String: Any] ?? created
+                qqAuth.updateEncryptUin(data["encrypt_uin"] as? String)
+                let hostName = data["hostname"] as? String ?? ""
                 let disslist = (data["disslist"] as? [[String: Any]]) ?? (created["disslist"] as? [[String: Any]]) ?? []
                 if !disslist.isEmpty {
                     createdLoaded = true
-                    disslist.forEach(append)
+                    disslist.forEach { append($0, kind: .created, defaultCreator: hostName) }
                     break
                 }
             }
@@ -1494,7 +1659,7 @@ final class QQMusicAPI {
                 let cdlist = (data["cdlist"] as? [[String: Any]]) ?? (collected["cdlist"] as? [[String: Any]]) ?? []
                 if !cdlist.isEmpty {
                     collectedLoaded = true
-                    cdlist.forEach(append)
+                    cdlist.forEach { append($0, kind: .collected) }
                     break
                 }
             }
@@ -1510,6 +1675,7 @@ final class QQMusicAPI {
             playlists.contains(where: { $0.name == "我的喜欢" || $0.name == "我喜欢" })
         for (order, loaded) in [(1, createdLoaded), (2, collectedLoaded), (3, likedLoaded || (createdLoaded && collectedLoaded))] {
             if loaded { continue }
+            let kindForOrder: QQPlaylistKind = order == 2 ? .collected : (order == 3 ? .liked : .created)
             for officialUin in officialUins {
                 try Task.checkCancellation()
                 let numericUin = Int(officialUin) ?? 0
@@ -1540,7 +1706,7 @@ final class QQMusicAPI {
                     }
                     let list = Self.playlistArray(from: json)
                     if !list.isEmpty {
-                        list.forEach(append)
+                        list.forEach { append($0, kind: kindForOrder) }
                         break
                     }
                 }
@@ -1562,7 +1728,9 @@ final class QQMusicAPI {
                     id: Self.qqLikedPlaylistID,
                     name: "我的喜欢",
                     coverURL: Self.qqLikedCoverURL,
-                    source: .qq
+                    source: .qq,
+                    qqDirID: 201,
+                    qqKind: .liked
                 ),
                 at: 0
             )
@@ -1570,22 +1738,28 @@ final class QQMusicAPI {
         BeansLogger.shared.log("QQ 歌单列表加载结束 count=\(playlists.count) likedPresent=\(playlists.contains { $0.id == Self.qqLikedPlaylistID }) names=\(playlists.map(\.name).joined(separator: " | "))", level: playlists.isEmpty ? .error : .info)
 
         playlists.sort { lhs, rhs in
-            let a = lhs.name.contains("我喜欢") || lhs.name.contains("我的喜欢") || lhs.name.contains("喜欢的音乐")
-            let b = rhs.name.contains("我喜欢") || rhs.name.contains("我的喜欢") || rhs.name.contains("喜欢的音乐")
+            let a = lhs.qqKind == .liked || lhs.name.contains("我喜欢") || lhs.name.contains("我的喜欢") || lhs.name.contains("喜欢的音乐")
+            let b = rhs.qqKind == .liked || rhs.name.contains("我喜欢") || rhs.name.contains("我的喜欢") || rhs.name.contains("喜欢的音乐")
             if a != b { return a }
+            if lhs.qqKind != rhs.qqKind {
+                return lhs.qqKind == .created
+            }
             return lhs.name < rhs.name
         }
         return playlists
     }
 
-    /// QQ 歌单项解析，兼容旧 fcg 和 musicu GetUserPlaylist 的字段命名。
-    private static func playlist(fromQQDiss item: [String: Any]) -> Playlist? {
+    /// QQ 歌单项解析，兼容旧 fcg 和 musicu GetUserPlaylist 的字段命名，同时保留 dirid 与自建/收藏归属。
+    private static func playlist(fromQQDiss item: [String: Any], kind: QQPlaylistKind, defaultCreator: String = "") -> Playlist? {
         let rawName = item["diss_name"] as? String
             ?? (item["dissname"] as? String
                 ?? (item["name"] as? String ?? (item["title"] as? String ?? "")))
         let dirid = integerValue(item["dirid"])
         let dissid = integerValue(item["dissid"] ?? item["diss_id"])
         let tid = integerValue(item["tid"])
+        let creator = (item["nickname"] as? String)
+            ?? (item["hostname"] as? String)
+            ?? defaultCreator
 
         let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         if dirid == 201 || trimmedName == "我喜欢" || trimmedName == "我的喜欢" || trimmedName == "喜欢的音乐" {
@@ -1594,7 +1768,10 @@ final class QQMusicAPI {
                 name: "我的喜欢",
                 coverURL: URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png"),
                 trackCount: integerValue(item["song_cnt"] ?? item["songnum"] ?? item["total_song_num"]),
-                source: .qq
+                creatorName: creator,
+                source: .qq,
+                qqDirID: 201,
+                qqKind: .liked
             )
         }
 
@@ -1608,7 +1785,16 @@ final class QQMusicAPI {
             "cover", "cover_url", "headurl", "imgurl",
         ].lazy.compactMap { normalizedQQImageURL(item[$0]) }.first
         let count = integerValue(item["song_cnt"] ?? item["songnum"] ?? item["total_song_num"] ?? item["song_count"])
-        return Playlist(id: id, name: trimmedName, coverURL: coverURL, trackCount: count, source: .qq)
+        return Playlist(
+            id: id,
+            name: trimmedName,
+            coverURL: coverURL,
+            trackCount: count,
+            creatorName: creator,
+            source: .qq,
+            qqDirID: dirid > 0 ? dirid : nil,
+            qqKind: kind
+        )
     }
 
     private static func integerValue(_ value: Any?) -> Int {

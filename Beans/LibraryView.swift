@@ -17,36 +17,18 @@ struct LibraryView: View {
     @State private var libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
     @State private var navigationPath: [LibraryRoute] = []
     @State private var legacyRoute: LibraryRoute?
+    @State private var showCreatePlaylist = false
+    @State private var newPlaylistName = ""
+    @State private var pendingActionPlaylist: Playlist?
+    @State private var showPlaylistActionConfirm = false
     @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = true
     @State private var qqPlaylists: [Playlist] = []
     @State private var qqLoading = false
     @State private var qqSavedAt = Date.distantPast
-    @State private var hiddenQQPlaylistIDs: Set<Int> = Self.loadHiddenQQPlaylistIDs()
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
-    private static let hiddenQQPlaylistsKey = "beans.qq.hiddenPlaylists.v1"
-
-    private static func loadHiddenQQPlaylistIDs() -> Set<Int> {
-        Set(UserDefaults.standard.array(forKey: hiddenQQPlaylistsKey) as? [Int] ?? [])
-    }
-
-    private func hideQQPlaylist(_ playlist: Playlist) {
-        guard playlist.id != QQMusicAPI.qqLikedPlaylistID else { return }
-        hiddenQQPlaylistIDs.insert(playlist.id)
-        UserDefaults.standard.set(Array(hiddenQQPlaylistIDs), forKey: Self.hiddenQQPlaylistsKey)
-        ToastCenter.shared.show("已在本机隐藏「\(playlist.name)」，不影响 QQ 音乐云端")
-    }
-
-    private func restoreHiddenQQPlaylists() {
-        hiddenQQPlaylistIDs.removeAll()
-        UserDefaults.standard.removeObject(forKey: Self.hiddenQQPlaylistsKey)
-        ToastCenter.shared.show("已恢复全部隐藏的 QQ 歌单")
-    }
-
     private var orderedQQPlaylists: [Playlist] {
-        SyncedPlaylistOrderStore.shared
-            .ordered(qqPlaylists, source: .qq)
-            .filter { !hiddenQQPlaylistIDs.contains($0.id) }
+        SyncedPlaylistOrderStore.shared.ordered(qqPlaylists, source: .qq)
     }
 
     private var qqCacheAccountID: String {
@@ -123,6 +105,9 @@ struct LibraryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .beansQQLoginDidUpdate)) { _ in
                 Task { await loadQQPlaylists(force: true) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistsDidUpdate)) { _ in
+                Task { await loadQQPlaylists(force: true) }
+            }
             .sheet(isPresented: $showHistory) {
                 HistoryView()
                     .environmentObject(player)
@@ -147,6 +132,28 @@ struct LibraryView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
                     .environmentObject(theme)
+            }
+            .alert("新建 QQ 云端歌单", isPresented: $showCreatePlaylist) {
+                TextField("歌单名称", text: $newPlaylistName)
+                Button("创建") { createPlaylist() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("输入歌单名称，创建后将同步到 QQ 音乐账号")
+            }
+            .confirmationDialog(
+                pendingActionPlaylist?.qqKind == .collected
+                    ? "确定取消收藏歌单「\(pendingActionPlaylist?.name ?? "")」吗？将同步到 QQ 音乐。"
+                    : "确定删除 QQ 音乐云端歌单「\(pendingActionPlaylist?.name ?? "")」吗？此操作会同步删除 QQ 音乐中的该歌单。",
+                isPresented: $showPlaylistActionConfirm,
+                titleVisibility: .visible
+            ) {
+                Button(
+                    pendingActionPlaylist?.qqKind == .collected ? "取消收藏" : "删除歌单",
+                    role: .destructive
+                ) {
+                    confirmPlaylistAction()
+                }
+                Button("取消", role: .cancel) {}
             }
             .beansNavigationDestination(for: LibraryRoute.self) { route in
                 libraryDestination(route)
@@ -265,16 +272,16 @@ struct LibraryView: View {
     }
 
     private var qqPlaylistsSection: some View {
-        let hiddenCount = qqPlaylists.filter { hiddenQQPlaylistIDs.contains($0.id) }.count
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "我的歌单",
-                trailing: qqAuth.isLoggedIn && !orderedQQPlaylists.isEmpty
-                    ? (hiddenCount > 0 ? "恢复隐藏(\(hiddenCount))" : "\(orderedQQPlaylists.count) 个")
-                    : (hiddenCount > 0 ? "恢复隐藏(\(hiddenCount))" : nil),
-                onTrailingTap: hiddenCount > 0 ? {
+                trailing: qqAuth.isLoggedIn
+                    ? (orderedQQPlaylists.isEmpty ? "新建" : "新建 · \(orderedQQPlaylists.count) 个")
+                    : nil,
+                onTrailingTap: qqAuth.isLoggedIn ? {
                     BeansHaptics.tap()
-                    restoreHiddenQQPlaylists()
+                    newPlaylistName = ""
+                    showCreatePlaylist = true
                 } : nil
             )
             if !qqAuth.isLoggedIn {
@@ -296,7 +303,7 @@ struct LibraryView: View {
                                         .font(BeansFont.appFont(15, .medium))
                                         .foregroundStyle(Color.beansLabel)
                                         .lineLimit(1)
-                                    Text(beansSongCountText(playlist.trackCount))
+                                    Text(playlistSubtitle(playlist))
                                         .font(BeansFont.appFont(12))
                                         .foregroundStyle(Color.beansComment)
                                 }
@@ -311,12 +318,21 @@ struct LibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            if playlist.id != QQMusicAPI.qqLikedPlaylistID {
+                            if playlist.qqKind == .created {
                                 Button(role: .destructive) {
                                     BeansHaptics.tap()
-                                    hideQQPlaylist(playlist)
+                                    pendingActionPlaylist = playlist
+                                    showPlaylistActionConfirm = true
                                 } label: {
-                                    Label("从本机列表隐藏", systemImage: "eye.slash")
+                                    Label("删除歌单（同步云端）", systemImage: "trash")
+                                }
+                            } else if playlist.qqKind == .collected {
+                                Button(role: .destructive) {
+                                    BeansHaptics.tap()
+                                    pendingActionPlaylist = playlist
+                                    showPlaylistActionConfirm = true
+                                } label: {
+                                    Label("取消收藏（同步云端）", systemImage: "heart.slash")
                                 }
                             }
                         }
@@ -345,7 +361,11 @@ struct LibraryView: View {
             qqPlaylists = cached.playlists
             qqSavedAt = cached.savedAt
         }
-        if !force, !qqPlaylists.isEmpty, Date().timeIntervalSince(qqSavedAt) < cache.playlistTTL { return }
+        if !force, !qqPlaylists.isEmpty,
+           Date().timeIntervalSince(qqSavedAt) < cache.playlistTTL,
+           !qqPlaylists.contains(where: { $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind == .discover }) {
+            return
+        }
         qqLoading = qqPlaylists.isEmpty
         let list = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
         if !list.isEmpty {
@@ -378,6 +398,88 @@ struct LibraryView: View {
         }
         for i in qqPlaylists.indices where qqPlaylists[i].coverURL == nil {
             if let url = covers[qqPlaylists[i].id] { qqPlaylists[i].coverURL = url }
+        }
+    }
+
+    private func playlistSubtitle(_ playlist: Playlist) -> String {
+        let countText = beansSongCountText(playlist.trackCount)
+        switch playlist.qqKind {
+        case .liked:
+            return countText
+        case .created:
+            return "自建 · \(countText)"
+        case .collected:
+            if !playlist.creatorName.isEmpty {
+                return "收藏 · \(playlist.creatorName) · \(countText)"
+            }
+            return "收藏 · \(countText)"
+        case .discover:
+            return countText
+        }
+    }
+
+    private func createPlaylist() {
+        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            ToastCenter.shared.show("请输入歌单名称")
+            return
+        }
+        guard qqAuth.isLoggedIn else {
+            ToastCenter.shared.show("请先在设置中登录 QQ 音乐")
+            return
+        }
+        Task {
+            do {
+                let ok = try await QQMusicAPI.shared.createPlaylist(name: name)
+                if ok {
+                    BeansHaptics.success()
+                    ToastCenter.shared.show("已创建云端歌单「\(name)」")
+                    newPlaylistName = ""
+                    await loadQQPlaylists(force: true)
+                } else {
+                    ToastCenter.shared.show("创建失败，请检查 QQ 音乐登录态是否有效")
+                }
+            } catch {
+                ToastCenter.shared.show("创建失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func confirmPlaylistAction() {
+        guard let target = pendingActionPlaylist else { return }
+        pendingActionPlaylist = nil
+        Task {
+            do {
+                let ok: Bool
+                let successMessage: String
+                if target.qqKind == .collected {
+                    ok = try await QQMusicAPI.shared.setPlaylistCollected(dissid: target.id, collected: false)
+                    successMessage = "已取消收藏「\(target.name)」"
+                } else {
+                    var dirid = target.qqDirID ?? 0
+                    if dirid <= 0 {
+                        let refreshed = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
+                        dirid = refreshed.first(where: { $0.id == target.id })?.qqDirID ?? 0
+                    }
+                    guard dirid > 0 else {
+                        ToastCenter.shared.show("未获取到歌单目录 ID，请下拉刷新后重试")
+                        return
+                    }
+                    ok = try await QQMusicAPI.shared.deletePlaylist(dirid: dirid)
+                    successMessage = "已删除云端歌单「\(target.name)」"
+                }
+                if ok {
+                    BeansHaptics.success()
+                    qqPlaylists.removeAll { $0.id == target.id }
+                    SyncedPlaylistCache.shared.savePlaylists(qqPlaylists, source: .qq, accountID: qqCacheAccountID)
+                    ToastCenter.shared.show(successMessage)
+                    await loadQQPlaylists(force: true)
+                } else {
+                    ToastCenter.shared.show("同步失败，请检查 QQ 音乐登录态或稍后再试")
+                }
+            } catch {
+                ToastCenter.shared.show("操作失败：\(error.localizedDescription)")
+            }
         }
     }
 
