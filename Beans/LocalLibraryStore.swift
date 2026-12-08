@@ -35,6 +35,7 @@ final class LocalLibraryStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let key = "beans.localLibrary.playlists"
+    private let saveQueue = DispatchQueue(label: "com.beans.localLibrary.save", qos: .utility)
 
     private init() {
         if let data = defaults.data(forKey: key),
@@ -87,12 +88,18 @@ final class LocalLibraryStore: ObservableObject {
 
     @discardableResult
     func addSongs(_ songs: [Song], to id: UUID) -> Int {
-        let before = playlists.first(where: { $0.id == id })?.songs.count ?? 0
-        for song in songs {
-            addSong(song, to: id)
+        guard let idx = playlists.firstIndex(where: { $0.id == id }) else { return 0 }
+        var updated = playlists
+        var existingKeys = Set(updated[idx].songs.map(\.identityKey))
+        var added = 0
+        for song in songs where existingKeys.insert(song.identityKey).inserted {
+            updated[idx].songs.append(song)
+            added += 1
         }
-        let after = playlists.first(where: { $0.id == id })?.songs.count ?? before
-        return after - before
+        if added > 0 {
+            playlists = updated
+        }
+        return added
     }
 
     func containsSong(_ song: Song?) -> Bool {
@@ -103,23 +110,14 @@ final class LocalLibraryStore: ObservableObject {
     @discardableResult
     func addToDefaultFavorites(_ song: Song, name: String = "我的收藏歌单") -> String {
         let playlist = playlists.first(where: { $0.name == name }) ?? createPlaylist(name: name)
-        let before = playlists.first(where: { $0.id == playlist.id })?.songs.count ?? 0
-        addSong(song, to: playlist.id)
-        let after = playlists.first(where: { $0.id == playlist.id })?.songs.count ?? before
-        return after > before ? "已加入「\(playlist.name)」" : "已在「\(playlist.name)」中"
+        let added = addSongs([song], to: playlist.id)
+        return added > 0 ? "已加入「\(playlist.name)」" : "已在「\(playlist.name)」中"
     }
 
     @discardableResult
-    func syncSongs(_ songs: [Song], intoPlaylistNamed name: String = "三平台喜欢") -> Int {
-        let target: LocalPlaylist
-        if let existing = playlists.first(where: { $0.name == name }) {
-            target = existing
-        } else {
-            target = createPlaylist(name: name)
-        }
-        let before = playlists.first(where: { $0.id == target.id })?.songs.count ?? 0
-        for song in songs { addSong(song, to: target.id) }
-        return (playlists.first(where: { $0.id == target.id })?.songs.count ?? before) - before
+    func syncSongs(_ songs: [Song], intoPlaylistNamed name: String = "我的喜欢备份") -> Int {
+        let target = playlists.first(where: { $0.name == name }) ?? createPlaylist(name: name)
+        return addSongs(songs, to: target.id)
     }
 
     func removeSong(playlistID: UUID, songIdentity: String) {
@@ -129,18 +127,26 @@ final class LocalLibraryStore: ObservableObject {
 
     @discardableResult
     func removeSongFromAllPlaylists(_ song: Song) -> Int {
+        var updated = playlists
         var removed = 0
-        for index in playlists.indices {
-            let before = playlists[index].songs.count
-            playlists[index].songs.removeAll { $0.identityKey == song.identityKey }
-            removed += before - playlists[index].songs.count
+        for index in updated.indices {
+            let before = updated[index].songs.count
+            updated[index].songs.removeAll { $0.identityKey == song.identityKey }
+            removed += before - updated[index].songs.count
+        }
+        if removed > 0 {
+            playlists = updated
         }
         return removed
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(playlists) {
-            defaults.set(data, forKey: key)
+        let snapshot = playlists
+        let storageKey = key
+        saveQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: storageKey)
+            }
         }
     }
 }

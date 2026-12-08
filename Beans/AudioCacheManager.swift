@@ -1,39 +1,53 @@
 import Foundation
+import Network
 
-/// 本地音频磁盘缓存（LRU）：
+/// 本地音频磁盘缓存（LRU + 音质隔离 + 仅 Wi-Fi 可选 + 后台扫盘）：
+/// - 缓存文件名包含 QQ 音质档位（如 `F000` / `M800` / `M500`），调高音质不会误命中旧低音质 MP3；
 /// - 命中缓存时直接返回本地 `file://` 给 AVPlayer 秒播，不走网络与 vkey 接口；
 /// - 未命中时在线流式起播的同时在后台静默下载完整音频并原子落盘；
-/// - 支持按容量上限自动淘汰最久未播放的歌曲，并在设置页查看占用与一键清空。
+/// - 磁盘遍历与容量淘汰全部在后台队列执行，不阻塞主线程。
 @MainActor
 final class AudioCacheManager: ObservableObject {
     static let shared = AudioCacheManager()
 
     static let maxSizeMBKey = "beans.audioCache.maxSizeMB"
+    static let wifiOnlyKey = "beans.audioCache.wifiOnly"
 
-    /// 可选缓存上限（MB）：0 表示关闭音频缓存
-    static let limitOptionsMB: [Int] = [0, 512, 1024, 2048, 5120]
+    /// 可选缓存上限（MB）：0 表示关闭音频缓存（关闭 / 1 GB / 5 GB / 30 GB）
+    static let limitOptionsMB: [Int] = [0, 1024, 5120, 30720]
 
     @Published private(set) var usedBytes: Int64 = 0
     @Published private(set) var cachedCount: Int = 0
 
-    private let fileManager = FileManager.default
     private let cacheDirectory: URL
-    private let allowedExtensions = ["flac", "mp3", "m4a", "aac", "ogg", "wav"]
+    private nonisolated static let allowedExtensions = ["flac", "mp3", "m4a", "aac", "ogg", "wav"]
     private var activeTask: Task<Void, Never>?
     private var activeCacheKey: String?
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.beans.audiocache.network", qos: .utility)
+    private var isOnWiFi = true
 
     private init() {
-        let base = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let fm = FileManager.default
+        let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         cacheDirectory = base.appendingPathComponent("AudioCache", isDirectory: true)
-        try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            Task { @MainActor [weak self] in
+                self?.isOnWiFi = wifi
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
         refreshStats()
     }
 
     var maxSizeMB: Int {
         get {
             if UserDefaults.standard.object(forKey: Self.maxSizeMBKey) == nil {
-                return 1024
+                return 5120
             }
             return UserDefaults.standard.integer(forKey: Self.maxSizeMBKey)
         }
@@ -43,6 +57,23 @@ final class AudioCacheManager: ObservableObject {
                 cancelBackgroundCache()
             } else {
                 enforceLimit()
+            }
+            objectWillChange.send()
+        }
+    }
+
+    /// 仅在 Wi-Fi 下自动后台缓存（避免蜂窝网络双倍消耗流量），默认开启。
+    var wifiOnly: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.wifiOnlyKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Self.wifiOnlyKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.wifiOnlyKey)
+            if newValue && !isOnWiFi {
+                cancelBackgroundCache()
             }
             objectWillChange.send()
         }
@@ -59,25 +90,40 @@ final class AudioCacheManager: ObservableObject {
     static func formatLimitLabel(_ mb: Int) -> String {
         switch mb {
         case 0: return "关闭"
-        case 512: return "500 MB"
         case 1024: return "1 GB"
-        case 2048: return "2 GB"
         case 5120: return "5 GB"
-        default: return "\(mb) MB"
+        case 30720: return "30 GB"
+        default: return mb >= 1024 ? "\(mb / 1024) GB" : "\(mb) MB"
         }
     }
 
-    /// 查找歌曲本地缓存；命中时刷新访问时间（LRU 保活）。
-    func cachedFileURL(for song: Song) -> URL? {
+    /// 按当前目标音质查找歌曲本地缓存（仅命中同等或更高音质的缓存）；命中时刷新访问时间（LRU 保活）。
+    func cachedFileURL(for song: Song, quality: BeansAudioQuality = .current) -> URL? {
         guard isEnabled else { return nil }
-        let key = cacheKey(for: song)
-        for ext in allowedExtensions {
+        let acceptableBRs = Self.acceptableBRs(for: quality)
+        for br in acceptableBRs {
+            if let hit = findCachedFile(key: Self.cacheKey(for: song, br: br)) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    /// 按精确 QQ 音质档位查找缓存（供下载复用，确保不会把低音质 MP3 冒充无损导出）。
+    func cachedFileURL(for song: Song, exactBR br: String) -> URL? {
+        guard isEnabled else { return nil }
+        return findCachedFile(key: Self.cacheKey(for: song, br: br))
+    }
+
+    private func findCachedFile(key: String) -> URL? {
+        let fm = FileManager.default
+        for ext in Self.allowedExtensions {
             let candidate = cacheDirectory.appendingPathComponent("\(key).\(ext)")
-            if fileManager.fileExists(atPath: candidate.path),
-               let attrs = try? fileManager.attributesOfItem(atPath: candidate.path),
+            if fm.fileExists(atPath: candidate.path),
+               let attrs = try? fm.attributesOfItem(atPath: candidate.path),
                let size = attrs[.size] as? NSNumber,
                size.int64Value > 32 * 1024 {
-                try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
                 return candidate
             }
         }
@@ -91,11 +137,14 @@ final class AudioCacheManager: ObservableObject {
     }
 
     /// 后台静默缓存当前正在流式播放的音频；切歌时自动取消上一个未完成任务。
-    func cacheInBackground(song: Song, remoteURL: URL, headers: [String: String]) {
+    func cacheInBackground(song: Song, remoteURL: URL, headers: [String: String], br: String? = nil) {
         guard isEnabled else { return }
         guard !remoteURL.isFileURL else { return }
-        let key = cacheKey(for: song)
-        if cachedFileURL(for: song) != nil { return }
+        if wifiOnly && !isOnWiFi { return }
+
+        let resolvedBR = Self.normalizedBR(br, fallbackURL: remoteURL)
+        let key = Self.cacheKey(for: song, br: resolvedBR)
+        if findCachedFile(key: key) != nil { return }
         if activeCacheKey == key, activeTask != nil { return }
 
         cancelBackgroundCache()
@@ -103,7 +152,7 @@ final class AudioCacheManager: ObservableObject {
 
         let targetDir = cacheDirectory
         let songName = song.name
-        activeTask = Task.detached(priority: .utility) { [weak self] in
+        activeTask = Task.detached(priority: .utility) {
             var request = URLRequest(url: remoteURL)
             request.timeoutInterval = 45
             for (k, v) in headers {
@@ -122,7 +171,6 @@ final class AudioCacheManager: ObservableObject {
                 let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
                 guard size > 32 * 1024 else { return }
 
-                // 校验文件头不是 HTML/JSON 报错页
                 if let handle = try? FileHandle(forReadingFrom: tempURL) {
                     let head = (try? handle.read(upToCount: 64)) ?? Data()
                     try? handle.close()
@@ -142,20 +190,23 @@ final class AudioCacheManager: ObservableObject {
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: finalURL.path)
 
                 await MainActor.run {
-                    guard let self else { return }
-                    if self.activeCacheKey == key {
-                        self.activeTask = nil
-                        self.activeCacheKey = nil
+                    let manager = AudioCacheManager.shared
+                    if manager.activeCacheKey == key {
+                        manager.activeTask = nil
+                        manager.activeCacheKey = nil
                     }
-                    self.enforceLimit()
-                    BeansLogger.shared.log("音频缓存完成：\(songName) (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))", level: .debug)
+                    manager.enforceLimit()
+                    BeansLogger.shared.log(
+                        "音频缓存完成：\(songName) [\(resolvedBR)] (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))",
+                        level: .debug
+                    )
                 }
             } catch {
                 await MainActor.run {
-                    guard let self else { return }
-                    if self.activeCacheKey == key {
-                        self.activeTask = nil
-                        self.activeCacheKey = nil
+                    let manager = AudioCacheManager.shared
+                    if manager.activeCacheKey == key {
+                        manager.activeTask = nil
+                        manager.activeCacheKey = nil
                     }
                 }
             }
@@ -164,19 +215,30 @@ final class AudioCacheManager: ObservableObject {
 
     func clearAll() {
         cancelBackgroundCache()
-        if let files = try? fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
-            for url in files {
-                try? fileManager.removeItem(at: url)
-            }
-        }
+        let dir = cacheDirectory
         usedBytes = 0
         cachedCount = 0
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for url in files {
+                    try? fm.removeItem(at: url)
+                }
+            }
+        }
     }
 
     func refreshStats() {
-        let entries = cachedEntries()
-        usedBytes = entries.reduce(0) { $0 + $1.size }
-        cachedCount = entries.count
+        let dir = cacheDirectory
+        Task.detached(priority: .utility) {
+            let entries = Self.scanEntries(in: dir)
+            let total = entries.reduce(Int64(0)) { $0 + $1.size }
+            let count = entries.count
+            await MainActor.run {
+                AudioCacheManager.shared.usedBytes = total
+                AudioCacheManager.shared.cachedCount = count
+            }
+        }
     }
 
     func enforceLimit() {
@@ -185,28 +247,37 @@ final class AudioCacheManager: ObservableObject {
             refreshStats()
             return
         }
+        let dir = cacheDirectory
         let maxBytes = Int64(limitMB) * 1024 * 1024
-        var entries = cachedEntries().sorted { $0.modified < $1.modified }
-        var total = entries.reduce(Int64(0)) { $0 + $1.size }
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            var entries = Self.scanEntries(in: dir).sorted { $0.modified < $1.modified }
+            var total = entries.reduce(Int64(0)) { $0 + $1.size }
 
-        while total > maxBytes, !entries.isEmpty {
-            let oldest = entries.removeFirst()
-            try? fileManager.removeItem(at: oldest.url)
-            total -= oldest.size
+            while total > maxBytes, !entries.isEmpty {
+                let oldest = entries.removeFirst()
+                try? fm.removeItem(at: oldest.url)
+                total -= oldest.size
+            }
+            let finalBytes = max(0, total)
+            let finalCount = entries.count
+            await MainActor.run {
+                AudioCacheManager.shared.usedBytes = finalBytes
+                AudioCacheManager.shared.cachedCount = finalCount
+            }
         }
-        usedBytes = max(0, total)
-        cachedCount = entries.count
     }
 
-    private struct CacheEntry {
+    private struct CacheEntry: Sendable {
         let url: URL
         let size: Int64
         let modified: Date
     }
 
-    private func cachedEntries() -> [CacheEntry] {
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: cacheDirectory,
+    private nonisolated static func scanEntries(in dir: URL) -> [CacheEntry] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
@@ -222,11 +293,32 @@ final class AudioCacheManager: ObservableObject {
         return list
     }
 
-    private func cacheKey(for song: Song) -> String {
+    private static func acceptableBRs(for quality: BeansAudioQuality) -> [String] {
+        switch quality.qqBR {
+        case "F000": return ["F000"]
+        case "M800": return ["F000", "M800"]
+        case "M500": return ["F000", "M800", "M500"]
+        default: return ["F000", "M800", "M500", "C400"]
+        }
+    }
+
+    private static func normalizedBR(_ br: String?, fallbackURL: URL) -> String {
+        if let br, !br.isEmpty {
+            return br.uppercased()
+        }
+        let name = fallbackURL.lastPathComponent.uppercased()
+        for prefix in ["F000", "M800", "M500", "C400"] where name.hasPrefix(prefix) {
+            return prefix
+        }
+        if fallbackURL.pathExtension.lowercased() == "flac" { return "F000" }
+        return "M800"
+    }
+
+    private static func cacheKey(for song: Song, br: String) -> String {
         let raw = (song.qqMid?.isEmpty == false ? song.qqMid! : "\(song.id)")
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
         let sanitized = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
-        return "qq_\(String(sanitized))"
+        return "qq_\(String(sanitized))_\(br.uppercased())"
     }
 
     private nonisolated static func inferExtension(url: URL, response: URLResponse) -> String {

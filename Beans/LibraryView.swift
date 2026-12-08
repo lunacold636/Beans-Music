@@ -21,10 +21,32 @@ struct LibraryView: View {
     @State private var qqPlaylists: [Playlist] = []
     @State private var qqLoading = false
     @State private var qqSavedAt = Date.distantPast
+    @State private var hiddenQQPlaylistIDs: Set<Int> = Self.loadHiddenQQPlaylistIDs()
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
+    private static let hiddenQQPlaylistsKey = "beans.qq.hiddenPlaylists.v1"
+
+    private static func loadHiddenQQPlaylistIDs() -> Set<Int> {
+        Set(UserDefaults.standard.array(forKey: hiddenQQPlaylistsKey) as? [Int] ?? [])
+    }
+
+    private func hideQQPlaylist(_ playlist: Playlist) {
+        guard playlist.id != QQMusicAPI.qqLikedPlaylistID else { return }
+        hiddenQQPlaylistIDs.insert(playlist.id)
+        UserDefaults.standard.set(Array(hiddenQQPlaylistIDs), forKey: Self.hiddenQQPlaylistsKey)
+        ToastCenter.shared.show("已在本机隐藏「\(playlist.name)」，不影响 QQ 音乐云端")
+    }
+
+    private func restoreHiddenQQPlaylists() {
+        hiddenQQPlaylistIDs.removeAll()
+        UserDefaults.standard.removeObject(forKey: Self.hiddenQQPlaylistsKey)
+        ToastCenter.shared.show("已恢复全部隐藏的 QQ 歌单")
+    }
+
     private var orderedQQPlaylists: [Playlist] {
-        SyncedPlaylistOrderStore.shared.ordered(qqPlaylists, source: .qq)
+        SyncedPlaylistOrderStore.shared
+            .ordered(qqPlaylists, source: .qq)
+            .filter { !hiddenQQPlaylistIDs.contains($0.id) }
     }
 
     private var qqCacheAccountID: String {
@@ -243,10 +265,17 @@ struct LibraryView: View {
     }
 
     private var qqPlaylistsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let hiddenCount = qqPlaylists.filter { hiddenQQPlaylistIDs.contains($0.id) }.count
+        return VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "我的歌单",
-                trailing: qqAuth.isLoggedIn && !qqPlaylists.isEmpty ? "\(qqPlaylists.count) 个" : nil
+                trailing: qqAuth.isLoggedIn && !orderedQQPlaylists.isEmpty
+                    ? (hiddenCount > 0 ? "恢复隐藏(\(hiddenCount))" : "\(orderedQQPlaylists.count) 个")
+                    : (hiddenCount > 0 ? "恢复隐藏(\(hiddenCount))" : nil),
+                onTrailingTap: hiddenCount > 0 ? {
+                    BeansHaptics.tap()
+                    restoreHiddenQQPlaylists()
+                } : nil
             )
             if !qqAuth.isLoggedIn {
                 EmptyStateView(icon: "music.note.list", text: "在右上角设置中登录 QQ 音乐后即可同步歌单")
@@ -281,6 +310,16 @@ struct LibraryView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            if playlist.id != QQMusicAPI.qqLikedPlaylistID {
+                                Button(role: .destructive) {
+                                    BeansHaptics.tap()
+                                    hideQQPlaylist(playlist)
+                                } label: {
+                                    Label("从本机列表隐藏", systemImage: "eye.slash")
+                                }
+                            }
+                        }
                         Divider().overlay(Color.beansComment.opacity(0.12))
                     }
                 }

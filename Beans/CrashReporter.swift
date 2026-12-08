@@ -1,8 +1,8 @@
 import Foundation
 import UIKit
 
-/// 闪退检测与崩溃日志：捕获未捕获异常 / 崩溃信号，并在下次启动时检测上次是否异常退出。
-/// 崩溃信息写入 Documents/BeansLogs/crash-日期.log，同时写入 App 内日志，便于反馈排查。
+/// 闪退检测与崩溃日志：捕获未捕获 NSException，并在下次启动时检测上次是否异常退出。
+/// 不注册非 async-signal-safe 的 POSIX signal 处理器，以免崩溃时死锁或吞掉系统原生崩溃报告。
 final class CrashReporter {
     static let shared = CrashReporter()
 
@@ -10,14 +10,12 @@ final class CrashReporter {
     private static let launchKey = "beans.launchInProgress"
 
     private init() {
-        // 检测上次启动是否正常完成
         let wasInProgress = UserDefaults.standard.bool(forKey: Self.launchKey)
         if wasInProgress {
-            BeansLogger.shared.log("⚠ 检测到上次运行异常退出（疑似闪退）。崩溃详情见 crash-*.log，可导出反馈排查", level: .error)
+            BeansLogger.shared.log("⚠ 检测到上次运行异常退出（疑似闪退）。可在系统分析日志或 crash-*.log 中查看详情", level: .error)
         }
         UserDefaults.standard.set(true, forKey: Self.launchKey)
 
-        // 未捕获异常（NSException）
         NSSetUncaughtExceptionHandler { exception in
             let detail = """
             [未捕获异常] \(exception.name.rawValue)
@@ -27,11 +25,6 @@ final class CrashReporter {
             """
             CrashReporter.writeCrash(detail)
         }
-
-        // 崩溃信号
-        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
-            signal(sig, Self.signalHandler)
-        }
     }
 
     /// 启动正常完成后调用，标记本次启动成功（避免下次误报闪退）
@@ -39,18 +32,10 @@ final class CrashReporter {
         UserDefaults.standard.set(false, forKey: Self.launchKey)
     }
 
-    /// 崩溃信号处理：记录信号类型后恢复默认并重新抛出，保持系统崩溃行为
-    private static let signalHandler: @convention(c) (Int32) -> Void = { sig in
-        let names: [Int32: String] = [SIGABRT: "SIGABRT", SIGSEGV: "SIGSEGV", SIGBUS: "SIGBUS", SIGILL: "SIGILL", SIGFPE: "SIGFPE"]
-        CrashReporter.writeCrash("[崩溃信号] \(names[sig] ?? "\(sig)")")
-        signal(sig, SIG_DFL)
-        raise(sig)
-    }
-
-    /// 崩溃 / 异常内容写入崩溃日志文件（尽量简单，避免依赖过多）
+    /// 异常内容写入崩溃日志文件
     static func writeCrash(_ text: String) {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("BeansLogs", isDirectory: true)
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let dir = docs.appendingPathComponent("BeansLogs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let formatter = DateFormatter()
@@ -63,7 +48,7 @@ final class CrashReporter {
         let device = UIDevice.current.model
         let os = UIDevice.current.systemName + " " + UIDevice.current.systemVersion
         let content = """
-        Beans Music 崩溃日志
+        Beans Music 异常日志
         时间：\(stamp)
         版本：\(version) (build \(build))
         设备：\(device)
@@ -72,8 +57,5 @@ final class CrashReporter {
         \(text)
         """
         try? content.data(using: .utf8)?.write(to: file, options: .atomic)
-
-        // 同时写入 App 内日志，便于直接查看
-        BeansLogger.shared.log("检测到崩溃/异常：\(text.components(separatedBy: "\n").first ?? text)", level: .error)
     }
 }

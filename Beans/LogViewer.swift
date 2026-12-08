@@ -112,11 +112,6 @@ struct LogViewerSheet: View {
                 }
             }
         }
-        .background {
-            HighRefreshConfigurator()
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
         .modifier(BeansSheetModifier(detents: [.large], dragIndicator: true))
         .sheet(isPresented: $showShare) {
             ShareSheet(items: [BeansLogger.shared.exportLogURL()])

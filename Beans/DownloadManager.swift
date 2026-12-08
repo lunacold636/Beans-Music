@@ -25,13 +25,13 @@ final class DownloadManager {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
 
-        // 优先复用本地音频缓存，秒导出
-        if let cached = AudioCacheManager.shared.cachedFileURL(for: song) {
+        // 仅当本地缓存精确命中目标音质档位时直接导出，避免低音质缓存冒充无损
+        if let cached = AudioCacheManager.shared.cachedFileURL(for: song, exactBR: quality.qqBR) {
             let ext = cached.pathExtension.isEmpty ? quality.defaultFileExtension : cached.pathExtension
             let dest = dir.appendingPathComponent("\(safeName).\(ext)")
             try? FileManager.default.removeItem(at: dest)
             if (try? FileManager.default.copyItem(at: cached, to: dest)) != nil {
-                BeansLogger.shared.log("下载命中本地缓存：\(song.name)", level: .info)
+                BeansLogger.shared.log("下载命中同音质本地缓存：\(song.name) [\(quality.qqBR)]", level: .info)
                 return .success(DownloadResult(url: dest, requestedQuality: quality, actualQuality: quality, downgraded: false))
             }
         }
@@ -40,17 +40,17 @@ final class DownloadManager {
             return .failure(BeansAPIError.unknown("缺少 QQ 音乐歌曲标识"))
         }
 
-        let chain = quality.fallbackChain
+        let brChain = Self.brFallbackChain(for: quality)
         var lastError: Error = BeansAPIError.unknown("下载失败")
         BeansLogger.shared.log("下载开始：\(song.name) 请求音质=\(quality.rawValue)", level: .info)
 
-        for (index, current) in chain.enumerated() {
-            guard let resolved = try? await QQMusicAPI.shared.songURLResult(
+        for (index, br) in brChain.enumerated() {
+            guard let urlString = try? await QQMusicAPI.shared.songURL(
                 songmid: mid,
                 mediaMid: song.qqMediaMid,
-                quality: current
+                br: br
             ),
-            let remoteURL = URL(string: resolved.url) else {
+            let remoteURL = URL(string: urlString) else {
                 lastError = BeansAPIError.unknown("无法解析播放地址（请检查登录态或绿钻权限）")
                 continue
             }
@@ -76,7 +76,7 @@ final class DownloadManager {
                 continue
             }
 
-            let actualQuality = Self.downloadQuality(forQQBR: resolved.br)
+            let actualQuality = Self.downloadQuality(forQQBR: br)
             let ext = fileExtension(for: remoteURL, response: response, quality: actualQuality)
             let dest = dir.appendingPathComponent("\(safeName).\(ext)")
             try? FileManager.default.removeItem(at: dest)
@@ -87,7 +87,7 @@ final class DownloadManager {
                 continue
             }
             let downgraded = index > 0 || actualQuality != quality
-            BeansLogger.shared.log("下载成功：\(song.name) 实际音质=\(actualQuality.rawValue)", level: .info)
+            BeansLogger.shared.log("下载成功：\(song.name) 实际音质=\(actualQuality.rawValue) [\(br)]", level: .info)
             return .success(DownloadResult(url: dest, requestedQuality: quality, actualQuality: actualQuality, downgraded: downgraded))
         }
         return .failure(lastError)
@@ -105,10 +105,19 @@ final class DownloadManager {
         return request
     }
 
+    private static func brFallbackChain(for quality: DownloadQuality) -> [String] {
+        switch quality.qqBR {
+        case "F000": return ["F000", "M800", "M500", "C400"]
+        case "M800": return ["M800", "M500", "C400"]
+        case "M500": return ["M500", "C400"]
+        default: return ["C400"]
+        }
+    }
+
     private static func downloadQuality(forQQBR br: String) -> DownloadQuality {
         switch br.uppercased() {
-        case "M500": return .standard
-        case "M800", "C400": return .exhigh
+        case "M500", "C400": return .standard
+        case "M800": return .exhigh
         case "F000": return .lossless
         default: return .standard
         }

@@ -3,7 +3,7 @@ import SwiftUI
 struct SongCell: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
     @AppStorage(BeansAudioQuality.downloadStorageKey) private var downloadQualityRaw = BeansAudioQuality.lossless.rawValue
     private let downloadFeatureUnlocked = true

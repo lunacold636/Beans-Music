@@ -76,7 +76,7 @@ struct GlassPressButtonStyle: ButtonStyle {
 struct GlassBackdrop: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     /// 自定义背景色（nil 使用默认氛围渐变）
     var customColor: Color? = nil
     /// 主页模式：即使“同步到全部页面”关闭，也始终显示壁纸/背景色（仅发现页传 true）
@@ -166,7 +166,7 @@ struct WallpaperImage: View {
 // MARK: - 全局容器（跟随全局 UI 样式）
 
 struct BeansGlass<S: Shape>: View {
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
     let shape: S
     var forceLiquid = false
@@ -215,7 +215,7 @@ struct BeansGlass<S: Shape>: View {
 /// 统一表面容器：Apple 简洁样式使用低存在感的平面底色，
 /// 其他样式继续沿用原有的玻璃材质，避免页面局部出现不同质感。
 struct BeansSurface<S: Shape>: View {
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
 
     let shape: S
 
@@ -232,7 +232,7 @@ struct BeansSurface<S: Shape>: View {
 
 struct GlassCard<Content: View>: View {
     var cornerRadius: CGFloat = 24
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @ViewBuilder var content: () -> Content
 
     private var uiStyle: BeansUIStyle {
@@ -573,7 +573,7 @@ struct VIPBadgeView: View {
 
 struct GlassIconButton: View {
     @EnvironmentObject private var theme: ThemeStore
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     let systemName: String
     var size: CGFloat = 44
     var active = false
@@ -609,7 +609,7 @@ struct GlassIconButton: View {
 
 struct GlassButton: View {
     @EnvironmentObject private var theme: ThemeStore
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     let title: String
     var systemName: String?
     var prominent = false
@@ -658,7 +658,7 @@ struct GlassButton: View {
 // MARK: - 区块标题
 
 struct SectionHeader: View {
-    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.liquid.rawValue
+    @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     let title: String
     var trailing: String?
     var titleColor: Color = Color.beansLabel
