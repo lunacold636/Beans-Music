@@ -21,16 +21,25 @@ final class QQMusicAPI {
     private let base = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private let searchBase = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"
     private let session: URLSession
+    private let lyricCache = NSCache<NSString, NSString>()
 
     private init() {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         session = URLSession(configuration: config)
+        lyricCache.countLimit = 200
+    }
+
+    private static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
     // MARK: - 基础请求
 
     private func get(_ urlString: String, referer: String = "https://y.qq.com/", cookie: String = "") async throws -> [String: Any] {
+        try Task.checkCancellation()
         guard let url = URL(string: urlString) else { throw BeansAPIError.unknown("请求地址无效") }
         let startedAt = Date()
         BeansLogger.shared.log("QQ HTTP GET 开始 url=\(Self.sanitizedURL(urlString)) referer=\(referer) cookie=\(Self.cookieSummary(cookie))", level: .debug)
@@ -54,6 +63,9 @@ final class QQMusicAPI {
             BeansLogger.shared.log("QQ HTTP GET JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
         } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                throw error
+            }
             BeansLogger.shared.log("QQ HTTP GET 异常 elapsed=\(Self.elapsed(startedAt)) error=\(error.localizedDescription)", level: .error)
             throw error
         }
@@ -61,6 +73,7 @@ final class QQMusicAPI {
 
     /// musicu.fcg 统一入口：POST JSON body（与 wp_MusicApi 一致）；登录后附加 QQ Cookie
     private func musicu(_ payload: [String: Any], cookie: String = "", timeout: TimeInterval = 6) async throws -> [String: Any] {
+        try Task.checkCancellation()
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let url = URL(string: base) else {
             throw BeansAPIError.unknown("请求参数错误")
@@ -94,6 +107,9 @@ final class QQMusicAPI {
             BeansLogger.shared.log("QQ musicu JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
         } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                throw error
+            }
             BeansLogger.shared.log("QQ musicu 异常 elapsed=\(Self.elapsed(startedAt)) error=\(error.localizedDescription)", level: .error)
             throw error
         }
@@ -543,28 +559,7 @@ final class QQMusicAPI {
             }
         let identityCandidates = qqAuth.playlistIdentityCandidates
 
-        // 保留旧版已验证的主路径：201 接口返回真实 map 后，详情请求必须使用
-        // loginUin=0 + 完整 Cookie。部分微信登录态换成 wxuin 或裁剪 Cookie 后会返回空。
-        let legacyFavURL = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_musiclist_getmyfav.fcg?dirid=201&dirinfo=1&g_tk=\(qqAuth.gtk)&format=json&utf8=1"
-        if let favJson = try? await get(legacyFavURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: qqAuth.cookieHeader),
-           let mapid = Self.likedMapID(favJson), mapid > 0 {
-            BeansLogger.shared.log("QQ 我的喜欢旧接口成功 mapid=\(mapid) json=\(Self.jsonSummary(favJson))", level: .info)
-            let detailURL = "https://c.y.qq.com/qzone/fcgi-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(mapid)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
-            if let detailJson = try? await get(detailURL, referer: "https://y.qq.com/", cookie: qqAuth.cookieHeader),
-               let cdlist = detailJson["cdlist"] as? [[String: Any]],
-               let rawSongs = cdlist.first?["songlist"] as? [[String: Any]] {
-                let songs = rawSongs.prefix(targetLimit).compactMap { song(from: Self.unwrapQQSong($0)) }
-                BeansLogger.shared.log("QQ 我的喜欢旧详情 mapid=\(mapid) cdlist=\(cdlist.count) rawSongs=\(rawSongs.count) parsedSongs=\(songs.count)", level: songs.isEmpty ? .warn : .info)
-                if !songs.isEmpty && (limit > 0 || rawSongs.count < pageSize) { return songs }
-            } else {
-                BeansLogger.shared.log("QQ 我的喜欢旧详情未匹配 cdlist/songlist mapid=\(mapid)", level: .warn)
-            }
-        } else {
-            BeansLogger.shared.log("QQ 我的喜欢旧接口未得到有效 mapid", level: .warn)
-        }
-
-        // 官方“我的喜欢”详情接口。它不依赖普通歌单的 disstid，
-        // 而是用 dirid=201 返回专属收藏夹内容。
+        // 优先走官方“我的喜欢”详情接口（dirid=201），避免旧接口返回 map[songID]=1 被误当成 disstid=1 导致 404。
         let officialPayload: [String: Any] = [
             "comm": [
                 "ct": 24,
@@ -589,10 +584,12 @@ final class QQMusicAPI {
             ],
         ]
         for cookie in cookieCandidates {
+            try Task.checkCancellation()
             var allSongs: [Song] = []
             var seen = Set<String>()
             var begin = 0
             while allSongs.count < targetLimit {
+                try Task.checkCancellation()
                 var pagePayload = officialPayload
                 if var req = pagePayload["req_1"] as? [String: Any],
                    var param = req["param"] as? [String: Any] {
@@ -600,7 +597,10 @@ final class QQMusicAPI {
                     req["param"] = param
                     pagePayload["req_1"] = req
                 }
-                guard let json = try? await musicu(pagePayload, cookie: cookie, timeout: 20) else { break }
+                guard let json = try? await musicu(pagePayload, cookie: cookie, timeout: 20) else {
+                    try Task.checkCancellation()
+                    break
+                }
                 let rawPage = Self.favoriteSongArray(from: json)
                 let pageSongs = rawPage.compactMap { song(from: Self.unwrapQQSong($0)) }
                 let newSongs = pageSongs.filter { seen.insert($0.identityKey).inserted }
@@ -614,27 +614,49 @@ final class QQMusicAPI {
             }
         }
 
-        // 201 收藏夹接口在不同登录态下有两种返回形式：
-        // 有的直接返回 songlist，有的只返回 map/歌单 ID。必须先消费直接返回的歌曲，
-        // 否则微信登录时会因为拿不到普通歌单 ID 而显示空列表。
+        // 兜底旧接口：仅当 CgiGetDiss 未拿到结果且当前任务未被取消时尝试。
+        try Task.checkCancellation()
+        let legacyFavURL = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_musiclist_getmyfav.fcg?dirid=201&dirinfo=1&g_tk=\(qqAuth.gtk)&format=json&utf8=1"
+        if let favJson = try? await get(legacyFavURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: qqAuth.cookieHeader),
+           let mapid = Self.likedMapID(favJson), mapid > 1000 {
+            try Task.checkCancellation()
+            BeansLogger.shared.log("QQ 我的喜欢旧接口成功 mapid=\(mapid)", level: .info)
+            let detailURL = "https://c.y.qq.com/qzone/fcgi-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(mapid)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+            if let detailJson = try? await get(detailURL, referer: "https://y.qq.com/", cookie: qqAuth.cookieHeader),
+               let cdlist = detailJson["cdlist"] as? [[String: Any]],
+               let rawSongs = cdlist.first?["songlist"] as? [[String: Any]] {
+                let songs = rawSongs.prefix(targetLimit).compactMap { song(from: Self.unwrapQQSong($0)) }
+                BeansLogger.shared.log("QQ 我的喜欢旧详情 mapid=\(mapid) cdlist=\(cdlist.count) rawSongs=\(rawSongs.count) parsedSongs=\(songs.count)", level: songs.isEmpty ? .warn : .info)
+                if !songs.isEmpty && (limit > 0 || rawSongs.count < pageSize) { return songs }
+            }
+        }
+
         for identity in identityCandidates {
+            try Task.checkCancellation()
             let favURL = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_musiclist_getmyfav.fcg?dirid=201&dirinfo=1&uin=\(identity)&loginUin=\(identity)&hostUin=0&g_tk=\(qqAuth.gtk)&format=json&utf8=1"
             for cookie in cookieCandidates {
-                guard let favJson = try? await get(favURL, referer: "https://y.qq.com/n/ryqq_v2/profile/create", cookie: cookie) else { continue }
+                try Task.checkCancellation()
+                guard let favJson = try? await get(favURL, referer: "https://y.qq.com/n/ryqq_v2/profile/create", cookie: cookie) else {
+                    try Task.checkCancellation()
+                    continue
+                }
                 let songs = Self.favoriteSongArray(from: favJson)
                     .prefix(targetLimit)
                     .compactMap { song(from: ($0["track_info"] as? [String: Any]) ?? $0) }
-                BeansLogger.shared.log("QQ 我的喜欢带身份接口 identity=\(identity) raw=\(Self.favoriteSongArray(from: favJson).count) parsed=\(songs.count)", level: songs.isEmpty ? .warn : .info)
+                BeansLogger.shared.log("QQ 我的喜欢带身份接口 identity=\(Self.maskedIdentity(identity)) raw=\(Self.favoriteSongArray(from: favJson).count) parsed=\(songs.count)", level: songs.isEmpty ? .warn : .info)
                 if !songs.isEmpty { return songs }
             }
         }
 
-        guard let mapid = await likedPlaylistID(qqAuth: qqAuth, cookies: cookieCandidates), mapid > 0 else {
+        try Task.checkCancellation()
+        guard let mapid = await likedPlaylistID(qqAuth: qqAuth, cookies: cookieCandidates), mapid > 1000 else {
+            try Task.checkCancellation()
             BeansLogger.shared.log("QQ 我的喜欢歌单解析失败：未找到真实歌单 ID", level: .error)
             return []
         }
         let fallbackLimit = limit > 0 ? limit : pageSize
         for cookie in cookieCandidates {
+            try Task.checkCancellation()
             let songs = try await playlistSongs(listID: mapid, preferredCookie: cookie, limit: fallbackLimit)
             BeansLogger.shared.log("QQ 我的喜欢最终详情 mapid=\(mapid) songs=\(songs.count)", level: songs.isEmpty ? .warn : .info)
             if !songs.isEmpty { return songs }
@@ -649,18 +671,20 @@ final class QQMusicAPI {
     private func likedPlaylistID(qqAuth: QQMusicAuth, cookies: [String]) async -> Int? {
         let favURL = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_musiclist_getmyfav.fcg?dirid=201&dirinfo=1&g_tk=\(qqAuth.gtk)&format=json&utf8=1"
         for cookie in cookies {
+            guard !Task.isCancelled else { return nil }
             guard let favJson = try? await get(favURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: cookie) else { continue }
-            if let id = Self.likedMapID(favJson), id > 0 { return id }
+            if let id = Self.likedMapID(favJson), id > 1000 { return id }
 
             let data = favJson["data"] as? [String: Any] ?? favJson
             if let first = (data["cdlist"] as? [[String: Any]])?.first {
                 let id = Self.integerValue(first["dissid"] ?? first["diss_id"])
-                if id > 0 { return id }
+                if id > 1000 { return id }
             }
         }
 
         let identities = qqAuth.playlistIdentityCandidates
         for identity in identities {
+            guard !Task.isCancelled else { return nil }
             let numericUin = Int(identity) ?? 0
             let payload: [String: Any] = [
                 "comm": [
@@ -682,27 +706,29 @@ final class QQMusicAPI {
                 ],
             ]
             for cookie in cookies {
+                guard !Task.isCancelled else { return nil }
                 guard let json = try? await musicu(payload, cookie: cookie, timeout: 15) else { continue }
                 for item in Self.playlistArray(from: json) {
                     let id = Self.integerValue(item["dissid"] ?? item["diss_id"] ?? item["tid"])
-                    if id > 0 { return id }
+                    if id > 1000 { return id }
                 }
             }
         }
         return nil
     }
 
-    /// fcg_musiclist_getmyfav 的 map 可能是标量、嵌套在 data 中，或是 {"201": 真实歌单 ID}。
+    /// fcg_musiclist_getmyfav 的 map 可能是标量、嵌套在 data 中，或是 {"201": 真实歌单 ID}；
+    /// 需过滤 {"songID": 1} 这种仅表示“已喜欢”的布尔值，真实歌单 disstid 均远大于 1000。
     private static func likedMapID(_ json: [String: Any]) -> Int? {
         let data = json["data"] as? [String: Any] ?? [:]
         for value in [json["map"], json["mapid"], json["id"], data["map"], data["mapid"], data["id"]] {
             if let dict = value as? [String: Any] {
                 let preferredID = integerValue(dict["201"])
-                if preferredID > 0 { return preferredID }
-                if let id = dict.values.lazy.map({ integerValue($0) }).first(where: { $0 > 0 }) { return id }
+                if preferredID > 1000 { return preferredID }
+                if let id = dict.values.lazy.map({ integerValue($0) }).first(where: { $0 > 1000 }) { return id }
             } else {
                 let id = integerValue(value)
-                if id > 0 { return id }
+                if id > 1000 { return id }
             }
         }
         return nil
@@ -1047,15 +1073,32 @@ final class QQMusicAPI {
         }
     }
 
+    /// 常见官方音频 CDN 域名列表，供 AVPlayer 单节点连接失败时同音质切节点重试。
+    static let qqAudioFallbackHosts: [String] = [
+        "isure.stream.qqmusic.qq.com",
+        "dl.stream.qqmusic.qq.com",
+        "ws.stream.qqmusic.qq.com",
+        "streamoc.music.tc.qq.com",
+    ]
+
+    /// 保留相同 vkey 与路径，切换到下一个未尝试的官方 CDN 域名（避免因单节点 -1004 直接降级音质）。
+    static func alternateCDNURL(for url: URL, excludingHosts: Set<String>) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let excluded = Set(excludingHosts.map { $0.lowercased() })
+        for host in qqAudioFallbackHosts where !excluded.contains(host.lowercased()) {
+            components.scheme = "https"
+            components.host = host
+            if let candidate = components.url {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     /// QQ 返回的 SIP 可能只包含当前分配到的节点。保留官方节点的同时补充
     /// 常见备用 CDN，避免会员地址只落到一个临时失效节点。
     private static func qqCDNBases(from sips: [String]) -> [String] {
-        let fallbacks = [
-            "https://isure.stream.qqmusic.qq.com/",
-            "https://dl.stream.qqmusic.qq.com/",
-            "https://ws.stream.qqmusic.qq.com/",
-            "https://streamoc.music.tc.qq.com/",
-        ]
+        let fallbacks = qqAudioFallbackHosts.map { "https://\($0)/" }
         var result: [String] = []
         var seen = Set<String>()
         for raw in sips + fallbacks {
@@ -1075,12 +1118,17 @@ final class QQMusicAPI {
         return result
     }
 
-    /// QQ 音乐歌词（LRC 文本）
+    /// QQ 音乐歌词（LRC 文本，带内存缓存避免视图重绘重复拉取）
     func lyric(songmid: String) async throws -> String? {
+        let cacheKey = songmid as NSString
+        if let cached = lyricCache.object(forKey: cacheKey) {
+            return cached as String
+        }
         guard let mid = songmid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
         let url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(mid)&format=json&nobase64=1&g_tk=5381"
         let json = try await get(url, referer: "https://y.qq.com/portal/player.html")
         guard let lyric = json["lyric"] as? String, !lyric.isEmpty else { return nil }
+        lyricCache.setObject(lyric as NSString, forKey: cacheKey)
         return lyric
     }
 
@@ -1389,9 +1437,14 @@ final class QQMusicAPI {
 
         // QQ/微信登录都尝试旧接口；部分微信态账号必须显式带 wxuin 才会返回歌单。
         for legacyUin in legacyUins {
+            try Task.checkCancellation()
             let createdURL = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostUin=0&hostuin=\(legacyUin)&sin=0&size=200&g_tk=\(qqAuth.gtk)&loginUin=\(legacyUin)&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
             for cookie in cookieCandidates {
-                guard let created = try? await get(createdURL, referer: "https://y.qq.com/portal/profile.html", cookie: cookie) else { continue }
+                try Task.checkCancellation()
+                guard let created = try? await get(createdURL, referer: "https://y.qq.com/portal/profile.html", cookie: cookie) else {
+                    try Task.checkCancellation()
+                    continue
+                }
                 let data = created["data"] as? [String: Any] ?? created
                 let disslist = (data["disslist"] as? [[String: Any]]) ?? (created["disslist"] as? [[String: Any]]) ?? []
                 if !disslist.isEmpty {
@@ -1404,9 +1457,14 @@ final class QQMusicAPI {
         }
 
         for legacyUin in legacyUins {
+            try Task.checkCancellation()
             let collectURL = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?ct=20&cid=205360956&userid=\(legacyUin)&reqtype=3&sin=0&ein=80&g_tk=\(qqAuth.gtk)"
             for cookie in cookieCandidates {
-                guard let collected = try? await get(collectURL, referer: "https://y.qq.com/portal/profile.html", cookie: cookie) else { continue }
+                try Task.checkCancellation()
+                guard let collected = try? await get(collectURL, referer: "https://y.qq.com/portal/profile.html", cookie: cookie) else {
+                    try Task.checkCancellation()
+                    continue
+                }
                 let data = collected["data"] as? [String: Any] ?? collected
                 let cdlist = (data["cdlist"] as? [[String: Any]]) ?? (collected["cdlist"] as? [[String: Any]]) ?? []
                 if !cdlist.isEmpty {
@@ -1419,13 +1477,16 @@ final class QQMusicAPI {
         }
 
         // 官方 App 接口按多个身份候选依次尝试，兼容 QQ 登录和微信网页登录。
-        // order：1=创建，2=收藏，3=我喜欢。空响应仍继续尝试下一个身份参数。
+        // order：1=创建，2=收藏，3=我喜欢。已拿到“我的喜欢”或创建/收藏均成功时跳过 order=3 避免无意义 500003 重试。
         let officialUins = (qqAuth.playlistIdentityCandidates + [requestUin, "0"]).reduce(into: [String]()) { result, value in
             if !result.contains(value) { result.append(value) }
         }
-        for (order, loaded) in [(1, createdLoaded), (2, collectedLoaded), (3, false)] {
+        let likedLoaded = seen.contains(Self.qqLikedPlaylistID) ||
+            playlists.contains(where: { $0.name == "我的喜欢" || $0.name == "我喜欢" })
+        for (order, loaded) in [(1, createdLoaded), (2, collectedLoaded), (3, likedLoaded || (createdLoaded && collectedLoaded))] {
             if loaded { continue }
             for officialUin in officialUins {
+                try Task.checkCancellation()
                 let numericUin = Int(officialUin) ?? 0
                 let payload: [String: Any] = [
                     "comm": [
@@ -1447,7 +1508,11 @@ final class QQMusicAPI {
                     ],
                 ]
                 for cookie in cookieCandidates {
-                    guard let json = try? await musicu(payload, cookie: cookie, timeout: 15) else { continue }
+                    try Task.checkCancellation()
+                    guard let json = try? await musicu(payload, cookie: cookie, timeout: 15) else {
+                        try Task.checkCancellation()
+                        continue
+                    }
                     let list = Self.playlistArray(from: json)
                     if !list.isEmpty {
                         list.forEach(append)
@@ -1458,8 +1523,9 @@ final class QQMusicAPI {
             }
         }
 
+        try Task.checkCancellation()
         if playlists.isEmpty {
-            BeansLogger.shared.log("QQ 歌单列表为空（uin=\(uin)，playlistUin=\(requestUin)），可能是微信 Cookie 未包含完整登录态或接口返回空", level: .error)
+            BeansLogger.shared.log("QQ 歌单列表为空（uin=\(Self.maskedIdentity(uin))，playlistUin=\(Self.maskedIdentity(requestUin))），可能是微信 Cookie 未包含完整登录态或接口返回空", level: .error)
         }
 
         // QQ 网页的 profile/create 只展示创建歌单，“我的喜欢”由 dirid=201 单独维护。
@@ -1860,32 +1926,50 @@ final class QQMusicAPI {
         return songs.first?.coverURL
     }
 
-    /// QQ 歌手热门歌曲（分页加载，避免接口单页最多返回 30 首）
+    /// QQ 歌手热门歌曲（现行 musicu GetSingerSongList 接口，替代已下线的 fcg_v8_singer_track_cp）
     func artistHotSongs(mid: String?, name: String, limit: Int = 120) async throws -> [Song] {
         guard let mid, !mid.isEmpty else { return [] }
         let targetCount = max(limit, 1)
-        let pageSize = min(targetCount, 30)
+        let pageSize = min(targetCount, 50)
         var songs: [Song] = []
         var seen = Set<String>()
         var begin = 0
+        let qqAuth = QQMusicAuth.shared
+        let cookie = qqAuth.isLoggedIn ? qqAuth.cookieHeader : ""
 
         while songs.count < targetCount {
-            let url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_track_cp.fcg?singer_mid=\(mid)&order=listen&begin=\(begin)&num=\(pageSize)&format=json"
-            guard let json = try? await get(url) else { break }
-            let data = json["data"] as? [String: Any] ?? [:]
-            let list = data["list"] as? [[String: Any]] ?? []
-            guard !list.isEmpty else { break }
+            try Task.checkCancellation()
+            let payload: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0],
+                "req_1": [
+                    "module": "music.musichallSong.SongListInter",
+                    "method": "GetSingerSongList",
+                    "param": [
+                        "singerMid": mid,
+                        "begin": begin,
+                        "num": pageSize,
+                        "order": 1,
+                    ],
+                ],
+            ]
+            guard let json = try? await musicu(payload, cookie: cookie, timeout: 12),
+                  let req = json["req_1"] as? [String: Any],
+                  let data = req["data"] as? [String: Any],
+                  let list = data["songList"] as? [[String: Any]],
+                  !list.isEmpty else {
+                try Task.checkCancellation()
+                break
+            }
 
             var added = 0
             for item in list {
-                let raw = (item["musicData"] as? [String: Any]) ?? item
+                let raw = (item["songInfo"] as? [String: Any]) ?? (item["musicData"] as? [String: Any]) ?? item
                 guard let parsed = song(from: raw), seen.insert(parsed.identityKey).inserted else { continue }
                 songs.append(parsed)
                 added += 1
                 if songs.count >= targetCount { break }
             }
 
-            // 某些接口异常时会重复返回同一页，避免陷入无限请求。
             guard added > 0 else { break }
             begin += list.count
             if list.count < pageSize { break }
@@ -1893,9 +1977,51 @@ final class QQMusicAPI {
         return Array(songs.prefix(targetCount))
     }
 
-    /// QQ 歌手专辑（fcg_v8_singer_album；接口异常时返回空）
+    /// QQ 歌手专辑（现行 musicu GetAlbumList 接口，必要时回退 fcg_v8_singer_album）
     func artistAlbums(mid: String?, name: String, limit: Int = 30) async throws -> [Album] {
         guard let mid, !mid.isEmpty else { return [] }
+        try Task.checkCancellation()
+        let qqAuth = QQMusicAuth.shared
+        let cookie = qqAuth.isLoggedIn ? qqAuth.cookieHeader : ""
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req_1": [
+                "module": "music.musichallAlbum.AlbumListServer",
+                "method": "GetAlbumList",
+                "param": [
+                    "singerMid": mid,
+                    "begin": 0,
+                    "num": max(limit, 1),
+                    "order": 0,
+                ],
+            ],
+        ]
+        if let json = try? await musicu(payload, cookie: cookie, timeout: 12),
+           let req = json["req_1"] as? [String: Any],
+           let data = req["data"] as? [String: Any],
+           let list = data["albumList"] as? [[String: Any]],
+           !list.isEmpty {
+            var albums: [Album] = []
+            for item in list {
+                let albumName = item["albumName"] as? String ?? ""
+                guard !albumName.isEmpty else { continue }
+                let albumMid = item["albumMid"] as? String ?? (item["albumMID"] as? String ?? "")
+                let pmid = item["pmid"] as? String ?? ""
+                let coverMid = !pmid.isEmpty ? pmid : (albumMid.isEmpty ? nil : albumMid)
+                let trackCount = item["totalNum"] as? Int
+                albums.append(Album(
+                    id: "qq-album-\(albumMid)-\(albumName)",
+                    name: albumName,
+                    artistName: (item["singerName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
+                    coverURL: Self.photoURL(coverMid),
+                    source: .qq,
+                    trackCount: (trackCount ?? 0) > 0 ? trackCount : nil
+                ))
+            }
+            if !albums.isEmpty { return albums }
+        }
+
+        try Task.checkCancellation()
         let url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_album.fcg?singer_mid=\(mid)&order=time&begin=0&num=\(limit)&format=json"
         guard let json = try? await get(url) else { return [] }
         let data = json["data"] as? [String: Any] ?? [:]
