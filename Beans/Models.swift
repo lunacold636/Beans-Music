@@ -219,6 +219,18 @@ struct Album: Identifiable, Hashable {
     }
 }
 
+/// QQ 音乐歌单类型（用于区分双向云端写操作权限）
+enum QQPlaylistKind: String, Codable, Hashable {
+    /// 我喜欢（dirid = 201，不可删除/取消收藏）
+    case liked
+    /// 当前账号自建歌单（支持删除歌单、增删歌曲）
+    case created
+    /// 当前账号收藏的他人歌单（支持取消收藏）
+    case collected
+    /// 外部发现/搜索歌单（支持收藏）
+    case discover
+}
+
 /// QQ 音乐歌单模型
 struct Playlist: Identifiable, Hashable, Codable {
     let id: Int
@@ -228,8 +240,21 @@ struct Playlist: Identifiable, Hashable, Codable {
     let creatorName: String
     let specialType: Int
     let source: SongSource
+    /// QQ 音乐自建歌单目录 ID（dirid，如 1/2/201；删除歌单与增删歌曲接口必需）
+    let qqDirID: Int?
+    /// QQ 音乐歌单归属类型（自建 / 收藏 / 我喜欢 / 外部发现）
+    let qqKind: QQPlaylistKind
 
-    init(id: Int, name: String, coverURL: URL?, trackCount: Int = 0, creatorName: String = "", source: SongSource = .qq) {
+    init(
+        id: Int,
+        name: String,
+        coverURL: URL?,
+        trackCount: Int = 0,
+        creatorName: String = "",
+        source: SongSource = .qq,
+        qqDirID: Int? = nil,
+        qqKind: QQPlaylistKind = .discover
+    ) {
         self.id = id
         self.name = name
         self.coverURL = coverURL
@@ -237,6 +262,31 @@ struct Playlist: Identifiable, Hashable, Codable {
         self.creatorName = creatorName
         self.specialType = 0
         self.source = source
+        self.qqDirID = qqDirID
+        self.qqKind = qqKind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, coverURL, trackCount, creatorName, specialType, source, qqDirID, qqKind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        coverURL = try c.decodeIfPresent(URL.self, forKey: .coverURL)
+        trackCount = try c.decodeIfPresent(Int.self, forKey: .trackCount) ?? 0
+        creatorName = try c.decodeIfPresent(String.self, forKey: .creatorName) ?? ""
+        specialType = try c.decodeIfPresent(Int.self, forKey: .specialType) ?? 0
+        source = try c.decodeIfPresent(SongSource.self, forKey: .source) ?? .qq
+        qqDirID = try c.decodeIfPresent(Int.self, forKey: .qqDirID)
+        if let savedKind = try c.decodeIfPresent(QQPlaylistKind.self, forKey: .qqKind) {
+            qqKind = savedKind
+        } else if id == -201 {
+            qqKind = .liked
+        } else {
+            qqKind = .discover
+        }
     }
 }
 

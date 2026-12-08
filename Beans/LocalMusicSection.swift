@@ -554,14 +554,17 @@ struct LocalSearchAddSheet: View {
 }
 
 
-// MARK: - 加入本地歌单（播放页入口：选择已创建的本地歌单，或新建并加入）
+// MARK: - 加入歌单（支持同步加入 QQ 音乐云端自建歌单与本地歌单）
 
 struct AddToLocalPlaylistSheet: View {
     @ObservedObject private var store = LocalLibraryStore.shared
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
     let song: Song
+    @State private var qqCreatedPlaylists: [Playlist] = []
+    @State private var loadingQQ = false
     @State private var showCreateField = false
     @State private var newName = ""
     @State private var message: String?
@@ -570,16 +573,59 @@ struct AddToLocalPlaylistSheet: View {
         let _ = theme.accent
         BeansNavigationStack {
             List {
+                if qqAuth.isLoggedIn {
+                    Section("QQ 音乐自建歌单（同步云端）") {
+                        if loadingQQ && qqCreatedPlaylists.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在同步歌单列表…")
+                                    .font(BeansFont.appFont(13))
+                                    .foregroundStyle(Color.beansComment)
+                            }
+                        } else if qqCreatedPlaylists.isEmpty {
+                            Text("暂无 QQ 自建歌单")
+                                .font(BeansFont.appFont(13))
+                                .foregroundStyle(Color.beansComment)
+                        } else {
+                            ForEach(qqCreatedPlaylists) { playlist in
+                                Button {
+                                    addSongToQQCloudPlaylist(playlist)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        CoverImage(url: playlist.coverURL, size: 40, cornerRadius: 10)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(playlist.name)
+                                                .font(BeansFont.appFont(15, .medium))
+                                                .foregroundStyle(Color.beansLabel)
+                                                .lineLimit(1)
+                                            Text(beansSongCountText(playlist.trackCount))
+                                                .font(BeansFont.appFont(11))
+                                                .foregroundStyle(Color.beansComment)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(Color.beansAmber)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if store.playlists.isEmpty {
-                    Text("还没有本地歌单，先创建一个吧")
-                        .foregroundStyle(Color.beansComment)
+                    Section("本地歌单") {
+                        Text("还没有本地歌单，可在下方新建")
+                            .font(BeansFont.appFont(13))
+                            .foregroundStyle(Color.beansComment)
+                    }
                 } else {
-                    Section("选择本地歌单") {
+                    Section("本地歌单") {
                         ForEach(store.playlists) { playlist in
                             Button {
                                 store.addSong(song, to: playlist.id)
                                 BeansHaptics.success()
-                                ToastCenter.shared.show("已加入「\(playlist.name)」")
+                                ToastCenter.shared.show("已加入本地歌单「\(playlist.name)」")
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
@@ -627,7 +673,7 @@ struct AddToLocalPlaylistSheet: View {
                         Button {
                             showCreateField = true
                         } label: {
-                            Label("新建歌单并加入", systemImage: "plus.circle")
+                            Label("新建本地歌单并加入", systemImage: "plus.circle")
                         }
                     }
                 }
@@ -640,7 +686,7 @@ struct AddToLocalPlaylistSheet: View {
                     }
                 }
             }
-            .navigationTitle("加入本地歌单")
+            .navigationTitle("添加到歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -649,11 +695,45 @@ struct AddToLocalPlaylistSheet: View {
             }
         }
         .modifier(BeansSheetModifier(detents: [.medium, .large], dragIndicator: true))
-        .onAppear {
-            if store.playlists.isEmpty {
-                ToastCenter.shared.show(store.addToDefaultFavorites(song))
-                BeansHaptics.success()
-                dismiss()
+        .task {
+            await loadQQCreatedPlaylists()
+        }
+    }
+
+    private func loadQQCreatedPlaylists() async {
+        guard qqAuth.isLoggedIn else { return }
+        let accountID = qqAuth.rawUin.isEmpty ? qqAuth.playlistUin : qqAuth.rawUin
+        if let cached = SyncedPlaylistCache.shared.cachedPlaylists(source: .qq, accountID: accountID) {
+            let filtered = cached.playlists.filter { $0.qqKind == .created && ($0.qqDirID ?? 0) > 0 }
+            if !filtered.isEmpty {
+                qqCreatedPlaylists = filtered
+                return
+            }
+        }
+        loadingQQ = true
+        defer { loadingQQ = false }
+        let all = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
+        qqCreatedPlaylists = all.filter { $0.qqKind == .created && ($0.qqDirID ?? 0) > 0 }
+    }
+
+    private func addSongToQQCloudPlaylist(_ playlist: Playlist) {
+        guard let dirid = playlist.qqDirID, dirid > 0 else {
+            ToastCenter.shared.show("未获取到云端歌单 ID")
+            return
+        }
+        Task {
+            do {
+                let ok = try await QQMusicAPI.shared.addSongsToPlaylist(dirid: dirid, tid: playlist.id, songs: [song])
+                if ok {
+                    BeansHaptics.success()
+                    ToastCenter.shared.show("已同步加入 QQ 歌单「\(playlist.name)」")
+                    NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                    dismiss()
+                } else {
+                    ToastCenter.shared.show("云端添加失败，请检查 QQ 音乐登录态")
+                }
+            } catch {
+                ToastCenter.shared.show("添加失败：\(error.localizedDescription)")
             }
         }
     }

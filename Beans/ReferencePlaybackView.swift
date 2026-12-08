@@ -171,7 +171,7 @@ struct ReferencePlaybackView: View {
             Button {
                 onAddToLocalPlaylist()
             } label: {
-                Label("添加到本地歌单", systemImage: "text.badge.plus")
+                Label("添加到歌单", systemImage: "text.badge.plus")
             }
             Button {
                 onSleepTimer()
@@ -345,7 +345,7 @@ struct ReferencePlaybackView: View {
                 }
                 Menu {
                     Button("定时关闭", action: onSleepTimer)
-                    Button("添加到本地歌单", action: onAddToLocalPlaylist)
+                    Button("添加到歌单", action: onAddToLocalPlaylist)
                     if downloadFeatureUnlocked {
                         Button("下载歌曲", action: onDownload)
                     }

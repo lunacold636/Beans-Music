@@ -23,6 +23,8 @@ final class QQMusicAuth: ObservableObject {
     private let keychainAccount = "qqmusic.cookies.v1"
     private let nickKey = "beans.qqmusic.nickname.v1"
     private let vipKey = "beans.qqmusic.vip.v1"
+    private let euinKey = "beans.qqmusic.euin.v1"
+    private var _encryptUin = ""
     private let session: URLSession
     private let redirectBlocker = NoRedirectDelegate()
 
@@ -81,6 +83,7 @@ final class QQMusicAuth: ObservableObject {
         }
         if !loadedCookies.isEmpty {
             _cookies = loadedCookies
+            _encryptUin = defaults.string(forKey: euinKey) ?? loadedCookies["euin"] ?? ""
             let savedNickname = defaults.string(forKey: nickKey) ?? ""
             let rawVIP = defaults.string(forKey: vipKey)
             let savedVIPBadge = (rawVIP?.isEmpty == false) ? rawVIP : nil
@@ -246,13 +249,38 @@ final class QQMusicAuth: ObservableObject {
         return pairs.joined(separator: "; ")
     }
 
+    /// 加密 UIN（encrypt_uin，收藏/取消收藏歌单等 musicu 写接口使用）
+    var encryptUin: String {
+        stateLock.lock()
+        let current = _encryptUin
+        let cookieFallback = _cookies["euin"] ?? ""
+        stateLock.unlock()
+        return !current.isEmpty ? current : cookieFallback
+    }
+
+    func updateEncryptUin(_ value: String?) {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return }
+        stateLock.lock()
+        let changed = _encryptUin != trimmed
+        if changed { _encryptUin = trimmed }
+        stateLock.unlock()
+        if changed {
+            defaults.set(trimmed, forKey: euinKey)
+        }
+    }
+
     func logout() {
         setCookies([:])
         qrsig = ""
+        stateLock.lock()
+        _encryptUin = ""
+        stateLock.unlock()
         deleteCookiesFromKeychain()
         defaults.removeObject(forKey: cookieKey)
         defaults.removeObject(forKey: nickKey)
         defaults.removeObject(forKey: vipKey)
+        defaults.removeObject(forKey: euinKey)
         updatePublishedState {
             self.isLoggedIn = false
             self.nickname = ""

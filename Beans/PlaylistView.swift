@@ -19,8 +19,22 @@ struct PlaylistView: View {
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var sortMode: PlaylistSortMode = .original
+    @State private var isCollectedState: Bool = false
+    @State private var collectInFlight = false
     @AppStorage("beans.homeHeaderHideSort") private var hideSortButton = true
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
+
+    private var canRemoveCloudSongs: Bool {
+        guard QQMusicAuth.shared.isLoggedIn else { return false }
+        if playlist.qqKind == .liked || playlist.id == QQMusicAPI.qqLikedPlaylistID { return true }
+        return playlist.qqKind == .created && (playlist.qqDirID ?? 0) > 0
+    }
+
+    private var canToggleCollect: Bool {
+        QQMusicAuth.shared.isLoggedIn
+            && playlist.id > 0
+            && (playlist.qqKind == .discover || playlist.qqKind == .collected)
+    }
 
     private var isNativeClean: Bool {
         BeansUIStyle(rawValue: uiStyleRaw) == .nativeClean
@@ -52,6 +66,18 @@ struct PlaylistView: View {
                                 SongCell(song: song, glassRow: true, playbackContext: displayedTracks, playbackIndex: index) {
                                     player.play(songs: displayedTracks, startAt: index)
                                 }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    if canRemoveCloudSongs {
+                                        Button(role: .destructive) {
+                                            removeTrackFromCloud(song)
+                                        } label: {
+                                            Label(
+                                                playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
+                                                systemImage: "trash"
+                                            )
+                                        }
+                                    }
+                                }
                                 .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
@@ -60,11 +86,17 @@ struct PlaylistView: View {
                     }
                     .beansScrollContentBackgroundHidden()
                     .listStyle(.plain)
+                    .refreshable {
+                        await load(force: true)
+                    }
                 }
             }
             }
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            isCollectedState = (playlist.qqKind == .collected)
+        }
         .task { await load() }
     }
 
@@ -96,6 +128,15 @@ struct PlaylistView: View {
                     if !displayedTracks.isEmpty {
                         player.play(songs: displayedTracks, startAt: Int.random(in: 0..<displayedTracks.count))
                     }
+                }
+                if canToggleCollect {
+                    GlassButton(
+                        title: isCollectedState ? "已收藏" : "收藏",
+                        systemName: isCollectedState ? "heart.fill" : "heart"
+                    ) {
+                        toggleCollectPlaylist()
+                    }
+                    .disabled(collectInFlight)
                 }
             }
             HStack(spacing: 10) {
@@ -196,6 +237,54 @@ struct PlaylistView: View {
             }
             BeansLogger.shared.log("歌单页面加载失败 source=\(playlist.source.rawValue) id=\(playlist.id) name=\(playlist.name) error=\(error.localizedDescription)", level: .error)
             loading = false
+        }
+    }
+
+    private func toggleCollectPlaylist() {
+        guard !collectInFlight else { return }
+        let targetState = !isCollectedState
+        collectInFlight = true
+        Task {
+            defer { collectInFlight = false }
+            do {
+                let ok = try await QQMusicAPI.shared.setPlaylistCollected(dissid: playlist.id, collected: targetState)
+                if ok {
+                    isCollectedState = targetState
+                    BeansHaptics.success()
+                    ToastCenter.shared.show(targetState ? "已收藏到 QQ 音乐歌单" : "已取消收藏该歌单")
+                    NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                } else {
+                    ToastCenter.shared.show("同步失败，请检查 QQ 音乐登录态")
+                }
+            } catch {
+                ToastCenter.shared.show("操作失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func removeTrackFromCloud(_ song: Song) {
+        Task {
+            let ok: Bool
+            if playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked {
+                ok = await favorites.toggle(song)
+            } else if let dirid = playlist.qqDirID, dirid > 0 {
+                ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: dirid, tid: playlist.id, songs: [song])) ?? false
+            } else {
+                ok = false
+            }
+            if ok {
+                BeansHaptics.success()
+                tracks.removeAll { $0.identityKey == song.identityKey }
+                SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                ToastCenter.shared.show(
+                    playlist.id == QQMusicAPI.qqLikedPlaylistID
+                        ? "已取消喜欢「\(song.name)」"
+                        : "已从云端歌单移除「\(song.name)」"
+                )
+                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+            } else {
+                ToastCenter.shared.show("云端移除失败，请稍后重试")
+            }
         }
     }
 }
