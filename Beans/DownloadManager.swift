@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 typealias DownloadQuality = BeansAudioQuality
@@ -11,13 +12,25 @@ struct DownloadResult {
 
 /// 歌曲下载（纯 QQ 音乐官方源）：持久化保存到本机 `Documents/Downloads/`（不受缓存淘汰影响），支持随时离线播放与导出。
 @MainActor
-final class DownloadManager {
+final class DownloadManager: ObservableObject {
     static let shared = DownloadManager()
+
+    @Published private(set) var inFlightKeys: Set<String> = []
 
     private init() {}
 
+    func isDownloading(_ song: Song) -> Bool {
+        inFlightKeys.contains(song.identityKey)
+    }
+
     @discardableResult
     func download(song: Song, quality: DownloadQuality) async -> Result<DownloadResult, Error> {
+        let key = song.identityKey
+        guard inFlightKeys.insert(key).inserted else {
+            BeansLogger.shared.log("下载已在进行中，忽略重复请求：\(song.name)", level: .debug)
+            return .failure(BeansAPIError.unknown("正在下载中，请稍候"))
+        }
+        defer { inFlightKeys.remove(key) }
         // 1) 若已持久化下载同音质或更高音质，直接复用
         if let existing = DownloadedSongsStore.shared.match(song),
            let existingURL = DownloadedSongsStore.shared.fileURL(for: existing),
@@ -70,7 +83,7 @@ final class DownloadManager {
                     lastError = BeansAPIError.unknown("下载失败（HTTP \(http.statusCode)）")
                     continue
                 }
-                guard isUsableAudioFile(at: downloaded, response: response) else {
+                guard AudioFileValidator.isUsableAudioFile(at: downloaded, response: response) else {
                     lastError = BeansAPIError.unknown("返回内容不是有效音频")
                     try? FileManager.default.removeItem(at: downloaded)
                     continue
@@ -150,23 +163,5 @@ final class DownloadManager {
         let urlExtension = url.pathExtension.lowercased()
         if knownExtensions.contains(urlExtension) { return urlExtension }
         return quality.defaultFileExtension
-    }
-
-    private func isUsableAudioFile(at url: URL, response: URLResponse) -> Bool {
-        if let mimeType = response.mimeType?.lowercased(),
-           mimeType.contains("text/") || mimeType.contains("json") || mimeType.contains("html") {
-            return false
-        }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let fileSize = attributes[.size] as? NSNumber,
-              fileSize.int64Value > 1024 else {
-            return false
-        }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return true }
-        defer { try? handle.close() }
-        let prefix = (try? handle.read(upToCount: 64)) ?? Data()
-        guard !prefix.isEmpty else { return false }
-        let text = String(data: prefix, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return !text.hasPrefix("{") && !text.hasPrefix("[") && !text.hasPrefix("<html") && !text.hasPrefix("<!doctype")
     }
 }

@@ -89,7 +89,7 @@ struct QQWebLoginPanel: View {
         message = "✓ QQ 音乐登录成功"
         BeansHaptics.success()
         ToastCenter.shared.show("QQ 音乐登录成功")
-        Task { await FavoritesStore.shared.syncQQFromCloud() }
+        Task { await FavoritesStore.shared.syncQQFromCloud(force: true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             onSuccess()
         }
@@ -195,11 +195,12 @@ struct QQCookieImportPanel: View {
             message = "Cookie 格式或登录态无效，请确认已完整复制"
             return
         }
-        auth.importCookies(dict, nickname: nil)
+        let refreshMeta = QQMusicAuth.parseRefreshMeta(cookieText)
+        auth.importCookies(dict, nickname: nil, refreshMeta: refreshMeta)
         message = "✓ QQ 音乐登录成功"
         BeansHaptics.success()
         ToastCenter.shared.show("QQ 音乐登录成功")
-        Task { await FavoritesStore.shared.syncQQFromCloud() }
+        Task { await FavoritesStore.shared.syncQQFromCloud(force: true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             onSuccess()
         }

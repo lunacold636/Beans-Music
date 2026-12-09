@@ -73,8 +73,6 @@ struct SearchView: View {
     @State private var albumHasMore = true
     @State private var loadingMoreAlbums = false
 
-    @State private var hotWords: [String] = []
-    @State private var hotLoaded = false
     @State private var searching = false
     @State private var errorMessage: String?
     @State private var showAddToPlaylist: Song?
@@ -109,11 +107,6 @@ struct SearchView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        .task {
-            guard !hotLoaded else { return }
-            hotLoaded = true
-            await loadHotWords()
         }
         .onChange(of: keyword) { newValue in
             debounceTask?.cancel()
@@ -286,46 +279,13 @@ struct SearchView: View {
         .padding(.bottom, 6)
     }
 
-    // MARK: - 热门搜索与历史
-
-    private let hotRankColors: [[Color]] = [
-        [Color(red: 1.0, green: 0.35, blue: 0.30), Color(red: 0.95, green: 0.15, blue: 0.25)],
-        [Color(red: 1.0, green: 0.58, blue: 0.20), Color(red: 0.95, green: 0.38, blue: 0.12)],
-        [Color(red: 0.98, green: 0.78, blue: 0.22), Color(red: 0.90, green: 0.55, blue: 0.12)],
-    ]
-    private let hotRankIcons = ["flame.fill", "star.fill", "bolt.fill"]
+    // MARK: - 搜索历史
 
     private var hotSection: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 SearchHistorySection { word in
                     searchBy(word)
-                }
-
-                if !hotWords.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "flame.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Color.beansAmber)
-                            Text("热门搜索")
-                                .font(BeansFont.appFont(16, .bold))
-                                .foregroundStyle(Color.beansLabel)
-                        }
-                        if #available(iOS 16, *) {
-                            FlowLayout(spacing: 10) {
-                                ForEach(Array(hotWords.prefix(16).enumerated()), id: \.offset) { index, word in
-                                    hotTag(word: word, index: index)
-                                }
-                            }
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
-                                ForEach(Array(hotWords.prefix(16).enumerated()), id: \.offset) { index, word in
-                                    hotTag(word: word, index: index)
-                                }
-                            }
-                        }
-                    }
                 }
             }
             .padding(.horizontal, 20)
@@ -334,47 +294,6 @@ struct SearchView: View {
         }
         .beansScrollIndicatorsHidden()
         .beansScrollDismissesKeyboard()
-    }
-
-    private func hotTag(word: String, index: Int) -> some View {
-        let top3 = index < 3
-        return Button {
-            searchBy(word)
-        } label: {
-            HStack(spacing: 6) {
-                if top3 {
-                    ZStack {
-                        Circle()
-                            .fill(LinearGradient(colors: hotRankColors[index], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 24, height: 24)
-                            .shadow(color: hotRankColors[index][0].opacity(0.6), radius: 6, y: 2)
-                            .overlay {
-                                Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1)
-                            }
-                        Image(systemName: hotRankIcons[index])
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                } else {
-                    Text("\(index + 1)")
-                        .font(BeansFont.appFont(11, .bold, .rounded))
-                        .foregroundStyle(Color.beansComment)
-                        .frame(width: 18, height: 18)
-                }
-                Text(word)
-                    .font(BeansFont.appFont(top3 ? 15 : 14, top3 ? .bold : .medium))
-                    .foregroundStyle(top3 ? Color.beansLabel : Color.beansComment)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background { BeansGlass(shape: Capsule()) }
-            .overlay {
-                if top3 {
-                    Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
-                }
-            }
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.92))
     }
 
     // MARK: - 结果区（支持无限下拉分页加载）
@@ -683,12 +602,6 @@ struct SearchView: View {
         Task { await startSearch(name) }
     }
 
-    private func loadHotWords() async {
-        if let words = try? await QQMusicAPI.shared.hotKeys() {
-            hotWords = words
-        }
-    }
-
     private func startSearch(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -923,8 +836,24 @@ struct AlbumDetailView: View {
             }
             .navigationTitle(album.name)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
         }
         .task { await load() }
+    }
+
+    private var resolvedAlbumMid: String? {
+        let raw = album.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.hasPrefix("qq-album-name-") else { return nil }
+        if raw.hasPrefix("qq-album-") {
+            let rest = String(raw.dropFirst("qq-album-".count))
+            let mid = rest.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
+            return (mid.count >= 8 && Int(mid) == nil) ? mid : nil
+        }
+        return raw
     }
 
     private func load() async {
@@ -942,12 +871,20 @@ struct AlbumDetailView: View {
             if tracks.isEmpty { isLoading = true }
             errorMessage = nil
         }
-        let result = await searchFallbackSongs(
-            queries: [albumSearchQuery, album.name],
-            search: { query in
-                (try? await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
-            }
-        )
+        var result: [Song] = []
+        if let mid = resolvedAlbumMid,
+           let official = try? await QQMusicAPI.shared.albumSongs(albumMid: mid, limit: 100),
+           !official.isEmpty {
+            result = official
+        }
+        if result.isEmpty {
+            result = await searchFallbackSongs(
+                queries: [albumSearchQuery, album.name],
+                search: { query in
+                    (try? await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
+                }
+            )
+        }
         if !result.isEmpty {
             cache.save(result, for: cacheKey)
         }

@@ -1,6 +1,32 @@
 import Foundation
 import Network
 
+/// 音频下载/缓存文件通用有效性校验（过滤 HTML/JSON 错误页与过小文件）。
+enum AudioFileValidator {
+    static func isUsableAudioFile(at url: URL, response: URLResponse, minBytes: Int64 = 1024) -> Bool {
+        if let mimeType = response.mimeType?.lowercased(),
+           mimeType.contains("text/") || mimeType.contains("json") || mimeType.contains("html") {
+            return false
+        }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileSize = attributes[.size] as? NSNumber,
+              fileSize.int64Value > minBytes else {
+            return false
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return true }
+        defer { try? handle.close() }
+        let prefix = (try? handle.read(upToCount: 64)) ?? Data()
+        guard !prefix.isEmpty else { return false }
+        let text = String(data: prefix, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return !text.hasPrefix("{")
+            && !text.hasPrefix("[")
+            && !text.hasPrefix("<html")
+            && !text.hasPrefix("<!doctype")
+    }
+}
+
 /// 本地音频磁盘缓存（LRU + 音质隔离 + 仅 Wi-Fi 可选 + 后台扫盘）：
 /// - 缓存文件名包含 QQ 音质档位（如 `F000` / `M800` / `M500`），调高音质不会误命中旧低音质 MP3；
 /// - 命中缓存时直接返回本地 `file://` 给 AVPlayer 秒播，不走网络与 vkey 接口；
@@ -168,18 +194,11 @@ final class AudioCacheManager: ObservableObject {
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     return
                 }
+                guard AudioFileValidator.isUsableAudioFile(at: tempURL, response: response, minBytes: 32 * 1024) else {
+                    return
+                }
                 let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
                 let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                guard size > 32 * 1024 else { return }
-
-                if let handle = try? FileHandle(forReadingFrom: tempURL) {
-                    let head = (try? handle.read(upToCount: 64)) ?? Data()
-                    try? handle.close()
-                    if let prefix = String(data: head, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                       prefix.hasPrefix("{") || prefix.hasPrefix("<html") || prefix.hasPrefix("<!doctype") {
-                        return
-                    }
-                }
 
                 let ext = Self.inferExtension(url: remoteURL, response: response)
                 try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)

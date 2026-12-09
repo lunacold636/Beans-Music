@@ -79,15 +79,17 @@ jobs:
 
       - name: Package IPA
         run: |
+          IPA_NAME="Beans-v${VERSION_LABEL}-build${BUILD_NUMBER}-unsigned.ipa"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Beans.app Payload/
-          ditto -c -k --sequesterRsrc --keepParent Payload Beans-unsigned.ipa
+          ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Beans-unsigned-ipa
-          path: Beans-unsigned.ipa
+          path: ${{ env.IPA_NAME }}
 
       - name: Build release notes from CHANGELOG
         run: |
@@ -112,7 +114,7 @@ jobs:
           tag_name: ${{ env.VERSION_TAG }}
           name: Beans Music ${{ env.VERSION_LABEL }}
           body_path: release_body.md
-          files: Beans-unsigned.ipa
+          files: ${{ env.IPA_NAME }}
           update_release_body: true
           update_release_name: true
           update_release_assets: true

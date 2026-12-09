@@ -208,14 +208,24 @@ struct Album: Identifiable, Hashable {
     let coverURL: URL?
     let source: SongSource
     var trackCount: Int?
+    var publishDate: String?
 
-    init(id: String, name: String, artistName: String, coverURL: URL?, source: SongSource = .qq, trackCount: Int? = nil) {
+    init(
+        id: String,
+        name: String,
+        artistName: String,
+        coverURL: URL?,
+        source: SongSource = .qq,
+        trackCount: Int? = nil,
+        publishDate: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.artistName = artistName
         self.coverURL = coverURL
         self.source = source
         self.trackCount = trackCount
+        self.publishDate = publishDate
     }
 }
 
@@ -332,10 +342,16 @@ enum LyricParser {
         var lines = parseCore(raw, offset: declaredOffsetSeconds(in: raw))
         if let translationRaw, !translationRaw.isEmpty {
             let trans = parseCore(translationRaw, offset: declaredOffsetSeconds(in: translationRaw))
-                .filter { !$0.text.isEmpty }
+                .filter { line in
+                    let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty
+                        && trimmed != "//"
+                        && trimmed != "/"
+                        && !trimmed.contains("享有本翻译作品的著作权")
+                }
             if !trans.isEmpty {
                 for i in lines.indices {
-                    if let matched = nearestTranslation(for: lines[i].time, in: trans, tolerance: 0.15) {
+                    if let matched = nearestTranslation(for: lines[i].time, in: trans, tolerance: 0.25) {
                         lines[i].translation = matched
                     }
                 }

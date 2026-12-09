@@ -181,21 +181,8 @@ struct BeansGlass<S: Shape>: View {
 
     var body: some View {
         if isLiquid {
-            #if compiler(>=6.2)
-            if #available(iOS 26, *) {
-                GlassEffectContainer {
-                    shape
-                        .fill(.clear)
-                        .glassEffect(.clear, in: shape)
-                }
-            } else {
-                shape
-                    .fill(.ultraThinMaterial)
-            }
-            #else
             shape
                 .fill(.ultraThinMaterial)
-            #endif
         } else {
             switch uiStyle {
             case .clear, .liquid:
@@ -257,28 +244,11 @@ struct GlassCard<Content: View>: View {
 
     var body: some View {
         if isLiquid {
-            #if compiler(>=6.2)
-            if #available(iOS 26, *) {
-                GlassEffectContainer {
-                    content()
-                        .padding(resolvedPadding)
-                        .glassEffect(.clear, in: .rect(cornerRadius: resolvedCornerRadius))
-                }
-                .beansCardShadow(radius: 9, y: 3)
-            } else {
-                content()
-                    .padding(resolvedPadding)
-                    .background(RoundedRectangle(cornerRadius: resolvedCornerRadius, style: .continuous).fill(.ultraThinMaterial))
-                    .clipShape(RoundedRectangle(cornerRadius: resolvedCornerRadius, style: .continuous))
-                    .beansCardShadow(radius: 9, y: 3)
-            }
-            #else
             content()
                 .padding(resolvedPadding)
                 .background(RoundedRectangle(cornerRadius: resolvedCornerRadius, style: .continuous).fill(.ultraThinMaterial))
                 .clipShape(RoundedRectangle(cornerRadius: resolvedCornerRadius, style: .continuous))
                 .beansCardShadow(radius: 9, y: 3)
-            #endif
         } else {
             content()
                 .padding(resolvedPadding)
@@ -490,6 +460,70 @@ private struct BeansDetailMiniPlayerModifier: ViewModifier {
 
 // MARK: - 封面图
 
+private enum RemoteCoverCache {
+    static let memory: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 400
+        return cache
+    }()
+
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 256 * 1024 * 1024
+        )
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 15
+        config.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: config)
+    }()
+
+    static func cachedImage(for url: URL?) -> UIImage? {
+        guard let url else { return nil }
+        return memory.object(forKey: url as NSURL)
+    }
+
+    static func loadImage(from url: URL) async -> UIImage? {
+        if let cached = memory.object(forKey: url as NSURL) {
+            return cached
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .returnCacheDataElseLoad
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+
+        for attempt in 0..<2 {
+            if Task.isCancelled { return nil }
+            do {
+                let (data, response) = try await session.data(for: request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    if attempt == 0 {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        continue
+                    }
+                    return nil
+                }
+                if let image = UIImage(data: data) {
+                    memory.setObject(image, forKey: url as NSURL)
+                    return image
+                }
+                return nil
+            } catch {
+                if (error as? URLError)?.code == .cancelled || Task.isCancelled {
+                    return nil
+                }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+                return nil
+            }
+        }
+        return nil
+    }
+}
+
 struct CoverImage: View {
     let url: URL?
     var size: CGFloat
@@ -497,39 +531,56 @@ struct CoverImage: View {
     /// 封面未加载时的提示文字（播放器大封面用：等待开始播放）；nil 显示中性图标
     var emptyHint: String? = nil
 
-    // 布局尺寸完全由外层固定容器决定；AsyncImage 只放在 overlay 中渲染，
+    @State private var loadedImage: UIImage?
+    @State private var isLoading = false
+
+    // 布局尺寸完全由外层固定容器决定；图片只放在 overlay 中渲染，
     // 图片加载完成与否都不会改变任何布局尺寸（根治"封面加载后错乱"）。
     var body: some View {
+        let displayImage = loadedImage ?? RemoteCoverCache.cachedImage(for: url)
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(Color.beansGlassFill)
             .frame(width: size, height: size)
             .overlay {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
+                Group {
+                    if let displayImage {
+                        Image(uiImage: displayImage)
+                            .resizable()
+                            .scaledToFill()
                             .frame(width: size, height: size)
                             .clipped()
-                    case .failure:
+                    } else if url == nil || !isLoading {
                         placeholderIcon
-                    case .empty:
-                        if url == nil {
-                            // 封面地址为空时：直接显示占位图标，避免一直转圈
+                    } else {
+                        ZStack {
                             placeholderIcon
-                        } else {
-                            ZStack {
-                                placeholderIcon
-                                ProgressView().tint(Color.beansAmber)
-                            }
+                            ProgressView().tint(Color.beansAmber)
                         }
-                    @unknown default:
-                        placeholderIcon
                     }
                 }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: url) {
+                guard let url else {
+                    loadedImage = nil
+                    isLoading = false
+                    return
+                }
+                if let cached = RemoteCoverCache.cachedImage(for: url) {
+                    loadedImage = cached
+                    isLoading = false
+                    return
+                }
+                loadedImage = nil
+                isLoading = true
+                let image = await RemoteCoverCache.loadImage(from: url)
+                if !Task.isCancelled {
+                    loadedImage = image
+                    isLoading = false
+                }
+            }
     }
 
     private var placeholderIcon: some View {

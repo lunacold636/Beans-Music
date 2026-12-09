@@ -14,7 +14,6 @@ struct PlayerView: View {
     @State private var showQueue = false
     @State private var showSleepTimer = false
     @State private var showComments = false
-    @State private var showDownloadPicker = false
     @State private var shareFile: ShareFileItem?
     @State private var sharedFileURL: URL?
     @State private var showAddToLocalPlaylist = false
@@ -22,6 +21,7 @@ struct PlayerView: View {
     @State private var showArtistHome = false
     @State private var pickedArtistName = ""
     @State private var showArtistPicker = false
+    @State private var selectedAlbum: Album?
     @State private var favoriteInFlight = false
 
     @AppStorage("beans.playerLayoutMode") private var layoutMode = false
@@ -37,10 +37,6 @@ struct PlayerView: View {
     @AppStorage("beans.appleMusic.showLyricPreview") private var appleShowLyricPreview = true
 
     private var song: Song? { player.currentSong }
-
-    private var downloadQualityOptions: [DownloadQuality] {
-        DownloadQuality.allCases
-    }
 
     private var palette: CoverPalette {
         CoverPalette.fallback(colorScheme: colorScheme)
@@ -103,8 +99,19 @@ struct PlayerView: View {
                         onAddToLocalPlaylist: {
                             showAddToLocalPlaylist = true
                         },
-                        onDownload: {
-                            showDownloadPicker = true
+                        onDownloadQuality: { quality in
+                            Task { await downloadCurrent(quality) }
+                        },
+                        onDeleteDownloaded: { record in
+                            DownloadedSongsStore.shared.delete(record)
+                            BeansHaptics.tap()
+                            ToastCenter.shared.show("已删除本地文件")
+                        },
+                        onViewArtist: {
+                            openArtistAction()
+                        },
+                        onViewAlbum: {
+                            openAlbumAction()
                         },
                         onPlayerSettings: {
                             openPlayerSettings()
@@ -173,23 +180,20 @@ struct PlayerView: View {
                     .environmentObject(player)
             }
         }
-        .confirmationDialog("选择歌手", isPresented: $showArtistPicker, titleVisibility: .visible) {
-            ForEach(Array(artistNames.enumerated()), id: \.offset) { _, name in
-                Button(name) {
-                    pickedArtistName = name
-                    BeansHaptics.tap()
+        .sheet(isPresented: $showArtistPicker) {
+            ArtistPickerSheet(artists: artistNames) { name in
+                pickedArtistName = name
+                showArtistPicker = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     showArtistHome = true
                 }
             }
-            Button("取消", role: .cancel) {}
+            .environmentObject(theme)
         }
-        .confirmationDialog("下载《\(song?.name ?? "当前歌曲")》", isPresented: $showDownloadPicker, titleVisibility: .visible) {
-            ForEach(downloadQualityOptions) { quality in
-                Button(quality.displayName) {
-                    Task { await downloadCurrent(quality) }
-                }
-            }
-            Button("取消", role: .cancel) {}
+        .sheet(item: $selectedAlbum) { album in
+            AlbumDetailView(album: album)
+                .environmentObject(player)
+                .environmentObject(theme)
         }
         .overlay(alignment: .bottom) {
             ToastView(center: ToastCenter.shared)
@@ -416,6 +420,10 @@ struct PlayerView: View {
 
     private func downloadCurrent(_ quality: DownloadQuality) async {
         guard let song else { return }
+        guard !DownloadManager.shared.isDownloading(song) else {
+            ToastCenter.shared.show("正在下载：\(song.name)")
+            return
+        }
         UserDefaults.standard.set(quality.rawValue, forKey: BeansAudioQuality.downloadStorageKey)
         BeansHaptics.medium()
         ToastCenter.shared.show("开始下载：\(song.name)（\(quality.displayName)）")
@@ -450,11 +458,56 @@ struct PlayerView: View {
 
     private var artistNames: [String] {
         guard let artists = song?.artists else { return [] }
-        return artists
+        let normalized = artists
             .replacingOccurrences(of: " / ", with: "/")
+            .replacingOccurrences(of: "、", with: "/")
+            .replacingOccurrences(of: "，", with: "/")
+            .replacingOccurrences(of: ", ", with: "/")
+        var seen = Set<String>()
+        return normalized
             .split(separator: "/")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).description }
-            .filter { !$0.isEmpty }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    private func openArtistAction() {
+        let names = artistNames
+        guard !names.isEmpty else {
+            ToastCenter.shared.show("当前歌曲暂无歌手信息")
+            return
+        }
+        if names.count == 1 {
+            pickedArtistName = names[0]
+            showArtistHome = true
+        } else {
+            showArtistPicker = true
+        }
+    }
+
+    private func openAlbumAction() {
+        guard let song else { return }
+        if let mid = song.qqAlbumMid, !mid.isEmpty {
+            let albumName = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            selectedAlbum = Album(
+                id: mid,
+                name: albumName.isEmpty ? song.name : albumName,
+                artistName: song.artists,
+                coverURL: song.coverURL,
+                source: .qq
+            )
+            return
+        }
+        Task {
+            if let resolved = await QQMusicAPI.shared.resolveAlbum(for: song) {
+                await MainActor.run {
+                    selectedAlbum = resolved
+                }
+            } else {
+                await MainActor.run {
+                    ToastCenter.shared.show("当前歌曲暂无专辑信息")
+                }
+            }
+        }
     }
 
     private func closePlayer() {
@@ -473,6 +526,62 @@ struct PlayerView: View {
            let result = try? await QQMusicAPI.shared.lyricWithTranslation(songmid: mid) {
             apply(LyricParser.parse(result.lyric, translationRaw: result.translation))
         }
+    }
+}
+
+private struct ArtistPickerSheet: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.dismiss) private var dismiss
+    let artists: [String]
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        BeansNavigationStack {
+            ZStack {
+                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(artists, id: \.self) { name in
+                            Button {
+                                BeansHaptics.tap()
+                                onSelect(name)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "person.circle.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(Color.beansAmber)
+                                    Text(name)
+                                        .font(BeansFont.appFont(16, .medium))
+                                        .foregroundStyle(Color.beansLabel)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.beansComment.opacity(0.6))
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 14)
+                                .background {
+                                    BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(GlassPressButtonStyle(scale: 0.98))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+            }
+            .navigationTitle("选择歌手")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        .modifier(BeansSheetModifier(detents: [.height(min(CGFloat(120 + artists.count * 64), 380))], dragIndicator: true))
     }
 }
 

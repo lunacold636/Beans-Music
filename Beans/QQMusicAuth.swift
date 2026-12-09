@@ -21,10 +21,13 @@ final class QQMusicAuth: ObservableObject {
     private let cookieKey = "beans.qqmusic.cookie.v1"
     private let keychainService = "com.beans.qqmusic.auth"
     private let keychainAccount = "qqmusic.cookies.v1"
+    private let keychainRefreshAccount = "qqmusic.refresh.v1"
     private let nickKey = "beans.qqmusic.nickname.v1"
     private let vipKey = "beans.qqmusic.vip.v1"
     private let euinKey = "beans.qqmusic.euin.v1"
     private var _encryptUin = ""
+    private var refreshInFlightTask: Task<Bool, Never>?
+    private var refreshInFlightID: UUID?
     private let session: URLSession
     private let redirectBlocker = NoRedirectDelegate()
 
@@ -32,6 +35,10 @@ final class QQMusicAuth: ObservableObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _cookies
+    }
+
+    var backupCookiesSnapshot: [String: String] {
+        cookiesSnapshot
     }
 
     private func setCookies(_ newCookies: [String: String]) {
@@ -127,12 +134,72 @@ final class QQMusicAuth: ObservableObject {
     }
 
     private func deleteCookiesFromKeychain() {
+        for account in [keychainAccount, keychainRefreshAccount] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: account,
+            ]
+            SecItemDelete(query as CFDictionary)
+        }
+    }
+
+    struct RefreshCredentialMeta: Codable {
+        var loginType: Int
+        var openid: String
+        var unionid: String
+        var accessToken: String
+        var refreshToken: String
+        var refreshKey: String
+        var strMusicID: String
+        var musicID: Int
+        var musickey: String
+        var expiredAt: Int64
+        var musickeyCreateTime: Int64
+        var keyExpiresIn: Int64
+        var lastRefreshedAt: TimeInterval
+
+        var shouldRefreshNow: Bool {
+            guard !refreshToken.isEmpty || !refreshKey.isEmpty else { return false }
+            let now = Date().timeIntervalSince1970
+            if musickeyCreateTime > 0, keyExpiresIn > 0 {
+                let expireAt = TimeInterval(musickeyCreateTime + keyExpiresIn)
+                return now >= expireAt - 86_400
+            }
+            if expiredAt > 0 {
+                return now >= TimeInterval(expiredAt) - 86_400
+            }
+            return now - lastRefreshedAt >= 12 * 3_600
+        }
+    }
+
+    @discardableResult
+    func saveRefreshMetaToKeychain(_ meta: RefreshCredentialMeta) -> Bool {
+        guard let data = try? JSONEncoder().encode(meta) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: keychainRefreshAccount,
         ]
         SecItemDelete(query as CFDictionary)
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+    }
+
+    func loadRefreshMetaFromKeychain() -> RefreshCredentialMeta? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainRefreshAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(RefreshCredentialMeta.self, from: data)
     }
 
     private func persistCookies(_ dict: [String: String]) {
@@ -290,12 +357,201 @@ final class QQMusicAuth: ObservableObject {
 
     // MARK: - 网页登录 / Cookie 导入
 
-    /// 网页登录（WKWebView 读取）或手动粘贴 Cookie 导入登录态
-    func importCookies(_ dict: [String: String], nickname: String?) {
+    // MARK: - 手机号 + 短信验证码登录（Android 平台协议）
+
+    enum PhoneAuthSendResult {
+        case sent
+        case captcha(URL)
+        case frequencyLimit
+        case failure(String)
+    }
+
+    func sendPhoneAuthCode(phone: String, countryCode: Int = 86) async -> PhoneAuthSendResult {
+        let digits = phone.filter(\.isNumber)
+        guard !digits.isEmpty else { return .failure("请输入有效的手机号") }
+        let payload: [String: Any] = [
+            "comm": [
+                "ct": "11",
+                "cv": "20090008",
+                "v": "20090008",
+                "tmeAppID": "qqmusic",
+                "tmeLoginMethod": 3,
+            ],
+            "req_0": [
+                "module": "music.login.LoginServer",
+                "method": "SendPhoneAuthCode",
+                "param": [
+                    "tmeAppid": "qqmusic",
+                    "areaCode": "\(countryCode)",
+                    "phoneNo": digits,
+                ],
+            ],
+        ]
+        do {
+            let json = try await androidMusicu(payload)
+            guard let req = json["req_0"] as? [String: Any] else {
+                return .failure("发送验证码失败：响应异常")
+            }
+            let code = (req["code"] as? Int) ?? (req["code"] as? NSNumber)?.intValue ?? -1
+            let data = req["data"] as? [String: Any] ?? [:]
+            switch code {
+            case 0:
+                return .sent
+            case 20276:
+                if let urlStr = data["securityURL"] as? String, let url = URL(string: urlStr) {
+                    return .captcha(url)
+                }
+                return .failure("触发安全验证，但未返回验证地址")
+            case 100001:
+                return .frequencyLimit
+            default:
+                let msg = (data["msg"] as? String) ?? (req["msg"] as? String) ?? "发送失败（错误码 \(code)）"
+                return .failure(msg)
+            }
+        } catch {
+            return .failure("发送验证码失败：\(error.localizedDescription)")
+        }
+    }
+
+    func loginWithPhoneAuthCode(phone: String, code: String) async throws {
+        let digits = phone.filter(\.isNumber)
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, !trimmedCode.isEmpty else {
+            throw BeansAPIError.unknown("请输入手机号和验证码")
+        }
+        let payload: [String: Any] = [
+            "comm": [
+                "ct": "11",
+                "cv": "20090008",
+                "v": "20090008",
+                "tmeAppID": "qqmusic",
+                "tmeLoginMethod": 3,
+                "tmeLoginType": 0,
+            ],
+            "req_0": [
+                "module": "music.login.LoginServer",
+                "method": "Login",
+                "param": [
+                    "phoneNo": digits,
+                    "code": trimmedCode,
+                    "loginMode": 1,
+                ],
+            ],
+        ]
+        let json = try await androidMusicu(payload)
+        guard let req = json["req_0"] as? [String: Any] else {
+            throw BeansAPIError.unknown("登录接口响应异常")
+        }
+        let reqCode = (req["code"] as? Int) ?? (req["code"] as? NSNumber)?.intValue ?? -1
+        let data = req["data"] as? [String: Any] ?? [:]
+        guard reqCode == 0, let musickey = data["musickey"] as? String, !musickey.isEmpty else {
+            switch reqCode {
+            case 20279:
+                throw BeansAPIError.unknown("登录设备数量超限，请先清理其他设备")
+            case 20277, 20278, 20450:
+                throw BeansAPIError.unknown("账号受限，请尝试扫码或网页登录")
+            case 104604:
+                throw BeansAPIError.unknown("操作过于频繁，请稍后再试")
+            default:
+                let msg = (data["msg"] as? String) ?? (req["msg"] as? String) ?? "验证码错误或已失效（\(reqCode)）"
+                throw BeansAPIError.unknown(msg)
+            }
+        }
+
+        func str(_ key: String) -> String {
+            if let s = data[key] as? String { return s }
+            if let n = data[key] as? NSNumber { return n.stringValue }
+            return ""
+        }
+        func int64Val(_ key: String) -> Int64 {
+            if let n = data[key] as? Int64 { return n }
+            if let n = data[key] as? Int { return Int64(n) }
+            if let n = data[key] as? NSNumber { return n.int64Value }
+            if let s = data[key] as? String, let n = Int64(s) { return n }
+            return 0
+        }
+
+        let openid = str("openid")
+        let strMusicID = str("str_musicid").isEmpty ? str("musicid") : str("str_musicid")
+        let musicID = Int(int64Val("musicid"))
+        let parsedLoginType = Int(int64Val("loginType"))
+        let loginType = parsedLoginType != 0
+            ? parsedLoginType
+            : ((!openid.isEmpty || strMusicID.count >= 15) ? 1 : 2)
+
+        var cookies: [String: String] = [
+            "musickey": musickey,
+            "qm_keyst": musickey,
+            "qqmusic_key": musickey,
+        ]
+        if !strMusicID.isEmpty {
+            if loginType == 1 || strMusicID.count >= 15 {
+                cookies["wxuin"] = strMusicID
+            } else {
+                cookies["uin"] = strMusicID
+            }
+        }
+        if !openid.isEmpty {
+            cookies["wxopenid"] = openid
+        }
+        let euin = str("encryptUin")
+        if !euin.isEmpty {
+            cookies["euin"] = euin
+            updateEncryptUin(euin)
+        }
+        let nick = str("nick")
+        if !nick.isEmpty {
+            cookies["nick"] = nick
+        }
+
+        let meta = RefreshCredentialMeta(
+            loginType: loginType,
+            openid: openid,
+            unionid: str("unionid"),
+            accessToken: str("access_token"),
+            refreshToken: str("refresh_token"),
+            refreshKey: str("refresh_key"),
+            strMusicID: strMusicID,
+            musicID: musicID,
+            musickey: musickey,
+            expiredAt: int64Val("expired_at"),
+            musickeyCreateTime: int64Val("musickeyCreateTime"),
+            keyExpiresIn: int64Val("keyExpiresIn"),
+            lastRefreshedAt: Date().timeIntervalSince1970
+        )
+        importCookies(cookies, nickname: nick.isEmpty ? nil : nick, refreshMeta: meta)
+        // 与 authcode_login.py 一致，登录后顺手刷新一次凭证以确保长期有效（失败可忽略）
+        _ = await refreshTokenIfNeeded(force: true)
+    }
+
+    private func androidMusicu(_ payload: [String: Any]) async throws -> [String: Any] {
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else {
+            throw BeansAPIError.unknown("请求参数错误")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("QQMusic 20090008(android 13)", forHTTPHeaderField: "User-Agent")
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.httpBody = body
+        let (data, _) = try await session.data(for: request)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BeansAPIError.unknown("响应解析失败")
+        }
+        return obj
+    }
+
+    /// 网页登录（WKWebView 读取）或手动粘贴 Cookie / cred.json 导入登录态
+    func importCookies(_ dict: [String: String], nickname: String?, refreshMeta: RefreshCredentialMeta? = nil) {
         guard !dict.isEmpty else { return }
         setCookies(dict)
         let resolvedNickname = nickname ?? Self.fallbackNickname(dict)
         persistCookies(dict)
+        if let refreshMeta {
+            saveRefreshMetaToKeychain(refreshMeta)
+        }
         defaults.set(resolvedNickname, forKey: nickKey)
         updatePublishedState {
             self.isLoggedIn = true
@@ -305,6 +561,209 @@ final class QQMusicAuth: ObservableObject {
         // 登录成功后异步刷新会员标识与真实昵称（失败静默降级）
         Task { await self.fetchVIPStatus() }
         Task { await self.fetchProfile() }
+    }
+
+    /// 从 `cred.json` 解析自动续期元数据（refresh_key / refresh_token / openid 等）
+    static func parseRefreshMeta(_ raw: String) -> RefreshCredentialMeta? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        func str(_ key: String) -> String {
+            if let s = obj[key] as? String { return s }
+            if let n = obj[key] as? NSNumber { return n.stringValue }
+            return ""
+        }
+        func int64Val(_ key: String) -> Int64 {
+            if let n = obj[key] as? Int64 { return n }
+            if let n = obj[key] as? Int { return Int64(n) }
+            if let n = obj[key] as? NSNumber { return n.int64Value }
+            if let s = obj[key] as? String, let n = Int64(s) { return n }
+            return 0
+        }
+        let refreshToken = str("refresh_token")
+        let refreshKey = str("refresh_key")
+        let musickey = str("musickey").isEmpty ? str("qm_keyst") : str("musickey")
+        guard !refreshToken.isEmpty || !refreshKey.isEmpty, !musickey.isEmpty else {
+            return nil
+        }
+        let openid = str("openid").isEmpty ? str("wxopenid") : str("openid")
+        let strMusicID = str("str_musicid").isEmpty ? str("musicid") : str("str_musicid")
+        let musicID = Int(int64Val("musicid"))
+        let loginType = Int(int64Val("loginType")) != 0
+            ? Int(int64Val("loginType"))
+            : ((!openid.isEmpty || strMusicID.count >= 15) ? 1 : 2)
+        return RefreshCredentialMeta(
+            loginType: loginType,
+            openid: openid,
+            unionid: str("unionid"),
+            accessToken: str("access_token"),
+            refreshToken: refreshToken,
+            refreshKey: refreshKey,
+            strMusicID: strMusicID,
+            musicID: musicID,
+            musickey: musickey,
+            expiredAt: int64Val("expired_at"),
+            musickeyCreateTime: int64Val("musickeyCreateTime"),
+            keyExpiresIn: int64Val("keyExpiresIn"),
+            lastRefreshedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    /// 自动静默续期 QQ / 微信登录态（基于 `music.login.LoginServer.Login`）
+    @discardableResult
+    func refreshTokenIfNeeded(force: Bool = false) async -> Bool {
+        stateLock.lock()
+        if let existing = refreshInFlightTask {
+            stateLock.unlock()
+            return await existing.value
+        }
+        let hasCookies = !_cookies.isEmpty
+        stateLock.unlock()
+
+        guard hasCookies, let meta = loadRefreshMetaFromKeychain() else {
+            return false
+        }
+        guard force || meta.shouldRefreshNow else {
+            return true
+        }
+
+        let taskID = UUID()
+        let task = Task<Bool, Never> {
+            await self.performTokenRefresh(with: meta)
+        }
+        stateLock.lock()
+        // 二次检查避免并发竞态下重复发起
+        if let existing = refreshInFlightTask {
+            stateLock.unlock()
+            task.cancel()
+            return await existing.value
+        }
+        refreshInFlightTask = task
+        refreshInFlightID = taskID
+        stateLock.unlock()
+
+        let result = await task.value
+
+        stateLock.lock()
+        if refreshInFlightID == taskID {
+            refreshInFlightTask = nil
+            refreshInFlightID = nil
+        }
+        stateLock.unlock()
+        return result
+    }
+
+    private func performTokenRefresh(with meta: RefreshCredentialMeta) async -> Bool {
+        var param: [String: Any] = [
+            "openid": meta.openid,
+            "refresh_token": meta.refreshToken,
+            "musickey": meta.musickey,
+            "refresh_key": meta.refreshKey,
+            "loginMode": 2,
+        ]
+        if meta.loginType == 1 {
+            param["str_musicid"] = meta.strMusicID.isEmpty ? uin : meta.strMusicID
+            param["unionid"] = meta.unionid
+        } else {
+            param["access_token"] = meta.accessToken
+            param["expired_in"] = meta.expiredAt
+            param["musicid"] = meta.musicID > 0 ? meta.musicID : (Int(uin) ?? 0)
+        }
+        let payload: [String: Any] = [
+            "comm": [
+                "ct": 11,
+                "cv": "20090008",
+                "v": "20090008",
+                "tmeAppID": "qqmusic",
+                "tmeLoginType": meta.loginType,
+            ],
+            "req_0": [
+                "module": "music.login.LoginServer",
+                "method": "Login",
+                "param": param,
+            ],
+        ]
+        do {
+            let json = try await musicu(payload)
+            guard let req = json["req_0"] as? [String: Any],
+                  (req["code"] as? Int ?? -1) == 0,
+                  let data = req["data"] as? [String: Any],
+                  let newKey = data["musickey"] as? String,
+                  !newKey.isEmpty else {
+                BeansLogger.shared.log("QQ 登录态续期未返回有效凭证，保留当前凭证", level: .warn)
+                return false
+            }
+
+            func str(_ key: String, fallback: String) -> String {
+                if let s = data[key] as? String, !s.isEmpty { return s }
+                if let n = data[key] as? NSNumber, n.int64Value > 0 { return n.stringValue }
+                return fallback
+            }
+            func int64Val(_ key: String, fallback: Int64) -> Int64 {
+                if let n = data[key] as? Int64 { return n }
+                if let n = data[key] as? Int { return Int64(n) }
+                if let n = data[key] as? NSNumber { return n.int64Value }
+                if let s = data[key] as? String, let n = Int64(s) { return n }
+                return fallback
+            }
+
+            let newOpenID = str("openid", fallback: meta.openid)
+            let newStrMusicID = str("str_musicid", fallback: meta.strMusicID)
+            let newRefreshToken = str("refresh_token", fallback: meta.refreshToken)
+            let newRefreshKey = str("refresh_key", fallback: meta.refreshKey)
+            let newAccessToken = str("access_token", fallback: meta.accessToken)
+            let newUnionID = str("unionid", fallback: meta.unionid)
+            let newMusicID = Int(int64Val("musicid", fallback: Int64(meta.musicID)))
+
+            let updatedMeta = RefreshCredentialMeta(
+                loginType: meta.loginType,
+                openid: newOpenID,
+                unionid: newUnionID,
+                accessToken: newAccessToken,
+                refreshToken: newRefreshToken,
+                refreshKey: newRefreshKey,
+                strMusicID: newStrMusicID,
+                musicID: newMusicID,
+                musickey: newKey,
+                expiredAt: int64Val("expired_at", fallback: meta.expiredAt),
+                musickeyCreateTime: int64Val("musickeyCreateTime", fallback: Int64(Date().timeIntervalSince1970)),
+                keyExpiresIn: int64Val("keyExpiresIn", fallback: meta.keyExpiresIn),
+                lastRefreshedAt: Date().timeIntervalSince1970
+            )
+            saveRefreshMetaToKeychain(updatedMeta)
+
+            updateCookies { dict in
+                dict["musickey"] = newKey
+                dict["qm_keyst"] = newKey
+                dict["qqmusic_key"] = newKey
+                if !newOpenID.isEmpty, meta.loginType == 1 {
+                    dict["wxopenid"] = newOpenID
+                }
+                if !newStrMusicID.isEmpty {
+                    if meta.loginType == 1 || newStrMusicID.count >= 15 {
+                        dict["wxuin"] = newStrMusicID
+                    } else {
+                        dict["uin"] = newStrMusicID
+                    }
+                }
+            }
+            persistCookies(cookiesSnapshot)
+            if let euin = data["encryptUin"] as? String, !euin.isEmpty {
+                updateEncryptUin(euin)
+            }
+            updatePublishedState {
+                NotificationCenter.default.post(name: .beansQQLoginDidUpdate, object: nil)
+            }
+            BeansLogger.shared.log("QQ 登录态自动续期成功", level: .info)
+            await fetchVIPStatus()
+            return true
+        } catch {
+            BeansLogger.shared.log("QQ 登录态续期请求失败：\(error.localizedDescription)", level: .warn)
+            return false
+        }
     }
 
     /// 返回网页登录 Cookie 缺少哪一部分，便于区分 QQ 登录和微信登录失败原因。
@@ -436,7 +895,9 @@ final class QQMusicAuth: ObservableObject {
     /// 获取二维码图片（PNG），并保存 qrsig 供轮询使用
     func fetchQRCode() async throws -> Data {
         qrsig = ""
-        var comps = URLComponents(string: "https://ssl.ptlogin2.qq.com/ptqrshow")!
+        guard var comps = URLComponents(string: "https://ssl.ptlogin2.qq.com/ptqrshow") else {
+            throw BeansAPIError.unknown("QQ 登录地址无效")
+        }
         comps.queryItems = [
             URLQueryItem(name: "appid", value: "716027609"),
             URLQueryItem(name: "e", value: "2"),
@@ -448,7 +909,10 @@ final class QQMusicAuth: ObservableObject {
             URLQueryItem(name: "daid", value: "383"),
             URLQueryItem(name: "pt_3rd_aid", value: "100497308"),
         ]
-        var request = URLRequest(url: comps.url!)
+        guard let qrURL = comps.url else {
+            throw BeansAPIError.unknown("QQ 登录地址构造失败")
+        }
+        var request = URLRequest(url: qrURL)
         request.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
         request.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
         let (data, response) = try await session.data(for: request)
@@ -463,7 +927,9 @@ final class QQMusicAuth: ObservableObject {
     /// 单次轮询扫码状态（调用方以 3 秒间隔重复调用）
     func poll() async throws -> ScanState {
         guard !qrsig.isEmpty else { return .expired }
-        var comps = URLComponents(string: "https://ssl.ptlogin2.qq.com/ptqrlogin")!
+        guard var comps = URLComponents(string: "https://ssl.ptlogin2.qq.com/ptqrlogin") else {
+            throw BeansAPIError.unknown("QQ 轮询地址无效")
+        }
         comps.queryItems = [
             URLQueryItem(name: "u1", value: "https://graph.qq.com/oauth2.0/login_jump"),
             URLQueryItem(name: "ptqrtoken", value: "\(Self.hash33(qrsig))"),
@@ -483,7 +949,10 @@ final class QQMusicAuth: ObservableObject {
             URLQueryItem(name: "pt_3rd_aid", value: "100497308"),
             URLQueryItem(name: "o1vId", value: "49283d5cbb01a744d46314da4608d929"),
         ]
-        var request = URLRequest(url: comps.url!)
+        guard let pollURL = comps.url else {
+            throw BeansAPIError.unknown("QQ 轮询地址构造失败")
+        }
+        var request = URLRequest(url: pollURL)
         request.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
         request.setValue("https://xui.ptlogin2.qq.com/", forHTTPHeaderField: "Referer")
         request.setValue("qrsig=\(qrsig)", forHTTPHeaderField: "Cookie")
@@ -578,7 +1047,10 @@ final class QQMusicAuth: ObservableObject {
             "auth_time": "\(Int(Date().timeIntervalSince1970 * 1000))",
             "ui": "DFEC5395-9E69-4D3E-96A6-300BB770874D",
         ]
-        var authRequest = URLRequest(url: URL(string: "https://graph.qq.com/oauth2.0/authorize")!)
+        guard let authorizeURL = URL(string: "https://graph.qq.com/oauth2.0/authorize") else {
+            throw BeansAPIError.unknown("QQ 授权地址无效")
+        }
+        var authRequest = URLRequest(url: authorizeURL)
         authRequest.httpMethod = "POST"
         authRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         authRequest.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
@@ -596,7 +1068,10 @@ final class QQMusicAuth: ObservableObject {
         // 3. musicu.fcg QQConnectLogin 换 musickey（登录态 Cookie 持久化）
         loginCookie = cookieHeader
         let body = "{\"comm\":{\"g_tk\":5381,\"platform\":\"yqq\",\"ct\":24,\"cv\":0},\"req\":{\"module\":\"QQConnectLogin.LoginServer\",\"method\":\"QQLogin\",\"param\":{\"code\":\"\(code)\"}}}"
-        var loginRequest = URLRequest(url: URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!)
+        guard let musicuURL = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else {
+            throw BeansAPIError.unknown("QQ 登录接口地址无效")
+        }
+        var loginRequest = URLRequest(url: musicuURL)
         loginRequest.httpMethod = "POST"
         loginRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         loginRequest.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
@@ -664,29 +1139,58 @@ final class QQMusicAuth: ObservableObject {
         }
     }
 
-    /// 递归扫描响应 JSON 中的会员字段（兼容不同返回结构）
+    /// 解析 `music.member.getVipInfo` 响应中的会员标识（限定在 data 子树内精准匹配字段，兼容 Int / Bool / 数字字符串）
     private static func parseVIPBadge(_ json: [String: Any]) -> String? {
-        var vipLevel = 0
+        let root: Any = (json["req_0"] as? [String: Any])?["data"]
+            ?? json["data"]
+            ?? json
+
+        func parsePositiveInt(_ value: Any) -> Int? {
+            if let n = value as? Int { return n }
+            if let n = value as? NSNumber {
+                if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? 1 : 0 }
+                return n.intValue
+            }
+            if let s = value as? String {
+                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if trimmed == "true" { return 1 }
+                if trimmed == "false" { return 0 }
+                return Int(trimmed)
+            }
+            return nil
+        }
+
+        let svipKeys = Set(["is_svip", "issvip", "svip", "svip_flag", "svipflag", "super_vip", "supervip"])
+        let vipTypeKeys = Set(["viptype", "vip_type"])
+        let vipFlagKeys = Set(["is_vip", "isvip", "vip"])
+
+        var vipType = 0
+        var vipFlag = false
         var svipFlag = false
-        func walk(_ value: Any) {
+
+        func walk(_ value: Any, depth: Int) {
+            guard depth <= 3 else { return }
             if let dict = value as? [String: Any] {
                 for (key, v) in dict {
                     let lower = key.lowercased()
-                    if lower.contains("svip") {
-                        if let n = v as? Int, n > 0 { svipFlag = true }
-                        if let b = v as? Bool, b { svipFlag = true }
-                    } else if lower == "viptype" || lower == "vip_type" {
-                        if let n = v as? Int, n > 0 { vipLevel = max(vipLevel, n) }
+                    if svipKeys.contains(lower) {
+                        if let n = parsePositiveInt(v), n > 0 { svipFlag = true }
+                    } else if vipTypeKeys.contains(lower) {
+                        if let n = parsePositiveInt(v), n > 0 { vipType = max(vipType, n) }
+                    } else if vipFlagKeys.contains(lower) {
+                        if let n = parsePositiveInt(v), n > 0 { vipFlag = true }
                     }
-                    walk(v)
+                    walk(v, depth: depth + 1)
                 }
             } else if let arr = value as? [Any] {
-                arr.forEach(walk)
+                for item in arr {
+                    walk(item, depth: depth + 1)
+                }
             }
         }
-        walk(json)
-        if svipFlag || vipLevel >= 11 { return "SVIP" }
-        if vipLevel > 0 { return "VIP" }
+        walk(root, depth: 0)
+        if svipFlag || vipType >= 11 { return "SVIP" }
+        if vipType > 0 || vipFlag { return "VIP" }
         return nil
     }
 

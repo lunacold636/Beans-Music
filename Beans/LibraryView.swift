@@ -270,14 +270,9 @@ struct LibraryView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("音乐库")
-                        .font(BeansFont.appFont(28, .bold))
-                        .foregroundStyle(Color.beansLabel)
-                    Text("QQ 音乐收藏与歌单")
-                        .font(BeansFont.appFont(13))
-                        .foregroundStyle(Color.beansComment)
-                }
+                Text("音乐库")
+                    .font(BeansFont.appFont(28, .bold))
+                    .foregroundStyle(Color.beansLabel)
                 Spacer()
                 HStack(spacing: 10) {
                     if !hideSortButton {
@@ -322,13 +317,6 @@ struct LibraryView: View {
                     showSettings = true
                 }
             }
-            Text("QQ 音乐收藏与歌单")
-                .font(BeansFont.appFont(12, .medium))
-                .foregroundStyle(Color.beansComment)
-                .lineLimit(1)
-            Rectangle()
-                .fill(Color.beansLabel.opacity(0.10))
-                .frame(height: 1)
         }
         .padding(.top, 4)
     }
@@ -460,7 +448,7 @@ struct LibraryView: View {
             qqPlaylists = list
             cache.savePlaylists(list, source: .qq, accountID: qqCacheAccountID)
         }
-        await favorites.syncQQFromCloud()
+        await favorites.syncQQFromCloud(force: force)
         if !list.isEmpty { qqSavedAt = Date() }
         qqLoading = false
         if !list.isEmpty { await fillQQPlaylistCovers(list) }

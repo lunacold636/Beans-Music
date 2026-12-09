@@ -83,6 +83,11 @@ struct PlaylistView: View {
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
                             }
+                            Color.clear
+                                .frame(height: player.currentSong != nil ? 150 : 90)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
                     }
                     .beansScrollContentBackgroundHidden()

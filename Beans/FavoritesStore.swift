@@ -11,6 +11,8 @@ final class FavoritesStore: ObservableObject {
     private let inFlightLock = NSLock()
     private var inFlightKeys: Set<String> = []
     private var lastMutationAt: Date = .distantPast
+    private var lastCloudSyncAt: Date = .distantPast
+    private var cloudSyncTask: Task<Void, Never>?
     private var delayedPlaylistNotifyTask: Task<Void, Never>?
 
     private init() {
@@ -91,16 +93,39 @@ final class FavoritesStore: ObservableObject {
     }
 
     /// 登录 QQ / 微信后从 QQ 音乐云端同步“我的喜欢”。
+    /// 默认带 180 秒冷却节流，并自动取消上一次未完成的全量分页同步，避免高频歌单刷新反复全量拉取。
     @MainActor
-    func syncQQFromCloud() async {
+    func syncQQFromCloud(force: Bool = false) async {
         guard QQMusicAuth.shared.isLoggedIn else { return }
         // 刚完成本地确认的红心写操作时，跳过短暂窗口内的覆盖，防止 QQ 云端读副本延迟把红心回滚。
         guard Date().timeIntervalSince(lastMutationAt) >= 4.0 else { return }
+        if !force, Date().timeIntervalSince(lastCloudSyncAt) < 180 {
+            return
+        }
+        if let existing = cloudSyncTask {
+            if !force {
+                await existing.value
+                return
+            }
+            existing.cancel()
+        }
         let startedAt = Date()
-        guard let songs = try? await QQMusicAPI.shared.favoriteSongs(), !songs.isEmpty else { return }
-        guard lastMutationAt <= startedAt else { return }
-        qqFavoriteSongs = songs
-        saveSongs(qqFavoriteSongs, key: qqKey)
+        let task = Task { [weak self] in
+            guard let songs = try? await QQMusicAPI.shared.favoriteSongs(),
+                  !Task.isCancelled,
+                  !songs.isEmpty else { return }
+            await MainActor.run {
+                guard let self, !Task.isCancelled, self.lastMutationAt <= startedAt else { return }
+                self.qqFavoriteSongs = songs
+                self.lastCloudSyncAt = Date()
+                self.saveSongs(self.qqFavoriteSongs, key: self.qqKey)
+            }
+        }
+        cloudSyncTask = task
+        await task.value
+        if cloudSyncTask == task {
+            cloudSyncTask = nil
+        }
     }
 
     private func beginInFlight(_ key: String) -> Bool {

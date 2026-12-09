@@ -19,6 +19,8 @@ struct ReferencePlaybackView: View {
     @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var appleLayout = AppleMusicLayoutStore.shared
+    @ObservedObject private var downloadedSongs = DownloadedSongsStore.shared
+    @ObservedObject private var downloadManager = DownloadManager.shared
 
     let song: Song?
     let lyrics: [LyricLine]
@@ -29,7 +31,10 @@ struct ReferencePlaybackView: View {
     let onComments: () -> Void
     let onSleepTimer: () -> Void
     let onAddToLocalPlaylist: () -> Void
-    let onDownload: () -> Void
+    let onDownloadQuality: (DownloadQuality) -> Void
+    let onDeleteDownloaded: (DownloadedSong) -> Void
+    let onViewArtist: () -> Void
+    let onViewAlbum: () -> Void
     let onPlayerSettings: () -> Void
 
     @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
@@ -161,12 +166,15 @@ struct ReferencePlaybackView: View {
             } label: {
                 Label("播放器设置", systemImage: "slider.horizontal.3")
             }
-            if downloadFeatureUnlocked {
-                Button {
-                    onDownload()
-                } label: {
-                    Label("下载歌曲", systemImage: "arrow.down.circle")
-                }
+            Button {
+                onViewArtist()
+            } label: {
+                Label("查看歌手", systemImage: "person.circle")
+            }
+            Button {
+                onViewAlbum()
+            } label: {
+                Label("查看专辑", systemImage: "opticaldisc")
             }
             Button {
                 onAddToLocalPlaylist()
@@ -298,9 +306,7 @@ struct ReferencePlaybackView: View {
                 ) { onFavorite() }
 
                 if downloadFeatureUnlocked {
-                    compactActionButton(icon: "arrow.down.circle") {
-                        onDownload()
-                    }
+                    downloadActionButton
                 }
 
                 moreActionsMenu
@@ -344,11 +350,10 @@ struct ReferencePlaybackView: View {
                     onFavorite()
                 }
                 Menu {
+                    Button("查看歌手", action: onViewArtist)
+                    Button("查看专辑", action: onViewAlbum)
                     Button("定时关闭", action: onSleepTimer)
                     Button("添加到歌单", action: onAddToLocalPlaylist)
-                    if downloadFeatureUnlocked {
-                        Button("下载歌曲", action: onDownload)
-                    }
                     Button("播放器设置", action: onPlayerSettings)
                 } label: {
                     Image(systemName: "ellipsis")
@@ -468,6 +473,78 @@ struct ReferencePlaybackView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var isCurrentSongDownloading: Bool {
+        guard let song else { return false }
+        return downloadManager.isDownloading(song)
+    }
+
+    private var downloadedRecordForCurrent: DownloadedSong? {
+        guard let song else { return nil }
+        return downloadedSongs.match(song)
+    }
+
+    private var isCurrentSongDownloaded: Bool {
+        guard let song else { return false }
+        return downloadedSongs.isDownloaded(song)
+    }
+
+    @ViewBuilder
+    private var downloadActionButton: some View {
+        if isCurrentSongDownloading {
+            ProgressView()
+                .controlSize(.small)
+                .tint(primaryColor)
+                .frame(width: 38, height: 38)
+        } else if let record = downloadedRecordForCurrent, isCurrentSongDownloaded {
+            Menu {
+                Section("已下载（\(record.quality.displayName)）") {
+                    Menu("切换音质重新下载") {
+                        ForEach(DownloadQuality.allCases) { quality in
+                            Button(quality.displayName) {
+                                onDownloadQuality(quality)
+                            }
+                        }
+                    }
+                    Button("删除本地文件", role: .destructive) {
+                        onDeleteDownloaded(record)
+                    }
+                }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                    Image(systemName: "checkmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, accentColor)
+                        .font(.system(size: 10, weight: .bold))
+                        .offset(x: 3.5, y: 2.5)
+                }
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("已下载，点击管理")
+        } else {
+            Menu {
+                Section("选择下载音质") {
+                    ForEach(DownloadQuality.allCases) { quality in
+                        Button(quality.displayName) {
+                            onDownloadQuality(quality)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(primaryColor.opacity(0.78))
+                    .frame(width: 38, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .modifier(FixedMenuOrderModifier())
+            .accessibilityLabel("下载歌曲")
+        }
     }
 
     private func compactActionButton(icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -704,10 +781,10 @@ private struct ReferenceLyricsPageView: View {
                         .font(BeansFont.appFont(isFocused ? 27 : 23, isFocused ? .bold : .semibold))
                         .foregroundStyle(primaryColor.opacity(isFocused ? 1 : 0.36))
                         .fixedSize(horizontal: false, vertical: true)
-                    if showLyricTranslation, isFocused, let translation = line.translation, !translation.isEmpty {
+                    if showLyricTranslation, let translation = line.translation, !translation.isEmpty {
                         Text(translation)
-                            .font(BeansFont.appFont(15, .medium))
-                            .foregroundStyle(secondaryColor.opacity(0.72))
+                            .font(BeansFont.appFont(isFocused ? 16 : 14, .medium))
+                            .foregroundStyle(secondaryColor.opacity(isFocused ? 0.82 : 0.42))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -963,5 +1040,15 @@ private struct MiniLyricsPreview: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct FixedMenuOrderModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.menuOrder(.fixed)
+        } else {
+            content
+        }
     }
 }

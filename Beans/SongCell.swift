@@ -121,6 +121,10 @@ struct SongCell: View {
 
     @MainActor
     private func downloadSong() async {
+        guard !DownloadManager.shared.isDownloading(song) else {
+            ToastCenter.shared.show("正在下载：\(song.name)")
+            return
+        }
         let quality = BeansAudioQuality(rawValue: downloadQualityRaw) ?? BeansAudioQuality.downloadCurrent
         BeansHaptics.medium()
         ToastCenter.shared.show("开始下载：\(song.name)（\(quality.displayName)）")

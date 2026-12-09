@@ -30,6 +30,7 @@ struct DownloadedSong: Identifiable, Codable, Hashable {
 }
 
 /// 持久化离线下载库：文件保存在 `Documents/Downloads/`（不受 30GB 播放缓存 LRU 淘汰，也不易被系统清理）。
+@MainActor
 final class DownloadedSongsStore: ObservableObject {
     static let shared = DownloadedSongsStore()
 
@@ -84,7 +85,6 @@ final class DownloadedSongsStore: ObservableObject {
     }
 
     /// 将临时下载完成的音频持久化到 `Documents/Downloads/` 并更新索引。
-    @MainActor
     @discardableResult
     func saveDownloadedFile(
         from sourceURL: URL,
@@ -134,7 +134,6 @@ final class DownloadedSongsStore: ObservableObject {
         return record
     }
 
-    @MainActor
     func delete(_ item: DownloadedSong) {
         let url = downloadsDirectory.appendingPathComponent(item.fileName)
         items.removeAll { $0.id == item.id }
@@ -147,7 +146,6 @@ final class DownloadedSongsStore: ObservableObject {
         }
     }
 
-    @MainActor
     func deleteAll() {
         let fileNames = items.map(\.fileName)
         items = []

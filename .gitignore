@@ -1,4 +1,6 @@
-*.xcodeproj/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+xcuserdata/
 build/
 .DS_Store
 version.txt

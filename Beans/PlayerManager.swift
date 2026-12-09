@@ -476,14 +476,16 @@ final class PlayerManager: NSObject, ObservableObject {
         pushHistory(song)
         savePersistedPlaybackState()
         Task {
-            await MainActor.run {
+            let (quality, downloadedURL, cachedURL): (BeansAudioQuality, URL?, URL?) = await MainActor.run {
                 AudioCacheManager.shared.cancelBackgroundCache()
+                let currentQuality = BeansAudioQuality.current
+                let downloaded = DownloadedSongsStore.shared.fileURL(for: song)
+                let cached = downloaded == nil
+                    ? AudioCacheManager.shared.cachedFileURL(for: song, quality: currentQuality)
+                    : nil
+                return (currentQuality, downloaded, cached)
             }
-            let quality = BeansAudioQuality.current
             // 1) 最高优先级：命中已持久化下载的本地歌曲（Documents/Downloads），断网 100% 离线秒播
-            let downloadedURL = await MainActor.run {
-                DownloadedSongsStore.shared.fileURL(for: song)
-            }
             if let downloadedURL {
                 BeansLogger.shared.log("▶ 命中本地已下载歌曲：\(song.name) - \(song.artists)", level: .info)
                 await MainActor.run {
@@ -493,9 +495,6 @@ final class PlayerManager: NSObject, ObservableObject {
                 return
             }
             // 2) 其次命中同音质或更高音质的播放缓存（Caches）：0 API 请求、0 流量秒播
-            let cachedURL = await MainActor.run {
-                AudioCacheManager.shared.cachedFileURL(for: song, quality: quality)
-            }
             if let cachedURL {
                 BeansLogger.shared.log("▶ 命中本地音频缓存：\(song.name) - \(song.artists)", level: .info)
                 await MainActor.run {
@@ -924,10 +923,15 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func isQQAudioHost(_ host: String?) -> Bool {
-        guard let host = host?.lowercased() else { return false }
-        return host.contains("qq.com")
-            || host.contains("qqmusic")
-            || host.contains("ptqqmusic")
+        guard let host = host?.lowercased(), !host.isEmpty else { return false }
+        let allowedDomains = [
+            "qq.com",
+            "ptqqmusic.com",
+            "y.gtimg.cn",
+        ]
+        return allowedDomains.contains { domain in
+            host == domain || host.hasSuffix(".\(domain)")
+        }
     }
 
     private func playbackURLSummary(_ url: URL) -> String {
@@ -1114,6 +1118,7 @@ final class PlayerManager: NSObject, ObservableObject {
             return
         }
         sessionConfigured = false
+        guard isPlaying else { return }
         configureAudioSession()
     }
 

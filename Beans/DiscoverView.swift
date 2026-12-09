@@ -21,7 +21,6 @@ struct DiscoverView: View {
     @State private var navigationPath: [DiscoverRoute] = []
     @State private var legacyRoute: DiscoverRoute?
     @State private var showSectionSort = false
-    @State private var showSettings = false
     @State private var homeOrder = SectionOrderStore.load(SectionOrderStore.homeKey, defaults: SectionOrderStore.homeDefaults)
 
     private var availableSections: [String] { SectionOrderStore.homeDefaults }
@@ -59,7 +58,6 @@ struct DiscoverView: View {
     @AppStorage("beans.homeWallpaperBlur") private var homeWallpaperBlur = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
-    @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
 
     @State private var ranksExpanded = false
     @State private var playlistsExpanded = false
@@ -134,12 +132,6 @@ struct DiscoverView: View {
                     guard !homeRenderingPaused else { return }
                     await load(force: false)
                 }
-                .onChange(of: disclaimerAccepted) { accepted in
-                    guard !homeRenderingPaused else { return }
-                    if accepted, errorMessage != nil {
-                        Task { await load(force: true) }
-                    }
-                }
                 .onReceive(NotificationCenter.default.publisher(for: .beansQQLoginDidUpdate)) { _ in
                     guard !homeRenderingPaused else { return }
                     Task { await load(force: true) }
@@ -151,10 +143,6 @@ struct DiscoverView: View {
                         order: $homeOrder
                     )
                     .onDisappear { SectionOrderStore.save(SectionOrderStore.homeKey, homeOrder) }
-                }
-                .sheet(isPresented: $showSettings) {
-                    SettingsView()
-                        .environmentObject(theme)
                 }
             }
             .beansNavigationDestination(for: DiscoverRoute.self) { route in
@@ -250,10 +238,6 @@ struct DiscoverView: View {
                             BeansHaptics.tap()
                             Task { await load(force: true) }
                         }
-                    }
-                    GlassIconButton(systemName: "gearshape") {
-                        BeansHaptics.tap()
-                        showSettings = true
                     }
                 }
             }

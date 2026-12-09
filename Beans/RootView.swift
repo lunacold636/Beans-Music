@@ -34,7 +34,6 @@ struct RootView: View {
     @State private var selection: RootTab = .discover
     @State private var showPlayer = false
     @Namespace private var nowPlayingTransition
-    @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
@@ -52,10 +51,7 @@ struct RootView: View {
     }
 
     private var usesSystemFloatingTabBar: Bool {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) { return true }
-        #endif
-        return false
+        false
     }
 
     private var usesSystemPlayerDismissal: Bool {
@@ -85,31 +81,11 @@ struct RootView: View {
         }
 
         ZStack {
-            // iOS 26 (Xcode 26 SDK) 用系统 tab accessory；旧 SDK / 非液态玻璃模式走自绘胶囊底栏。
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                rootTabs
-                    .modifier(
-                        MiniPlayerAccessoryModifier(
-                            isActive: player.currentSong != nil,
-                            showPlayer: $showPlayer,
-                            clock: player.clock,
-                            colorScheme: colorScheme,
-                            transitionNamespace: nowPlayingTransition
-                        )
-                    )
-            } else {
-                rootTabs
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        dockedBottomArea
-                    }
-            }
-            #else
+            // 统一使用 iOS 18 传统贴底磨砂底栏 + 紧贴其上的迷你播放器。
             rootTabs
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     dockedBottomArea
                 }
-            #endif
         }
         .preferredColorScheme(themeMode.colorScheme)
         .fullScreenCover(isPresented: $showPlayer) {
@@ -661,17 +637,6 @@ struct TabBarAppearanceConfigurator: UIViewControllerRepresentable {
     ) {
         guard let tabBar = controller.tabBarController?.tabBar else { return }
         installHomeLongPress(on: tabBar, coordinator: coordinator)
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            tabBar.isHidden = false
-        } else if hidesSystemTabBarOnLegacy {
-            tabBar.isHidden = true
-            tabBar.isTranslucent = true
-            return
-        } else {
-            tabBar.isHidden = false
-        }
-        #else
         if hidesSystemTabBarOnLegacy {
             tabBar.isHidden = true
             tabBar.isTranslucent = true
@@ -679,7 +644,6 @@ struct TabBarAppearanceConfigurator: UIViewControllerRepresentable {
         } else {
             tabBar.isHidden = false
         }
-        #endif
         let appearance = UITabBarAppearance()
         appearance.configureWithTransparentBackground()
         // 超薄材质模糊：与迷你播放器一致的清透玻璃透明度

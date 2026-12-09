@@ -504,7 +504,7 @@ final class QQMusicAPI {
 
     /// Android 客户端风格写接口 comm（所有值为字符串，与官方客户端 / qqmusic_api 一致，支持微信与 QQ 登录态）。
     private static func writeComm(qqAuth: QQMusicAuth) -> [String: Any] {
-        let uinStr = qqAuth.uin
+        let uinStr = qqAuth.isWeChatLogin ? qqAuth.playlistUin : qqAuth.uin
         var comm: [String: Any] = [
             "ct": "11",
             "cv": "20090008",
@@ -1136,6 +1136,19 @@ final class QQMusicAPI {
         ]
         var seenFilenames = Set<String>()
         filenames = filenames.filter { seenFilenames.insert($0).inserted }
+
+        // 优先走 Android `music.vkey.GetVkey.UrlGetVkey`（与登录/续期/搜索保持同一 Android 协议栈，降低跨端风控）
+        if let androidURL = try? await androidVkeyURL(
+            songmid: songmid,
+            filenames: filenames,
+            br: br,
+            uin: uin,
+            guid: guid,
+            qqAuth: qqAuth
+        ) {
+            return androidURL
+        }
+
         let param: [String: Any] = [
             "filename": filenames,
             "guid": guid,
@@ -1183,8 +1196,37 @@ final class QQMusicAPI {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let json = parseJSON(responseData),
               let req = json["req_0"] as? [String: Any],
-              let reqData = req["data"] as? [String: Any],
-              let infos = reqData["midurlinfo"] as? [[String: Any]] else { return nil }
+              let reqData = req["data"] as? [String: Any] else { return nil }
+        return try await resolvePlayableVkeyURL(from: reqData, br: br, qqAuth: qqAuth)
+    }
+
+    private func androidVkeyURL(
+        songmid: String,
+        filenames: [String],
+        br: String,
+        uin: String,
+        guid: String,
+        qqAuth: QQMusicAuth
+    ) async throws -> String? {
+        let param: [String: Any] = [
+            "uin": uin,
+            "filename": filenames,
+            "guid": guid,
+            "songmid": Array(repeating: songmid, count: filenames.count),
+            "songtype": Array(repeating: 0, count: filenames.count),
+            "ctx": 0,
+        ]
+        let reqData = try await mobileMusicu(
+            module: "music.vkey.GetVkey",
+            method: "UrlGetVkey",
+            param: param,
+            timeout: 12
+        )
+        return try await resolvePlayableVkeyURL(from: reqData, br: br, qqAuth: qqAuth)
+    }
+
+    private func resolvePlayableVkeyURL(from reqData: [String: Any], br: String, qqAuth: QQMusicAuth) async throws -> String? {
+        guard let infos = reqData["midurlinfo"] as? [[String: Any]] else { return nil }
         let playableInfos = infos.filter { ($0["purl"] as? String)?.isEmpty == false }
         guard !playableInfos.isEmpty else {
             let result = infos.first?["result"] ?? "unknown"
@@ -1330,19 +1372,77 @@ final class QQMusicAPI {
     }
 
     /// QQ 音乐歌词与翻译（LRC 文本，带内存缓存避免视图重绘重复拉取）
+    /// 优先走 `music.musichallSong.PlayLyricInfo.GetPlayLyricInfo`（返回完整 `trans` 翻译），失败回退旧 `fcg_query_lyric_new.fcg`。
     func lyricWithTranslation(songmid: String) async throws -> (lyric: String, translation: String?)? {
         let cacheKey = songmid as NSString
         if let cached = lyricCache.object(forKey: cacheKey) {
             return (cached.lyric, cached.translation)
         }
+
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req": [
+                "module": "music.musichallSong.PlayLyricInfo",
+                "method": "GetPlayLyricInfo",
+                "param": [
+                    "songMID": songmid,
+                    "trans": 1,
+                    "roma": 1,
+                    "qrc": 0,
+                    "crypt": 0,
+                    "trans_t": 0,
+                    "roma_t": 0,
+                ],
+            ],
+        ]
+        if let json = try? await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader),
+           let req = json["req"] as? [String: Any],
+           let data = req["data"] as? [String: Any],
+           let rawLyric = Self.decodeLyricPayload(data["lyric"] as? String),
+           !rawLyric.isEmpty {
+            let decodedTrans = Self.decodeLyricPayload(data["trans"] as? String)
+            let trans = (decodedTrans?.isEmpty == false) ? decodedTrans : nil
+            lyricCache.setObject(CachedLyricEntry(lyric: rawLyric, translation: trans), forKey: cacheKey)
+            return (rawLyric, trans)
+        }
+
         guard let mid = songmid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
         let url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(mid)&format=json&nobase64=1&g_tk=5381"
         let json = try await get(url, referer: "https://y.qq.com/portal/player.html")
-        guard let lyric = json["lyric"] as? String, !lyric.isEmpty else { return nil }
-        let rawTrans = (json["trans"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rawLyric = json["lyric"] as? String, !rawLyric.isEmpty else { return nil }
+        let lyric = Self.decodeHTMLEntities(rawLyric)
+        let rawTrans = (json["trans"] as? String).map(Self.decodeHTMLEntities)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let trans = (rawTrans?.isEmpty == false) ? rawTrans : nil
         lyricCache.setObject(CachedLyricEntry(lyric: lyric, translation: trans), forKey: cacheKey)
         return (lyric, trans)
+    }
+
+    private static func decodeLyricPayload(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let decoded: String
+        if let data = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters),
+           let text = String(data: data, encoding: .utf8),
+           !text.isEmpty {
+            decoded = text
+        } else {
+            decoded = trimmed
+        }
+        return decodeHTMLEntities(decoded).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeHTMLEntities(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#32;", with: " ")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
     }
 
     /// QQ 音乐歌词（LRC 文本，兼容旧调用）
@@ -2179,7 +2279,8 @@ final class QQMusicAPI {
     }
 
     /// QQ 歌手热门歌曲（现行 musicu GetSingerSongList 接口，替代已下线的 fcg_v8_singer_track_cp）
-    func artistHotSongs(mid: String?, name: String, limit: Int = 120) async throws -> [Song] {
+    /// QQ 歌手歌曲列表（order: 1 = 按热度，0 = 按发行时间倒序）
+    func artistHotSongs(mid: String?, name: String, limit: Int = 120, order: Int = 1) async throws -> [Song] {
         guard let mid, !mid.isEmpty else { return [] }
         let targetCount = max(limit, 1)
         let pageSize = min(targetCount, 50)
@@ -2200,7 +2301,7 @@ final class QQMusicAPI {
                         "singerMid": mid,
                         "begin": begin,
                         "num": pageSize,
-                        "order": 1,
+                        "order": order,
                     ],
                 ],
             ]
@@ -2261,13 +2362,15 @@ final class QQMusicAPI {
                 let pmid = item["pmid"] as? String ?? ""
                 let coverMid = !pmid.isEmpty ? pmid : (albumMid.isEmpty ? nil : albumMid)
                 let trackCount = item["totalNum"] as? Int
+                let pubDate = (item["publishDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 albums.append(Album(
-                    id: "qq-album-\(albumMid)-\(albumName)",
+                    id: albumMid.isEmpty ? "qq-album-\(albumName)" : albumMid,
                     name: albumName,
                     artistName: (item["singerName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
                     coverURL: Self.photoURL(coverMid),
                     source: .qq,
-                    trackCount: (trackCount ?? 0) > 0 ? trackCount : nil
+                    trackCount: (trackCount ?? 0) > 0 ? trackCount : nil,
+                    publishDate: pubDate
                 ))
             }
             if !albums.isEmpty { return albums }
@@ -2283,16 +2386,104 @@ final class QQMusicAPI {
             let albumName = item["albumName"] as? String ?? ""
             guard !albumName.isEmpty else { continue }
             let albumMid = item["albumMID"] as? String ?? ""
+            let pubDate = (item["pubTime"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             albums.append(Album(
-                id: "qq-album-\(albumMid)-\(albumName)",
+                id: albumMid.isEmpty ? "qq-album-\(albumName)" : albumMid,
                 name: albumName,
                 artistName: name,
                 coverURL: Self.normalizedQQImageURL(item["pic"]) ?? Self.photoURL(albumMid.isEmpty ? nil : albumMid),
                 source: .qq,
-                trackCount: item["songnum"] as? Int
+                trackCount: item["songnum"] as? Int,
+                publishDate: pubDate
             ))
         }
         return albums
+    }
+
+    /// QQ 专辑完整曲目列表（官方 musicu `GetAlbumSongList` 接口，按专辑曲目顺序返回）
+    func albumSongs(albumMid: String, limit: Int = 100) async throws -> [Song] {
+        let trimmed = albumMid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req": [
+                "module": "music.musichallAlbum.AlbumSongList",
+                "method": "GetAlbumSongList",
+                "param": [
+                    "albumMid": trimmed,
+                    "begin": 0,
+                    "num": max(1, min(limit, 200)),
+                    "order": 2,
+                ],
+            ],
+        ]
+        let json = try await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader)
+        guard let req = json["req"] as? [String: Any],
+              let data = req["data"] as? [String: Any],
+              let list = data["songList"] as? [[String: Any]] else {
+            return []
+        }
+        var seen = Set<String>()
+        var result: [Song] = []
+        for entry in list {
+            let songDict = (entry["songInfo"] as? [String: Any]) ?? entry
+            if let parsed = song(from: songDict), seen.insert(parsed.identityKey).inserted {
+                result.append(parsed)
+            }
+        }
+        return result
+    }
+
+    /// 根据歌曲补查真实所属专辑（当本地缓存歌曲缺少 `qqAlbumMid` 或专辑名时调用）
+    func resolveAlbum(for song: Song) async -> Album? {
+        if let mid = song.qqAlbumMid, !mid.isEmpty {
+            let name = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Album(
+                id: mid,
+                name: name.isEmpty ? song.name : name,
+                artistName: song.artists,
+                coverURL: song.coverURL ?? Self.photoURL(mid),
+                source: .qq
+            )
+        }
+        if let songmid = song.qqMid, !songmid.isEmpty {
+            let qqAuth = QQMusicAuth.shared
+            let payload: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0, "uin": qqAuth.isLoggedIn ? qqAuth.uin : "0"],
+                "songinfo": [
+                    "module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq",
+                    "param": ["song_mid": songmid],
+                ],
+            ]
+            if let json = try? await musicu(payload, cookie: qqAuth.isLoggedIn ? qqAuth.cookieHeader : ""),
+               let block = json["songinfo"] as? [String: Any],
+               let data = block["data"] as? [String: Any],
+               let track = data["track_info"] as? [String: Any],
+               let albumDict = track["album"] as? [String: Any] {
+                let albumMid = (albumDict["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let albumPmid = (albumDict["pmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let albumName = Self.stripHighlightTags(albumDict["name"] as? String ?? song.album)
+                if !albumMid.isEmpty {
+                    return Album(
+                        id: albumMid,
+                        name: albumName.isEmpty ? song.name : albumName,
+                        artistName: song.artists,
+                        coverURL: Self.photoURL(albumPmid.isEmpty ? albumMid : albumPmid) ?? song.coverURL,
+                        source: .qq
+                    )
+                }
+            }
+        }
+        let fallbackName = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fallbackName.isEmpty else { return nil }
+        return Album(
+            id: "qq-album-name-\(fallbackName)",
+            name: fallbackName,
+            artistName: song.artists,
+            coverURL: song.coverURL,
+            source: .qq
+        )
     }
 
     /// 通用 QQ 歌曲解析（各接口字段略有差异，此处统一容错）
@@ -2350,8 +2541,26 @@ final class QQMusicAPI {
 
     private static func responseSummary(_ data: Data) -> String {
         let text = String(data: data, encoding: .utf8) ?? ""
-        let compact = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        var compact = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        let secretPattern = #"("(?:musickey|qm_keyst|qqmusic_key|refresh_key|refresh_token|access_token|authst|vkey)"\s*:\s*")[^"]*(")"#
+        if let regex = try? NSRegularExpression(pattern: secretPattern, options: .caseInsensitive) {
+            let range = NSRange(compact.startIndex..., in: compact)
+            compact = regex.stringByReplacingMatches(in: compact, options: [], range: range, withTemplate: "$1<redacted>$2")
+        }
         return "text=\(String(compact.prefix(300)))"
+    }
+
+    private static func isSensitiveLogKey(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        if lower == "qq" || lower == "userid" {
+            return true
+        }
+        let sensitiveTokens = [
+            "authst", "musickey", "keyst", "qqmusic_key", "vkey",
+            "uin", "g_tk", "token", "cookie", "secret", "password",
+            "skey", "openid", "purl",
+        ]
+        return sensitiveTokens.contains { lower.contains($0) }
     }
 
     private static func jsonSummary(_ value: [String: Any]) -> String {
@@ -2367,7 +2576,12 @@ final class QQMusicAPI {
                 lines.append("\(path): dict keys=[\(keys.joined(separator: ","))] \(codes.joined(separator: " "))")
                 guard depth < 4 else { return }
                 for key in keys {
-                    if let child = dict[key] { describe(child, path: "\(path).\(key)", depth: depth + 1) }
+                    guard let child = dict[key] else { continue }
+                    if Self.isSensitiveLogKey(key) {
+                        lines.append("\(path).\(key): <redacted>")
+                    } else {
+                        describe(child, path: "\(path).\(key)", depth: depth + 1)
+                    }
                 }
             } else if let array = value as? [Any] {
                 lines.append("\(path): array count=\(array.count)")

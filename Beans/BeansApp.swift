@@ -7,7 +7,6 @@ struct BeansApp: App {
     @StateObject private var player = PlayerManager()
     @StateObject private var theme = ThemeStore.shared
     @StateObject private var favorites = FavoritesStore.shared
-    @AppStorage("beans.disclaimerAccepted") private var disclaimerAccepted = false
     @AppStorage("beans.language") private var languageRaw = AppLanguage.chinese.rawValue
 
     init() {
@@ -43,9 +42,6 @@ struct BeansApp: App {
                     .environmentObject(player)
                     .environmentObject(theme)
                     .environmentObject(favorites)
-                if !disclaimerAccepted {
-                    OnboardingView { disclaimerAccepted = true }
-                }
             }
             .environment(\.locale, Locale(identifier: languageRaw))
             .task {
@@ -54,9 +50,11 @@ struct BeansApp: App {
                 player.resumePersistedPlaybackIfEnabled()
                 FontManager.reinstallIfNeeded()
                 theme.restoreWallpapersIfNeeded()
+                await QQMusicAuth.shared.refreshTokenIfNeeded()
             }
             .onChange(of: scenePhase) { phase in
                 guard phase == .active else { return }
+                Task { await QQMusicAuth.shared.refreshTokenIfNeeded() }
             }
         }
     }

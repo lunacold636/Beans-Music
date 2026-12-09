@@ -8,19 +8,14 @@ struct SettingsView: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage("beans.themeMode") private var themeModeRaw = BeansThemeMode.system.rawValue
-    @AppStorage("beans.audio.mixothers.v1") private var mixesWithOthers = false
     @AppStorage("beans.audioQuality") private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
-    @AppStorage(BeansHaptics.enabledKey) private var hapticsEnabled = true
-    @AppStorage("beans.playback.autoResumeLast") private var autoResumeLastPlayback = false
     @AppStorage("beans.pauseHomeRendering") private var homeRenderingPaused = false
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    @ObservedObject private var audioCache = AudioCacheManager.shared
 
     @State private var showQQLogin = false
     @State private var confirmQQLogout = false
-    @State private var confirmClearAudioCache = false
-    @State private var playbackExpanded = false
+    @State private var showPlaybackSettings = false
     /// 更新日志
     @State private var showChangelog = false
     @State private var backupDoc: BackupDocument?
@@ -31,7 +26,6 @@ struct SettingsView: View {
     @State private var showEqualizer = false
     @State private var backupExpanded = false
     @State private var backupIncludeAccounts = false
-    @State private var backupIncludeWallpapers = false
     @State private var backupMessage: String?
     /// 日志
     @State private var showLogViewer = false
@@ -40,79 +34,18 @@ struct SettingsView: View {
         BeansThemeMode(rawValue: themeModeRaw) ?? .system
     }
 
-    private var playbackAudioQualitySelection: Binding<BeansAudioQuality> {
-        Binding(
-            get: { BeansAudioQuality(rawValue: playbackAudioQualityRaw) ?? .hires },
-            set: { playbackAudioQualityRaw = $0.rawValue }
-        )
-    }
-
-    private var playbackQualitySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 9) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.beansAmber)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(beansLocalized("播放音质", "Playback quality"))
-                        .font(BeansFont.appFont(14, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    Text(beansLocalized("按列表选择，无法使用时会由平台自动降级。", "Choose a quality below; the platform will downgrade automatically when unavailable."))
-                        .font(BeansFont.appFont(10))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(1)
-                }
-                Spacer()
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(BeansAudioQuality.allCases) { quality in
-                        let selected = playbackAudioQualitySelection.wrappedValue == quality
-                        Button {
-                            playbackAudioQualitySelection.wrappedValue = quality
-                            BeansHaptics.select()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(quality.displayName)
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                }
-                            }
-                            .font(BeansFont.appFont(12, selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
-                            .padding(.horizontal, 12)
-                            .frame(height: 31)
-                            .background {
-                                Capsule()
-                                    .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
-                            }
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 1)
-            }
-        }
-    }
-
     var body: some View {
         BeansNavigationStack {
             ZStack {
                 GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                         qqAccountSection
                         playbackSection
                         equalizerSection
                         backupSection
                         logSection
+                        aboutSection
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -169,13 +102,9 @@ struct SettingsView: View {
             EqualizerSettingsView()
                 .environmentObject(theme)
         }
-        .confirmationDialog("确定清空全部已缓存的音频文件吗？", isPresented: $confirmClearAudioCache, titleVisibility: .visible) {
-            Button("清空缓存", role: .destructive) {
-                audioCache.clearAll()
-                BeansHaptics.success()
-                ToastCenter.shared.show("音频缓存已清空")
-            }
-            Button("取消", role: .cancel) {}
+        .sheet(isPresented: $showPlaybackSettings) {
+            PlaybackSettingsSheet()
+                .environmentObject(theme)
         }
         .fullScreenCover(isPresented: $showRestorePicker) {
             BackupDocumentPicker { url in
@@ -325,192 +254,40 @@ struct SettingsView: View {
     }
 
     private var playbackSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                BeansHaptics.select()
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    playbackExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("播放设置")
-                            .font(BeansFont.appFont(15))
-                            .foregroundStyle(Color.beansLabel)
-                    }
-                    Spacer()
-                    Image(systemName: playbackExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 13)
-                .background {
-                    BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(GlassPressButtonStyle(scale: 0.98))
-
-            if playbackExpanded {
-            VStack(spacing: 14) {
-                Toggle(isOn: $mixesWithOthers) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "speaker.wave.2.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color.beansAmber)
-                            .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("与其他音频同时播放")
-                                .font(BeansFont.appFont(15))
-                                .foregroundStyle(Color.beansLabel)
-                        }
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(Color.beansAmber)
-                .onChange(of: mixesWithOthers) { value in
-                    PlayerManager.applyAudioMixPreference(value)
-                }
-
-                Divider().overlay(Color.beansComment.opacity(0.15))
-
-                Toggle(isOn: $autoResumeLastPlayback) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "play.square.stack.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color.beansAmber)
-                            .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(beansLocalized("启动时自动播放上次歌曲", "Auto-play the last song on launch"))
-                                .font(BeansFont.appFont(15))
-                                .foregroundStyle(Color.beansLabel)
-                            Text(beansLocalized("打开软件后自动恢复上次未播放完的歌曲", "Automatically resume the last unfinished song when the app starts."))
-                                .font(BeansFont.appFont(11))
-                                .foregroundStyle(Color.beansComment)
-                        }
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(Color.beansAmber)
-
-                Divider().overlay(Color.beansComment.opacity(0.15))
-
-                playbackQualitySection
-
-                Divider().overlay(Color.beansComment.opacity(0.15))
-
-                Toggle(isOn: $hapticsEnabled) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "iphone.radiowaves.left.and.right")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color.beansAmber)
-                            .frame(width: 28)
-                        Text(beansLocalized("触感反馈", "Haptic Feedback"))
-                            .font(BeansFont.appFont(15))
-                            .foregroundStyle(Color.beansLabel)
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(Color.beansAmber)
-
-                Divider().overlay(Color.beansComment.opacity(0.15))
-
-                audioCacheSection
-
-            }
-            .padding(16)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            }
-            .beansCardShadow(radius: 9, y: 3)
-            .transition(.opacity.combined(with: .move(edge: .top)))
-            .onAppear {
-                audioCache.refreshStats()
-            }
-            }
-        }
-    }
-
-    private var audioCacheSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "internaldrive.fill")
+        let currentQuality = BeansAudioQuality(rawValue: playbackAudioQualityRaw) ?? .hires
+        return Button {
+            BeansHaptics.select()
+            showPlaybackSettings = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "play.circle.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(Color.beansAmber)
-                    .frame(width: 24)
+                    .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("音频播放缓存")
-                        .font(BeansFont.appFont(14, .semibold))
+                    Text("播放设置")
+                        .font(BeansFont.appFont(15))
                         .foregroundStyle(Color.beansLabel)
-                    Text("已缓存 \(audioCache.cachedCount) 首 · \(audioCache.formattedUsedSize)")
+                    Text("音质、音频缓存与后台播放")
                         .font(BeansFont.appFont(11))
                         .foregroundStyle(Color.beansComment)
                 }
                 Spacer()
-                if audioCache.usedBytes > 0 {
-                    Button {
-                        BeansHaptics.tap()
-                        confirmClearAudioCache = true
-                    } label: {
-                        Text("清空")
-                            .font(BeansFont.appFont(12, .medium))
-                            .foregroundStyle(Color.red)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background { BeansSurface(shape: Capsule()) }
-                    }
-                    .buttonStyle(GlassPressButtonStyle(scale: 0.95))
-                }
+                Text(currentQuality.displayName)
+                    .font(BeansFont.appFont(12, .medium))
+                    .foregroundStyle(Color.beansAmber)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.beansComment.opacity(0.6))
             }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(AudioCacheManager.limitOptionsMB, id: \.self) { mb in
-                        let selected = audioCache.maxSizeMB == mb
-                        Button {
-                            audioCache.maxSizeMB = mb
-                            BeansHaptics.select()
-                        } label: {
-                            Text(AudioCacheManager.formatLimitLabel(mb))
-                                .font(BeansFont.appFont(12, selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                .background {
-                                    Capsule()
-                                        .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
-                                }
-                                .overlay {
-                                    Capsule()
-                                        .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-
-            Toggle(isOn: Binding(
-                get: { audioCache.wifiOnly },
-                set: { audioCache.wifiOnly = $0 }
-            )) {
-                Text("仅 Wi-Fi 自动缓存")
-                    .font(BeansFont.appFont(13))
-                    .foregroundStyle(Color.beansLabel)
-            }
-            .toggleStyle(.switch)
-            .tint(Color.beansAmber)
-
-            Text("听过的歌曲会自动按音质缓存在本机，再次播放直接秒播不耗流量，超过上限时自动清理最久未听的歌曲。")
-                .font(BeansFont.appFont(11))
-                .foregroundStyle(Color.beansComment)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(GlassPressButtonStyle(scale: 0.98))
     }
 
     /// 更新日志入口
@@ -578,11 +355,7 @@ struct SettingsView: View {
                     .tint(Color.beansAmber)
                     .font(BeansFont.appFont(13))
                 Divider().opacity(0.35)
-                Toggle("备份壁纸图片", isOn: $backupIncludeWallpapers)
-                    .tint(Color.beansAmber)
-                    .font(BeansFont.appFont(13))
-                Divider().opacity(0.35)
-                Text("默认不带账号登录信息；关闭壁纸后只备份普通设置，不写入壁纸图片数据")
+                Text("默认不带账号登录信息；开启后会将登录凭证（含续期密钥）明文写入备份文件，请妥善保管勿分享他人")
                     .font(BeansFont.appFont(11))
                     .foregroundStyle(Color.beansComment)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -594,7 +367,7 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 backupActionButton(icon: "square.and.arrow.up", title: "导出备份") {
                     BeansHaptics.tap()
-                    exportBackup(includeAccounts: backupIncludeAccounts, includeWallpapers: backupIncludeWallpapers)
+                    exportBackup(includeAccounts: backupIncludeAccounts, includeWallpapers: false)
                 }
                 backupActionButton(icon: "square.and.arrow.down", title: "导入恢复") {
                     BeansHaptics.tap()
@@ -694,6 +467,18 @@ struct SettingsView: View {
             guard JSONSerialization.isValidJSONObject([key: safe]) else { continue }
             payload[key] = safe
         }
+        // 账号 Cookie 与续期凭证存在 Keychain 中，开启「备份登录信息」时显式写入备份载荷
+        if includeAccounts {
+            let cookies = QQMusicAuth.shared.backupCookiesSnapshot
+            if !cookies.isEmpty {
+                payload["beans.qqmusic.cookie.v1"] = cookies
+            }
+            if let meta = QQMusicAuth.shared.loadRefreshMetaFromKeychain(),
+               let metaData = try? JSONEncoder().encode(meta),
+               let metaObj = try? JSONSerialization.jsonObject(with: metaData) {
+                payload["beans.qqmusic.refresh.v1"] = metaObj
+            }
+        }
         // 字体文件（Documents/Fonts）随备份一起导出
         if let font = FontManager.exportFontData() {
             payload["beans.font.restore"] = [
@@ -774,6 +559,27 @@ struct SettingsView: View {
         theme.reloadWallpapersFromBackup()
         // 恢复歌词背景图片：路径变化时按备份的 base64 重建文件
         LyricBackgroundStore.restoreFromBackup()
+        // 恢复登录 Cookie 与续期元数据（写入 Keychain 并立即激活登录态）
+        if let rawCookies = json["beans.qqmusic.cookie.v1"] as? [String: Any] {
+            let cookies = rawCookies.reduce(into: [String: String]()) { result, pair in
+                if let val = pair.value as? String, !val.isEmpty {
+                    result[pair.key] = val
+                }
+            }
+            var restoredMeta: QQMusicAuth.RefreshCredentialMeta?
+            if let rawMeta = json["beans.qqmusic.refresh.v1"],
+               JSONSerialization.isValidJSONObject(rawMeta),
+               let metaData = try? JSONSerialization.data(withJSONObject: rawMeta) {
+                restoredMeta = try? JSONDecoder().decode(QQMusicAuth.RefreshCredentialMeta.self, from: metaData)
+            }
+            if !cookies.isEmpty {
+                let nick = json["beans.qqmusic.nickname.v1"] as? String
+                QQMusicAuth.shared.importCookies(cookies, nickname: nick, refreshMeta: restoredMeta)
+                defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
+                defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
+                count += 1
+            }
+        }
         // 恢复字体文件
         if let fontPayload = json["beans.font.restore"] as? [String: Any],
            let name = fontPayload["name"] as? String,
@@ -868,6 +674,42 @@ struct SettingsView: View {
         .buttonStyle(GlassPressButtonStyle(scale: 0.95))
     }
 
+    private var aboutSection: some View {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = info?["CFBundleVersion"] as? String ?? "1"
+        let versionText = "v\(version) (Build \(build))"
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "关于")
+            Button {
+                UIPasteboard.general.string = versionText
+                BeansHaptics.tap()
+                ToastCenter.shared.show("已复制版本号：\(versionText)")
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color.beansAmber)
+                        .frame(width: 28)
+                    Text("版本号")
+                        .font(BeansFont.appFont(15))
+                        .foregroundStyle(Color.beansLabel)
+                    Spacer()
+                    Text(versionText)
+                        .font(BeansFont.appFont(13, .medium))
+                        .foregroundStyle(Color.beansComment)
+                }
+                .padding(16)
+                .background {
+                    BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .beansCardShadow(radius: 8, y: 3)
+        }
+    }
+
     private var footerNote: some View {
         VStack(spacing: 6) {
             Text("Beans Music · 仅供学习交流，纯 AI 实现此应用")
@@ -933,6 +775,247 @@ struct SettingsView: View {
 }
 
 // MARK: - 均衡器
+
+struct PlaybackSettingsSheet: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("beans.audio.mixothers.v1") private var mixesWithOthers = false
+    @AppStorage("beans.audioQuality") private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(BeansHaptics.enabledKey) private var hapticsEnabled = true
+    @AppStorage("beans.playback.autoResumeLast") private var autoResumeLastPlayback = false
+    @ObservedObject private var audioCache = AudioCacheManager.shared
+    @State private var confirmClearAudioCache = false
+
+    private var selectedQuality: BeansAudioQuality {
+        BeansAudioQuality(rawValue: playbackAudioQualityRaw) ?? .hires
+    }
+
+    var body: some View {
+        BeansNavigationStack {
+            ZStack {
+                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                ScrollView {
+                    VStack(spacing: 14) {
+                        VStack(spacing: 14) {
+                            Toggle(isOn: $mixesWithOthers) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "speaker.wave.2.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Color.beansAmber)
+                                        .frame(width: 28)
+                                    Text("与其他音频同时播放")
+                                        .font(BeansFont.appFont(15))
+                                        .foregroundStyle(Color.beansLabel)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .tint(Color.beansAmber)
+                            .onChange(of: mixesWithOthers) { value in
+                                PlayerManager.applyAudioMixPreference(value)
+                            }
+
+                            Divider().overlay(Color.beansComment.opacity(0.15))
+
+                            Toggle(isOn: $autoResumeLastPlayback) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "play.square.stack.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Color.beansAmber)
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(beansLocalized("启动时自动播放上次歌曲", "Auto-play the last song on launch"))
+                                            .font(BeansFont.appFont(15))
+                                            .foregroundStyle(Color.beansLabel)
+                                        Text(beansLocalized("打开软件后自动恢复上次未播放完的歌曲", "Automatically resume the last unfinished song when the app starts."))
+                                            .font(BeansFont.appFont(11))
+                                            .foregroundStyle(Color.beansComment)
+                                    }
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .tint(Color.beansAmber)
+
+                            Divider().overlay(Color.beansComment.opacity(0.15))
+
+                            Toggle(isOn: $hapticsEnabled) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "iphone.radiowaves.left.and.right")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Color.beansAmber)
+                                        .frame(width: 28)
+                                    Text(beansLocalized("触感反馈", "Haptic Feedback"))
+                                        .font(BeansFont.appFont(15))
+                                        .foregroundStyle(Color.beansLabel)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .tint(Color.beansAmber)
+                        }
+                        .padding(16)
+                        .background {
+                            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 9) {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Color.beansAmber)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(beansLocalized("播放音质", "Playback quality"))
+                                        .font(BeansFont.appFont(14, .semibold))
+                                        .foregroundStyle(Color.beansLabel)
+                                    Text(beansLocalized("按列表选择，无法使用时会由平台自动降级。", "Choose a quality below; the platform will downgrade automatically when unavailable."))
+                                        .font(BeansFont.appFont(10))
+                                        .foregroundStyle(Color.beansComment)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(BeansAudioQuality.allCases) { quality in
+                                        let selected = selectedQuality == quality
+                                        Button {
+                                            playbackAudioQualityRaw = quality.rawValue
+                                            BeansHaptics.select()
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text(quality.displayName)
+                                                if selected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                }
+                                            }
+                                            .font(BeansFont.appFont(12, selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 31)
+                                            .background {
+                                                Capsule()
+                                                    .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
+                                            }
+                                            .overlay {
+                                                Capsule()
+                                                    .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 1)
+                            }
+                        }
+                        .padding(16)
+                        .background {
+                            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "internaldrive.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Color.beansAmber)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("音频播放缓存")
+                                        .font(BeansFont.appFont(14, .semibold))
+                                        .foregroundStyle(Color.beansLabel)
+                                    Text("已缓存 \(audioCache.cachedCount) 首 · \(audioCache.formattedUsedSize)")
+                                        .font(BeansFont.appFont(11))
+                                        .foregroundStyle(Color.beansComment)
+                                }
+                                Spacer()
+                                if audioCache.usedBytes > 0 {
+                                    Button {
+                                        BeansHaptics.tap()
+                                        confirmClearAudioCache = true
+                                    } label: {
+                                        Text("清空")
+                                            .font(BeansFont.appFont(12, .medium))
+                                            .foregroundStyle(Color.red)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5)
+                                            .background { BeansSurface(shape: Capsule()) }
+                                    }
+                                    .buttonStyle(GlassPressButtonStyle(scale: 0.95))
+                                }
+                            }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(AudioCacheManager.limitOptionsMB, id: \.self) { mb in
+                                        let selected = audioCache.maxSizeMB == mb
+                                        Button {
+                                            audioCache.maxSizeMB = mb
+                                            BeansHaptics.select()
+                                        } label: {
+                                            Text(AudioCacheManager.formatLimitLabel(mb))
+                                                .font(BeansFont.appFont(12, selected ? .semibold : .medium))
+                                                .foregroundStyle(selected ? Color.beansAmber : Color.beansLabel)
+                                                .padding(.horizontal, 12)
+                                                .frame(height: 30)
+                                                .background {
+                                                    Capsule()
+                                                        .fill(selected ? Color.beansAmber.opacity(0.14) : Color.beansLabel.opacity(0.055))
+                                                }
+                                                .overlay {
+                                                    Capsule()
+                                                        .strokeBorder(selected ? Color.beansAmber.opacity(0.42) : Color.beansLabel.opacity(0.08), lineWidth: 0.8)
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 1)
+                            }
+
+                            Toggle(isOn: Binding(
+                                get: { audioCache.wifiOnly },
+                                set: { audioCache.wifiOnly = $0 }
+                            )) {
+                                Text("仅 Wi-Fi 自动缓存")
+                                    .font(BeansFont.appFont(13))
+                                    .foregroundStyle(Color.beansLabel)
+                            }
+                            .toggleStyle(.switch)
+                            .tint(Color.beansAmber)
+
+                            Text("听过的歌曲会自动按音质缓存在本机，再次播放直接秒播不耗流量，超过上限时自动清理最久未听的歌曲。")
+                                .font(BeansFont.appFont(11))
+                                .foregroundStyle(Color.beansComment)
+                        }
+                        .padding(16)
+                        .background {
+                            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .beansScrollIndicatorsHidden()
+            }
+            .navigationTitle("播放设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .onAppear { audioCache.refreshStats() }
+        .confirmationDialog("确定清空全部已缓存的音频文件吗？", isPresented: $confirmClearAudioCache, titleVisibility: .visible) {
+            Button("清空缓存", role: .destructive) {
+                audioCache.clearAll()
+                BeansHaptics.success()
+                ToastCenter.shared.show("音频缓存已清空")
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
 
 struct EqualizerSettingsView: View {
     @EnvironmentObject private var theme: ThemeStore
