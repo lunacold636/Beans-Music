@@ -1,0 +1,561 @@
+import Foundation
+
+extension QQMusicAPI {
+    // MARK: - 评论区 / 排行榜 / 推荐 / 歌单
+
+    /// QQ 音乐评论分页（fcg_global_comment_h5；topid 必须用数字 songid 并带 cid/reqtype，用 songmid 会返回空）
+    /// pagenum 从 0 开始；热评只在第一页返回，翻页只取普通评论
+    struct QQCommentPage {
+        let comments: [SongComment]
+        let total: Int
+    }
+
+    func comments(songID: Int, limit: Int = 25, pagenum: Int = 0) async throws -> QQCommentPage {
+        let json = try await postForm("https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2", body: [
+            "biztype": 1,
+            "topid": songID,
+            "LoginUin": 0,
+            "cmd": 8,
+            "pagenum": max(pagenum, 0),
+            "pagesize": min(max(limit, 1), 25)
+        ])
+        let hot = pagenum == 0 ? (((json["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []) : []
+        let normal = ((json["comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []
+        let commentTotal = ((json["comment"] as? [String: Any])?["commenttotal"] as? Int) ?? 0
+        var seen = Set<String>()
+        var result: [SongComment] = []
+        let taggedItems: [(item: [String: Any], isHot: Bool)] =
+            hot.map { ($0, true) } + normal.map { ($0, false) }
+        for (item, isHotItem) in taggedItems {
+            let rootID = (item["rootcommentid"] as? String) ?? (item["rootcommentid"] as? NSNumber)?.stringValue ?? ""
+            let commentID = (item["commentid"] as? String) ?? (item["commentid"] as? NSNumber)?.stringValue ?? ""
+            var content = Self.decodeCommentEmoji(item["rootcommentcontent"] as? String ?? "")
+            content = content.replacingOccurrences(of: "\\n", with: "\n")
+            guard !content.isEmpty else { continue }
+            var nick = item["nick"] as? String ?? ""
+            if nick.isEmpty { nick = item["rootcommentnick"] as? String ?? "" }
+            if nick.hasPrefix("@") { nick = String(nick.dropFirst()) }
+            let time = item["time"] as? TimeInterval ?? 0
+            let key: String
+            if !rootID.isEmpty || !commentID.isEmpty {
+                key = rootID + "_" + commentID
+            } else {
+                key = "\(nick)_\(Int(time))_\(content.prefix(40))"
+            }
+            guard seen.insert(key).inserted else { continue }
+            result.append(SongComment(
+                id: Self.stableHashID(key),
+                content: content,
+                nickname: nick,
+                avatarURL: Self.normalizedQQImageURL(item["avatarurl"]),
+                time: time > 0 ? Date(timeIntervalSince1970: time) : Date(),
+                likedCount: Self.integerValue(item["praisenum"]),
+                isHot: isHotItem
+            ))
+        }
+        return QQCommentPage(comments: result, total: commentTotal)
+    }
+
+    /// QQ 评论表情解码（[em]eXXXXXX[/em] → 对应 Unicode 表情）
+    static let commentEmojis: [String: String] = [
+        "e400846": "😘",
+        "e400874": "😴",
+        "e400825": "😃",
+        "e400847": "😙",
+        "e400835": "😍",
+        "e400873": "😳",
+        "e400836": "😎",
+        "e400867": "😭",
+        "e400832": "😊",
+        "e400837": "😏",
+        "e400875": "😫",
+        "e400831": "😉",
+        "e400855": "😡",
+        "e400823": "😄",
+        "e400862": "😨",
+        "e400844": "😖",
+        "e400841": "😓",
+        "e400830": "😈",
+        "e400828": "😆",
+        "e400833": "😋",
+        "e400822": "😀",
+        "e400843": "😕",
+        "e400829": "😇",
+        "e400824": "😂",
+        "e400834": "😌",
+        "e400877": "😷",
+        "e400132": "🍉",
+        "e400181": "🍺",
+        "e401067": "☕️",
+        "e400186": "🥧",
+        "e400343": "🐷",
+        "e400116": "🌹",
+        "e400126": "🍃",
+        "e400613": "💋",
+        "e401236": "❤️",
+        "e400622": "💔",
+        "e400637": "💣",
+        "e400643": "💩",
+        "e400773": "🔪",
+        "e400102": "🌛",
+        "e401328": "🌞",
+        "e400420": "👏",
+        "e400914": "🙌",
+        "e400408": "👍",
+        "e400414": "👎",
+        "e401121": "✋",
+        "e400396": "👋",
+        "e400384": "👉",
+        "e401115": "✊",
+        "e400402": "👌",
+        "e400905": "🙈",
+        "e400906": "🙉",
+        "e400907": "🙊",
+        "e400562": "👻",
+        "e400932": "🙏",
+        "e400644": "💪",
+        "e400611": "💉",
+        "e400185": "🎁",
+        "e400655": "💰",
+        "e400325": "🐥",
+        "e400612": "💊",
+        "e400198": "🎉",
+        "e401685": "⚡️",
+        "e400631": "💝",
+        "e400768": "🔥",
+        "e400432": "👑",
+    ]
+    static func decodeCommentEmoji(_ raw: String) -> String {
+        var text = raw
+        while let range = text.range(of: #"\[em\]e\d+\[/em\]"#, options: .regularExpression) {
+            let token = String(text[range])
+            let code = token.replacingOccurrences(of: "[em]", with: "").replacingOccurrences(of: "[/em]", with: "")
+            text.replaceSubrange(range, with: commentEmojis[code] ?? "")
+        }
+        return text
+    }
+
+    /// QQ 峰尖榜总览（榜单列表在响应的 data.topList，字段为 topTitle / picUrl）
+    func topLists() async throws -> [QQTopInfo] {
+        let url = "https://c.y.qq.com/v8/fcg-bin/fcg_myqq_toplist.fcg?format=json"
+        let json = try await get(url)
+        let data = json["data"] as? [String: Any] ?? json
+        let list = data["topList"] as? [[String: Any]] ?? []
+        var result: [QQTopInfo] = []
+        for item in list {
+            guard let id = item["id"] as? Int else { continue }
+            let name = item["topTitle"] as? String ?? (item["title"] as? String ?? "")
+            // 总览接口同时返回 MV/有声等非歌曲榜单；它们的详情接口没有可解析的歌曲，
+            // 继续展示会让用户点进一个空白榜单。只保留歌曲榜单。
+            guard !Self.isNonSongTopList(id: id, name: name) else { continue }
+            let songs = (item["songList"] as? [[String: Any]]) ?? []
+            let topNames = songs.compactMap { $0["songname"] as? String }.prefix(3).map { $0 }
+            result.append(QQTopInfo(
+                id: id,
+                name: name,
+                subTitle: item["subTitle"] as? String ?? "",
+                topSongNames: topNames,
+                coverURL: Self.normalizedQQImageURL(item["picUrl"])
+            ))
+        }
+        return result
+    }
+
+    static func isNonSongTopList(id: Int, name: String) -> Bool {
+        // These IDs are currently exposed by QQ's overview endpoint but return no
+        // playable song records from fcg_v8_toplist_cp.fcg.
+        if id == 201 || id == 75 { return true }
+        let normalized = name.lowercased()
+        return normalized.contains("mv") || name.contains("有声") || name.contains("电台")
+    }
+
+    /// 某个峰尖榜的歌曲列表
+    func topListSongs(topid: Int, limit: Int = 30) async throws -> [Song] {
+        let url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?format=json&page=detail&type=top&topid=\(topid)&song_begin=0&song_num=\(limit)"
+        let json = try await get(url)
+        let list = json["songlist"] as? [[String: Any]] ?? []
+        return list.compactMap { item -> Song? in
+            if let data = item["data"] as? [String: Any] {
+                return song(from: data)
+            }
+            return song(from: item)
+        }
+    }
+
+    /// 相似歌曲推荐（TrackRelationServer.GetSimilarSongs）
+    func similarSongs(songID: Int, limit: Int = 15) async throws -> [Song] {
+        guard songID > 0 else { return [] }
+        let data = try await mobileMusicu(
+            module: "music.recommend.TrackRelationServer",
+            method: "GetSimilarSongs",
+            param: ["songid": songID]
+        )
+        let list = data["vecSong"] as? [[String: Any]] ?? []
+        var result: [Song] = []
+        for entry in list {
+            let raw = (entry["track"] as? [String: Any]) ?? entry
+            if let s = song(from: raw) {
+                result.append(s)
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
+
+    /// QQ 个性化每日推荐：
+    /// 登录后优先调用腾讯官方「私人雷达 (TrackRelationServer.GetRadarSong)」+「猜你喜欢 (MbTrackRadioSvr.get_radio_track)」
+    /// + 基于收藏歌曲的「相似歌曲 (TrackRelationServer.GetSimilarSongs)」；未登录或接口为空时回退三榜混合。
+    func recommendSongs(limit: Int = 30) async throws -> [Song] {
+        var songs: [Song] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ batch: [Song]) {
+            for s in batch {
+                if seen.insert(s.identityKey).inserted {
+                    songs.append(s)
+                }
+            }
+        }
+
+        var hadSuccess = false
+        var lastError: Error?
+
+        if QQMusicAuth.shared.hasCredentials {
+            // 1. 私人雷达推荐（精准贴合当前账号听歌口味）
+            do {
+                let radarData = try await mobileMusicu(
+                    module: "music.recommend.TrackRelationServer",
+                    method: "GetRadarSong",
+                    param: ["Page": 1, "ReqType": 0, "FavSongs": [], "EntranceSongs": []]
+                )
+                hadSuccess = true
+                let vec = radarData["VecSongs"] as? [[String: Any]] ?? []
+                let radarSongs = vec.compactMap { entry -> Song? in
+                    let raw = (entry["Track"] as? [String: Any]) ?? (entry["track"] as? [String: Any]) ?? entry
+                    return song(from: raw)
+                }
+                appendUnique(radarSongs)
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                lastError = error
+            }
+
+            // 2. 猜你喜欢电台（id=99）
+            if songs.count < limit {
+                do {
+                    let radioData = try await mobileMusicu(
+                        module: "music.radioProxy.MbTrackRadioSvr",
+                        method: "get_radio_track",
+                        param: ["id": 99, "num": 12, "from": 0, "scene": 0, "song_ids": []]
+                    )
+                    hadSuccess = true
+                    let tracks = radioData["tracks"] as? [[String: Any]] ?? []
+                    appendUnique(tracks.compactMap { song(from: $0) })
+                } catch {
+                    if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                    lastError = error
+                }
+            }
+
+            // 3. 基于「我喜欢」中的随机种子拉取相似歌曲补充
+            if songs.count < limit {
+                do {
+                    let favs = try await favoriteSongs(limit: 20)
+                    if !favs.isEmpty {
+                        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
+                        let seed1 = favs[day % favs.count]
+                        let seed2 = favs[(day * 7 + 3) % favs.count]
+                        for seed in [seed1, seed2] where seed.id > 0 {
+                            do {
+                                let sim = try await similarSongs(songID: seed.id, limit: 10)
+                                hadSuccess = true
+                                appendUnique(sim)
+                            } catch {
+                                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                                lastError = error
+                            }
+                            if songs.count >= limit { break }
+                        }
+                    }
+                } catch {
+                    if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                    lastError = error
+                }
+            }
+
+            if !songs.isEmpty {
+                return Array(songs.prefix(limit))
+            }
+        }
+
+        // 未登录兜底：热歌/新歌/飙升 三榜混合
+        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
+        let per = max(8, (limit + 2) / 3)
+        for topid in [26, 27, 62] {
+            try Task.checkCancellation()
+            do {
+                let list = try await topListSongs(topid: topid, limit: per)
+                hadSuccess = true
+                appendUnique(list)
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                lastError = error
+            }
+        }
+        if songs.isEmpty && !hadSuccess, let lastError {
+            throw lastError
+        }
+        var rng = SeededRNG(state: UInt64(day) &* 2654435761)
+        songs.shuffle(using: &rng)
+        return Array(songs.prefix(limit))
+    }
+
+    /// QQ 歌手热门歌曲（现行 musicu GetSingerSongList 接口，替代已下线的 fcg_v8_singer_track_cp）
+    /// QQ 歌手歌曲列表（order: 1 = 按热度，0 = 按发行时间倒序）
+    func artistHotSongs(mid: String?, name: String, limit: Int = 120, order: Int = 1) async throws -> [Song] {
+        guard let mid, !mid.isEmpty else { return [] }
+        let targetCount = max(limit, 1)
+        let pageSize = min(targetCount, 50)
+        var songs: [Song] = []
+        var seen = Set<String>()
+        var begin = 0
+        let qqAuth = QQMusicAuth.shared
+        let cookie = qqAuth.hasCredentials ? qqAuth.cookieHeader : ""
+
+        while songs.count < targetCount {
+            try Task.checkCancellation()
+            let payload: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0],
+                "req_1": [
+                    "module": "music.musichallSong.SongListInter",
+                    "method": "GetSingerSongList",
+                    "param": [
+                        "singerMid": mid,
+                        "begin": begin,
+                        "num": pageSize,
+                        "order": order,
+                    ],
+                ],
+            ]
+            let json: [String: Any]
+            do {
+                json = try await musicu(payload, cookie: cookie, timeout: 12)
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                if songs.isEmpty { throw error }
+                break
+            }
+            guard let req = json["req_1"] as? [String: Any],
+                  let data = req["data"] as? [String: Any],
+                  let list = data["songList"] as? [[String: Any]],
+                  !list.isEmpty else {
+                break
+            }
+
+            var added = 0
+            for item in list {
+                let raw = (item["songInfo"] as? [String: Any]) ?? (item["musicData"] as? [String: Any]) ?? item
+                guard let parsed = song(from: raw), seen.insert(parsed.identityKey).inserted else { continue }
+                songs.append(parsed)
+                added += 1
+                if songs.count >= targetCount { break }
+            }
+
+            guard added > 0 else { break }
+            begin += list.count
+            if list.count < pageSize { break }
+        }
+        return Array(songs.prefix(targetCount))
+    }
+
+    /// QQ 歌手专辑（现行 musicu GetAlbumList 接口，必要时回退 fcg_v8_singer_album）
+    func artistAlbums(mid: String?, name: String, limit: Int = 30) async throws -> [Album] {
+        guard let mid, !mid.isEmpty else { return [] }
+        try Task.checkCancellation()
+        let qqAuth = QQMusicAuth.shared
+        let cookie = qqAuth.hasCredentials ? qqAuth.cookieHeader : ""
+        var hadSuccess = false
+        var lastError: Error?
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req_1": [
+                "module": "music.musichallAlbum.AlbumListServer",
+                "method": "GetAlbumList",
+                "param": [
+                    "singerMid": mid,
+                    "begin": 0,
+                    "num": max(limit, 1),
+                    "order": 0,
+                ],
+            ],
+        ]
+        do {
+            let json = try await musicu(payload, cookie: cookie, timeout: 12)
+            let req = json["req_1"] as? [String: Any]
+            if Self.optionalInt(json["code"]) == 0, Self.optionalInt(req?["code"]) == 0 {
+                hadSuccess = true
+            }
+            if let data = req?["data"] as? [String: Any],
+               let list = data["albumList"] as? [[String: Any]],
+               !list.isEmpty {
+                var albums: [Album] = []
+                for item in list {
+                    let albumName = item["albumName"] as? String ?? ""
+                    guard !albumName.isEmpty else { continue }
+                    let albumMid = item["albumMid"] as? String ?? (item["albumMID"] as? String ?? "")
+                    let pmid = item["pmid"] as? String ?? ""
+                    let coverMid = !pmid.isEmpty ? pmid : (albumMid.isEmpty ? nil : albumMid)
+                    let trackCount = Self.optionalInt(item["totalNum"])
+                    let pubDate = (item["publishDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    albums.append(Album(
+                        id: albumMid.isEmpty ? "qq-album-\(albumName)" : albumMid,
+                        name: albumName,
+                        artistName: (item["singerName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name,
+                        coverURL: Self.photoURL(coverMid),
+                        source: .qq,
+                        trackCount: (trackCount ?? 0) > 0 ? trackCount : nil,
+                        publishDate: pubDate
+                    ))
+                }
+                if !albums.isEmpty { return albums }
+            }
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            lastError = error
+        }
+
+        try Task.checkCancellation()
+        guard let url = Self.buildURL(
+            "https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_album.fcg",
+            queryItems: [
+                ("singer_mid", mid), ("order", "time"), ("begin", "0"),
+                ("num", String(limit)), ("format", "json"),
+            ]
+        ) else {
+            if !hadSuccess, let lastError { throw lastError }
+            return []
+        }
+        let json: [String: Any]
+        do {
+            json = try await get(url)
+            hadSuccess = true
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            if !hadSuccess { throw lastError ?? error }
+            return []
+        }
+        let data = json["data"] as? [String: Any] ?? [:]
+        let list = data["list"] as? [[String: Any]] ?? []
+        var albums: [Album] = []
+        for item in list {
+            let albumName = item["albumName"] as? String ?? ""
+            guard !albumName.isEmpty else { continue }
+            let albumMid = item["albumMID"] as? String ?? ""
+            let pubDate = (item["pubTime"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            albums.append(Album(
+                id: albumMid.isEmpty ? "qq-album-\(albumName)" : albumMid,
+                name: albumName,
+                artistName: name,
+                coverURL: Self.normalizedQQImageURL(item["pic"]) ?? Self.photoURL(albumMid.isEmpty ? nil : albumMid),
+                source: .qq,
+                trackCount: Self.optionalInt(item["songnum"]),
+                publishDate: pubDate
+            ))
+        }
+        return albums
+    }
+
+    /// QQ 专辑完整曲目列表（官方 musicu `GetAlbumSongList` 接口，按专辑曲目顺序返回）
+    func albumSongs(albumMid: String, limit: Int = 100) async throws -> [Song] {
+        let trimmed = albumMid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req": [
+                "module": "music.musichallAlbum.AlbumSongList",
+                "method": "GetAlbumSongList",
+                "param": [
+                    "albumMid": trimmed,
+                    "begin": 0,
+                    "num": max(1, min(limit, 200)),
+                    "order": 2,
+                ],
+            ],
+        ]
+        let json = try await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader)
+        guard let req = json["req"] as? [String: Any],
+              let data = req["data"] as? [String: Any],
+              let list = data["songList"] as? [[String: Any]] else {
+            return []
+        }
+        var seen = Set<String>()
+        var result: [Song] = []
+        for entry in list {
+            let songDict = (entry["songInfo"] as? [String: Any]) ?? entry
+            if let parsed = song(from: songDict), seen.insert(parsed.identityKey).inserted {
+                result.append(parsed)
+            }
+        }
+        return result
+    }
+
+    /// 根据歌曲补查真实所属专辑（当本地缓存歌曲缺少 `qqAlbumMid` 或专辑名时调用）
+    func resolveAlbum(for song: Song) async -> Album? {
+        if let mid = song.qqAlbumMid, !mid.isEmpty {
+            let name = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Album(
+                id: mid,
+                name: name.isEmpty ? song.name : name,
+                artistName: song.artists,
+                coverURL: song.coverURL ?? Self.photoURL(mid),
+                source: .qq
+            )
+        }
+        if let songmid = song.qqMid, !songmid.isEmpty {
+            let qqAuth = QQMusicAuth.shared
+            let payload: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0, "uin": qqAuth.hasCredentials ? qqAuth.uin : "0"],
+                "songinfo": [
+                    "module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq",
+                    "param": ["song_mid": songmid],
+                ],
+            ]
+            if let json = try? await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : ""),
+               let block = json["songinfo"] as? [String: Any],
+               let data = block["data"] as? [String: Any],
+               let track = data["track_info"] as? [String: Any],
+               let albumDict = track["album"] as? [String: Any] {
+                let albumMid = (albumDict["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let albumPmid = (albumDict["pmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let albumName = Self.stripHighlightTags(albumDict["name"] as? String ?? song.album)
+                if !albumMid.isEmpty {
+                    return Album(
+                        id: albumMid,
+                        name: albumName.isEmpty ? song.name : albumName,
+                        artistName: song.artists,
+                        coverURL: Self.photoURL(albumPmid.isEmpty ? albumMid : albumPmid) ?? song.coverURL,
+                        source: .qq
+                    )
+                }
+            }
+        }
+        let fallbackName = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fallbackName.isEmpty else { return nil }
+        return Album(
+            id: "qq-album-name-\(fallbackName)",
+            name: fallbackName,
+            artistName: song.artists,
+            coverURL: song.coverURL,
+            source: .qq
+        )
+    }
+}
+
+private struct SeededRNG: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}

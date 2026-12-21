@@ -1,0 +1,321 @@
+import AVFoundation
+import Foundation
+
+extension PlayerManager {
+    // MARK: - 播放控制
+
+    func play(songs: [Song], startAt index: Int = 0) {
+        guard !songs.isEmpty else { return }
+        guard ensurePlaybackAllowed() else { return }
+        let clamped = min(max(index, 0), songs.count - 1)
+        queue = songs
+        currentIndex = clamped
+        buildPlayOrder()
+        jumpToOrderPosition(clamped)
+    }
+
+    func playSong(_ song: Song, in context: [Song]) {
+        play(songs: context, startAt: context.firstIndex(where: { $0.matches(song) }) ?? 0)
+    }
+
+    /// 插队播放：把歌曲放到当前歌曲之后，不打断当前播放（若已在队列中则移动而非重复插入，避免队列重复 ID）
+    func playNext(_ song: Song) {
+        guard !queue.isEmpty else {
+            play(songs: [song], startAt: 0)
+            return
+        }
+        if let existingIdx = queue.firstIndex(where: { $0.matches(song) }) {
+            if existingIdx == currentIndex {
+                Task { @MainActor in
+                    ToastCenter.shared.show("当前正在播放该歌曲")
+                }
+                return
+            }
+            let moved = queue.remove(at: existingIdx)
+            if existingIdx < currentIndex {
+                currentIndex -= 1
+            }
+            if playMode == .shuffle {
+                if let pos = playOrder.firstIndex(of: existingIdx) {
+                    playOrder.remove(at: pos)
+                    if pos < orderPosition {
+                        orderPosition -= 1
+                    }
+                }
+                playOrder = playOrder.map { $0 > existingIdx ? $0 - 1 : $0 }
+            }
+            let insertAt = min(currentIndex + 1, queue.count)
+            queue.insert(moved, at: insertAt)
+            if playMode == .shuffle {
+                playOrder = playOrder.map { $0 >= insertAt ? $0 + 1 : $0 }
+                let nextOrderPosition = min(orderPosition + 1, playOrder.count)
+                playOrder.insert(insertAt, at: nextOrderPosition)
+            } else {
+                buildPlayOrder()
+            }
+        } else {
+            let insertAt = min(currentIndex + 1, queue.count)
+            queue.insert(song, at: insertAt)
+            switch playMode {
+            case .shuffle:
+                playOrder = playOrder.map { $0 >= insertAt ? $0 + 1 : $0 }
+                let nextOrderPosition = min(orderPosition + 1, playOrder.count)
+                playOrder.insert(insertAt, at: nextOrderPosition)
+            default:
+                buildPlayOrder()
+            }
+        }
+        syncLiveProgressFromPlayer()
+        savePersistedPlaybackState()
+        Task { @MainActor in
+            ToastCenter.shared.show("已加入下一首播放")
+        }
+    }
+
+    /// 可选地恢复上次退出时的歌曲并立即播放，只在每次应用启动时执行一次。
+    func resumePersistedPlaybackIfEnabled() {
+        guard !didAttemptAutoResume else { return }
+        didAttemptAutoResume = true
+        guard defaults.object(forKey: autoResumeLastPlaybackKey) as? Bool ?? false,
+              currentSong != nil else { return }
+        loadCurrent(resumeAt: progress)
+    }
+
+    func togglePlayPause() {
+        guard ensurePlaybackAllowed() else { return }
+        guard let player, !loadFailed else {
+            guard currentSong != nil, !isBuffering else { return }
+            loadCurrent(resumeAt: progress)
+            return
+        }
+        if isPlaying || player.timeControlStatus != .paused {
+            syncLiveProgressFromPlayer()
+            player.pause()
+            playbackStallWorkItem?.cancel()
+            playbackStallWorkItem = nil
+            isBuffering = false
+            isPlaying = false
+        } else {
+            if !sessionConfigured {
+                configureAudioSession()
+            }
+            player.playImmediately(atRate: Float(rate))
+            isPlaying = true
+        }
+        savePersistedPlaybackState()
+        updateNowPlaying()
+    }
+
+    func next(manual: Bool = true) {
+        guard ensurePlaybackAllowed() else { return }
+        guard !queue.isEmpty else { return }
+        if playMode == .repeatOne && manual {
+            restartCurrent()
+            return
+        }
+        advance()
+        loadCurrent()
+    }
+
+    func previous() {
+        guard ensurePlaybackAllowed() else { return }
+        guard !queue.isEmpty else { return }
+        // 直接切换到上一首（不再做“播放超过 3 秒先重头播放”的判断）
+        if playMode == .shuffle {
+            if playOrder.isEmpty { buildPlayOrder() }
+            guard !playOrder.isEmpty else { return }
+            orderPosition = (orderPosition - 1 + playOrder.count) % playOrder.count
+            currentIndex = playOrder[orderPosition]
+        } else {
+            currentIndex = (currentIndex - 1 + queue.count) % queue.count
+            orderPosition = currentIndex
+        }
+        loadCurrent()
+    }
+
+    func seek(to seconds: Double) {
+        let effectiveDuration = max(duration, currentSong?.duration ?? 0)
+        let clamped = max(0, min(seconds, effectiveDuration))
+        progress = clamped
+        guard let player else {
+            updateNowPlaying()
+            savePersistedPlaybackState()
+            return
+        }
+        // 用 seek 完成回调同步真实进度：避免暂停状态下拖动进度后，歌词定位与实际播放位置不一致
+        player.seek(
+            to: CMTime(seconds: clamped, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self, weak player] finished in
+            guard let self, let player, finished else { return }
+            self.performOnMain { [weak self, weak player] in
+                guard let self, let player, self.player === player else { return }
+                let actual = player.currentTime().seconds
+                if actual.isFinite, abs(actual - self.progress) > 0.25 {
+                    self.progress = actual
+                }
+            }
+        }
+        updateNowPlaying()
+        savePersistedPlaybackState()
+    }
+
+    func seekBy(_ delta: Double) {
+        syncLiveProgressFromPlayer()
+        seek(to: progress + delta)
+    }
+
+    func togglePlayMode() {
+        switch playMode {
+        case .sequential: playMode = .repeatOne
+        case .repeatOne: playMode = .shuffle
+        case .shuffle: playMode = .sequential
+        }
+        buildPlayOrder()
+    }
+
+    func setRate(_ newRate: Double) {
+        syncLiveProgressFromPlayer()
+        rate = newRate
+        if isPlaying {
+            player?.playImmediately(atRate: Float(newRate))
+        }
+        updateNowPlaying()
+    }
+
+    func playQueueIndex(_ index: Int) {
+        guard ensurePlaybackAllowed() else { return }
+        guard queue.indices.contains(index) else { return }
+        jumpToOrderPosition(index)
+    }
+
+    func removeFromQueue(at index: Int) {
+        guard queue.indices.contains(index), queue.count > 1 else { return }
+        let removedCurrent = (index == currentIndex)
+        queue.remove(at: index)
+        if index < currentIndex {
+            currentIndex -= 1
+        } else if removedCurrent {
+            currentIndex = min(currentIndex, queue.count - 1)
+        }
+        if playMode == .shuffle {
+            if let pos = playOrder.firstIndex(of: index) {
+                playOrder.remove(at: pos)
+                if pos < orderPosition {
+                    orderPosition = max(0, orderPosition - 1)
+                }
+            }
+            playOrder = playOrder.map { $0 > index ? $0 - 1 : $0 }
+            if let currentPos = playOrder.firstIndex(of: currentIndex) {
+                orderPosition = currentPos
+            } else {
+                buildPlayOrder()
+            }
+        } else {
+            buildPlayOrder()
+        }
+        if removedCurrent {
+            loadCurrent()
+        } else {
+            syncLiveProgressFromPlayer()
+        }
+        savePersistedPlaybackState()
+    }
+
+    func retryCurrent() {
+        guard ensurePlaybackAllowed() else { return }
+        loadFailed = false
+        loadCurrent()
+    }
+
+    /// 删除单条播放历史（含持久化）
+    func removeHistory(at offsets: IndexSet) {
+        for index in offsets.sorted(by: >) {
+            guard history.indices.contains(index) else { continue }
+            history.remove(at: index)
+        }
+        let snapshot = history
+        let key = historyKey
+        persistenceQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+
+    /// 清空播放历史（含持久化）
+    func clearHistory() {
+        history.removeAll()
+        let key = historyKey
+        persistenceQueue.async {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// 清空队列，仅保留当前歌曲
+    func clearQueue() {
+        guard !queue.isEmpty else { return }
+        if let current = currentSong {
+            queue = [current]
+            currentIndex = 0
+        } else {
+            queue = []
+            currentIndex = 0
+        }
+        buildPlayOrder()
+        syncLiveProgressFromPlayer()
+        savePersistedPlaybackState()
+    }
+
+    // MARK: - 播放顺序
+
+    func buildPlayOrder() {
+        switch playMode {
+        case .shuffle:
+            if queue.indices.contains(currentIndex) {
+                var others = Array(queue.indices).filter { $0 != currentIndex }
+                others.shuffle()
+                playOrder = [currentIndex] + others
+                orderPosition = 0
+            } else {
+                var indices = Array(queue.indices)
+                indices.shuffle()
+                playOrder = indices
+                orderPosition = 0
+            }
+        default:
+            playOrder = Array(queue.indices)
+            orderPosition = currentIndex
+        }
+    }
+
+    func advance() {
+        guard !queue.isEmpty else { return }
+        switch playMode {
+        case .shuffle:
+            if playOrder.isEmpty { buildPlayOrder() }
+            guard !playOrder.isEmpty else { return }
+            orderPosition = (orderPosition + 1) % playOrder.count
+            currentIndex = playOrder[orderPosition]
+        default:
+            currentIndex = (currentIndex + 1) % queue.count
+            orderPosition = currentIndex
+        }
+    }
+
+    func jumpToOrderPosition(_ index: Int) {
+        guard queue.indices.contains(index) else { return }
+        currentIndex = index
+        if playMode == .shuffle {
+            if let pos = playOrder.firstIndex(of: index) {
+                orderPosition = pos
+            } else {
+                buildPlayOrder()
+            }
+        } else {
+            orderPosition = index
+        }
+        loadCurrent()
+    }
+}

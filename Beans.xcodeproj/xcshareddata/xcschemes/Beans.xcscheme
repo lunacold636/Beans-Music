@@ -7,6 +7,24 @@
       buildImplicitDependencies = "YES"
       buildArchitectures = "Automatic"
       runPostActionsOnFailure = "NO">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Refresh Expiring Provisioning Profile"
+               scriptText = "for dir in &quot;$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles&quot; &quot;$HOME/Library/MobileDevice/Provisioning Profiles&quot;; do&#10;  [ -d &quot;$dir&quot; ] || continue&#10;  for f in &quot;$dir&quot;/*.mobileprovision; do&#10;    [ -e &quot;$f&quot; ] || continue&#10;    xml=$(/usr/bin/security cms -D -i &quot;$f&quot; 2&gt;/dev/null)&#10;    echo &quot;$xml&quot; | /usr/bin/grep -q &quot;com.luyanjia.app&quot; || continue&#10;    exp=$(echo &quot;$xml&quot; | /usr/bin/plutil -extract ExpirationDate raw -o - - 2&gt;/dev/null)&#10;    exp_ts=$(/bin/date -j -u -f &quot;%Y-%m-%dT%H:%M:%SZ&quot; &quot;$exp&quot; &quot;+%s&quot; 2&gt;/dev/null || echo 0)&#10;    now_ts=$(/bin/date -u &quot;+%s&quot;)&#10;    if [ &quot;$exp_ts&quot; -le $((now_ts + 172800)) ]; then&#10;      /bin/rm -f &quot;$f&quot;&#10;    fi&#10;  done&#10;done&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "D211B25C03F34955E4852EB4"
+                     BuildableName = "Beans.app"
+                     BlueprintName = "Beans"
+                     ReferencedContainer = "container:Beans.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
