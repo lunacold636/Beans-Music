@@ -7,9 +7,10 @@ struct LocalSongsView: View {
     @ObservedObject private var downloads = DownloadedSongsStore.shared
 
     @State private var searchText = ""
-    @FocusState private var searchFocused: Bool
+    @State private var isSearchExpanded = false
     @State private var exportItem: ShareFileItem?
     @State private var exportTempURL: URL?
+    @State private var isExporting = false
     @State private var showClearAllConfirm = false
     @State private var activeContextSheet: SongContextSheet?
 
@@ -39,13 +40,19 @@ struct LocalSongsView: View {
                 GlassBackdrop()
                 List {
                     headerCard
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .beansCollectionHeaderRowInsets()
 
                     if downloads.items.isEmpty {
                         EmptyStateView(
                             icon: "arrow.down.circle",
                             text: "还没有已下载歌曲\n在播放页或歌曲菜单点「下载」即可永久保存到本机离线播放"
+                        )
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else if filteredItems.isEmpty {
+                        EmptyStateView(
+                            icon: "magnifyingglass",
+                            text: "未找到匹配的本地歌曲"
                         )
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -84,28 +91,13 @@ struct LocalSongsView: View {
                                             Label("删除本地文件", systemImage: "trash")
                                         }
                                     }
-                                    .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
+                                    .beansCollectionSongRowInsets()
                             }
                             Color.clear
                                 .frame(height: 150)
                                 .listRowInsets(EdgeInsets())
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
-                        } header: {
-                            HStack {
-                                Text("已下载歌曲 · \(filteredItems.count) 首")
-                                    .font(BeansFont.appFont(13, .semibold))
-                                    .foregroundStyle(Color.beansComment)
-                                Spacer()
-                                if !downloads.items.isEmpty {
-                                    Text(downloads.formattedTotalSize)
-                                        .font(BeansFont.appFont(12))
-                                        .foregroundStyle(Color.beansComment)
-                                }
-                            }
-                            .textCase(nil)
                         }
                     }
                 }
@@ -115,7 +107,7 @@ struct LocalSongsView: View {
                 .beansSongContextSheet($activeContextSheet)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if currentItemInDownloads != nil, !searchFocused {
+                if currentItemInDownloads != nil, !isSearchExpanded {
                     LocateCurrentSongButton {
                         scrollToCurrentSong(with: scrollProxy)
                     }
@@ -129,10 +121,19 @@ struct LocalSongsView: View {
         }
         .navigationTitle("本地歌曲")
         .navigationBarTitleDisplayMode(.inline)
+        .beansCollectionSearchBar(
+            isPresented: $isSearchExpanded,
+            text: $searchText,
+            placeholder: "搜索已下载歌曲"
+        )
         .beansHideSystemTabBar()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if !downloads.items.isEmpty {
+                    CollectionSearchToolbarButton(
+                        isPresented: $isSearchExpanded,
+                        searchText: $searchText
+                    )
                     Menu {
                         Button(role: .destructive) {
                             showClearAllConfirm = true
@@ -143,6 +144,7 @@ struct LocalSongsView: View {
                         Image(systemName: "ellipsis.circle")
                             .foregroundStyle(Color.beansAmber)
                     }
+                    .accessibilityLabel("更多操作")
                 }
             }
         }
@@ -163,86 +165,33 @@ struct LocalSongsView: View {
     }
 
     private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color.beansAmber.opacity(0.16))
-                        .frame(width: 72, height: 72)
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(Color.beansAmber)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("本地歌曲")
-                        .font(BeansFont.appFont(19, .bold))
-                        .foregroundStyle(Color.beansLabel)
-                    Text(downloads.items.isEmpty
-                         ? "持久化离线保存，断网也可随时播放"
-                         : "\(downloads.items.count) 首已下载 · \(downloads.formattedTotalSize)")
-                        .font(BeansFont.appFont(12.5))
-                        .foregroundStyle(Color.beansComment)
-                }
-                Spacer(minLength: 0)
-            }
-
-            if !displayedSongs.isEmpty {
-                HStack(spacing: 10) {
-                    GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
-                        player.play(songs: displayedSongs, startAt: 0)
-                    }
-                    GlassButton(title: "随机播放", systemName: "shuffle") {
-                        player.play(songs: displayedSongs.shuffled(), startAt: 0)
-                    }
-                }
-            }
-
-            if !downloads.items.isEmpty {
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.beansComment)
-                        TextField("搜索已下载歌曲", text: $searchText)
-                            .font(BeansFont.appFont(14))
-                            .autocorrectionDisabled()
-                            .focused($searchFocused)
-                            .submitLabel(.search)
-                            .onSubmit { searchFocused = false }
-                        if !searchText.isEmpty {
-                            Button {
-                                searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Color.beansComment)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
-
-                    if searchFocused {
-                        Button {
-                            searchFocused = false
-                        } label: {
-                            Text("完成")
-                                .font(BeansFont.appFont(14, .semibold))
-                                .foregroundStyle(Color.beansAmber)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
-                .animation(.easeInOut(duration: 0.18), value: searchFocused)
+        let songs = displayedSongs
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let meta: String
+        if downloads.items.isEmpty {
+            meta = "持久化离线保存，断网也可随时播放"
+        } else if trimmed.isEmpty {
+            meta = "\(downloads.items.count) 首已下载 · \(downloads.formattedTotalSize)"
+        } else {
+            meta = "筛选出 \(filteredItems.count) / \(downloads.items.count) 首 · \(downloads.formattedTotalSize)"
+        }
+        return CollectionHeaderCard(
+            title: "本地歌曲",
+            subtitle: downloads.items.isEmpty ? nil : "离线可用",
+            metaText: meta,
+            songs: songs,
+            playContextDescription: "本地歌曲",
+            showsPlayButton: !downloads.items.isEmpty
+        ) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.beansAmber.opacity(0.16))
+                    .frame(width: 92, height: 92)
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(Color.beansAmber)
             }
         }
-        .padding(14)
-        .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)) }
     }
 
     private func downloadedRow(_ item: DownloadedSong, index: Int) -> some View {
@@ -282,10 +231,12 @@ struct LocalSongsView: View {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Color.beansComment)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isExporting)
+            .accessibilityLabel("导出 \(item.song.name)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -304,7 +255,7 @@ struct LocalSongsView: View {
         guard let target = downloads.items.first(where: { $0.song.matches(current) }) else { return }
         // 当前播放歌曲被本地搜索过滤时，清空搜索后再定位。
         searchText = ""
-        searchFocused = false
+        isSearchExpanded = false
         DispatchQueue.main.async {
             withAnimation(.easeInOut(duration: 0.3)) {
                 proxy.scrollTo(target.id, anchor: .center)
@@ -313,13 +264,19 @@ struct LocalSongsView: View {
     }
 
     private func exportToFiles(_ item: DownloadedSong) {
+        guard !isExporting else { return }
+        isExporting = true
         BeansHaptics.tap()
         Task {
             let copy = await downloads.makeExportCopyAsync(for: item)
             await MainActor.run {
+                isExporting = false
                 guard let copy else {
                     ToastCenter.shared.show("导出失败：本地文件读取或复制失败")
                     return
+                }
+                if let previous = exportTempURL, previous != copy {
+                    try? FileManager.default.removeItem(at: previous)
                 }
                 exportTempURL = copy
                 exportItem = ShareFileItem(url: copy)

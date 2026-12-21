@@ -53,6 +53,8 @@ struct ArtistHomeSheet: View {
     @State private var errorMessage: String?
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
+    @State private var loadAlbumsTask: Task<Void, Never>?
+    @State private var loadLatestSongsTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -101,24 +103,31 @@ struct ArtistHomeSheet: View {
                 .environmentObject(theme)
         }
         .task { await load() }
+        .onDisappear {
+            loadAlbumsTask?.cancel()
+            loadAlbumsTask = nil
+            loadLatestSongsTask?.cancel()
+            loadLatestSongsTask = nil
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
     private var artistHeader: some View {
         HStack(spacing: 14) {
-            AsyncImage(url: artist?.coverURL) { phase in
-                if case .success(let image) = phase {
-                    image.resizable().scaledToFill()
+            Group {
+                if let url = artist?.coverURL {
+                    CoverImage(url: url, size: 72, cornerRadius: 36)
                 } else {
                     Image(systemName: "person.fill")
                         .font(.system(size: 30))
                         .foregroundStyle(Color.beansComment)
+                        .frame(width: 72, height: 72)
+                        .background(Color.beansGlassFill, in: Circle())
                 }
             }
             .frame(width: 72, height: 72)
             .clipShape(Circle())
-            .background(Color.beansGlassFill, in: Circle())
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(artist?.name ?? artistName)
@@ -154,7 +163,8 @@ struct ArtistHomeSheet: View {
                         activeTab = tab
                     }
                     if tab == .albums, !albumsLoaded {
-                        Task { await loadAlbumsIfNeeded() }
+                        loadAlbumsTask?.cancel()
+                        loadAlbumsTask = Task { await loadAlbumsIfNeeded() }
                     }
                 } label: {
                     Text(tab.rawValue)
@@ -181,7 +191,8 @@ struct ArtistHomeSheet: View {
     }
 
     private var songsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let currentDisplayed = displayedSongs
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(songSort == .hot ? "热门歌曲" : "最新歌曲")
                     .font(BeansFont.appFont(17, .bold))
@@ -195,7 +206,8 @@ struct ArtistHomeSheet: View {
                             BeansHaptics.select()
                             songSort = sort
                             if sort == .latest, !latestSongsLoaded {
-                                Task { await loadLatestSongsIfNeeded() }
+                                loadLatestSongsTask?.cancel()
+                                loadLatestSongsTask = Task { await loadLatestSongsIfNeeded() }
                             }
                         } label: {
                             Text(sort.rawValue)
@@ -223,11 +235,11 @@ struct ArtistHomeSheet: View {
                     .padding(.vertical, 36)
             } else if songSort == .latest, let latestSongsError {
                 ErrorStateView(message: latestSongsError) {
-                    Task { await loadLatestSongsIfNeeded(force: true) }
+                    loadLatestSongsTask?.cancel()
+                    loadLatestSongsTask = Task { await loadLatestSongsIfNeeded(force: true) }
                 }
             } else {
                 if !activeSongs.isEmpty {
-                    let currentDisplayed = displayedSongs
                     if !currentDisplayed.isEmpty {
                         HStack(spacing: 10) {
                             Button {
@@ -261,52 +273,16 @@ struct ArtistHomeSheet: View {
                         .padding(.bottom, 2)
                     }
 
-                    HStack(spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color.beansComment)
-                            TextField("搜索歌手歌曲", text: $searchText)
-                                .font(BeansFont.appFont(14))
-                                .autocorrectionDisabled()
-                                .focused($searchFocused)
-                                .submitLabel(.search)
-                                .onSubmit { searchFocused = false }
-                            if !searchText.isEmpty {
-                                Button {
-                                    searchText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Color.beansComment)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
-
-                        if searchFocused {
-                            Button {
-                                searchFocused = false
-                            } label: {
-                                Text("完成")
-                                    .font(BeansFont.appFont(14, .semibold))
-                                    .foregroundStyle(Color.beansAmber)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 6)
-                            }
-                            .buttonStyle(.plain)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                        }
-                    }
-                    .animation(.easeInOut(duration: 0.18), value: searchFocused)
+                    CollectionSearchBar(
+                        placeholder: "搜索歌手歌曲",
+                        text: $searchText,
+                        isFocused: $searchFocused
+                    )
                     .padding(.horizontal, 16)
                     .padding(.bottom, 2)
                 }
 
-                if displayedSongs.isEmpty {
+                if currentDisplayed.isEmpty {
                     Text(activeSongs.isEmpty ? "暂无歌曲" : "没有匹配的歌曲")
                         .font(BeansFont.appFont(13))
                         .foregroundStyle(Color.beansComment)
@@ -314,10 +290,10 @@ struct ArtistHomeSheet: View {
                         .padding(.vertical, 12)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(displayedSongs.enumerated()), id: \.element.identityKey) { index, song in
+                        ForEach(Array(currentDisplayed.enumerated()), id: \.offset) { index, song in
                             Button {
                                 BeansHaptics.tap()
-                                player.play(songs: displayedSongs, startAt: index)
+                                player.play(songs: currentDisplayed, startAt: index)
                             } label: {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)")
@@ -350,7 +326,7 @@ struct ArtistHomeSheet: View {
                             .contextMenu {
                                 SongContextMenuContent(
                                     song: song,
-                                    onPlayNow: { player.play(songs: displayedSongs, startAt: index) },
+                                    onPlayNow: { player.play(songs: currentDisplayed, startAt: index) },
                                     onAddToPlaylist: { activeContextSheet = .addToPlaylist(song) },
                                     onShowInfo: { activeContextSheet = .info(song) }
                                 )

@@ -62,13 +62,7 @@ struct QQAccountDetailSheet: View {
         HStack(spacing: 14) {
             Group {
                 if let urlString = detail?.avatarURL, let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                        } else {
-                            avatarPlaceholder
-                        }
-                    }
+                    CoverImage(url: url, size: 56, cornerRadius: 28)
                 } else {
                     avatarPlaceholder
                 }

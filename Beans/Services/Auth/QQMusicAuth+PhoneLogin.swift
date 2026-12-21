@@ -10,6 +10,37 @@ extension QQMusicAuth {
         case failure(String)
     }
 
+    private static func isTrustedCaptchaURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        let allowedDomains = ["qq.com", "tencent.com", "gtimg.cn"]
+        return allowedDomains.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    private static func safeInt64(_ value: Any?, fallback: Int64 = 0) -> Int64 {
+        if let n = value as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return fallback }
+            return n.int64Value
+        }
+        if let n = value as? Int64 { return n }
+        if let n = value as? Int { return Int64(n) }
+        if let s = value as? String, let n = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return n
+        }
+        return fallback
+    }
+
+    private static func safeString(_ value: Any?, fallback: String = "") -> String {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+            return n.stringValue
+        }
+        return fallback
+    }
+
     func sendPhoneAuthCode(phone: String, countryCode: Int = 86) async -> PhoneAuthSendResult {
         let digits = phone.filter(\.isNumber)
         guard !digits.isEmpty else { return .failure("请输入有效的手机号") }
@@ -34,14 +65,19 @@ extension QQMusicAuth {
             guard let req = json["req_0"] as? [String: Any] else {
                 return .failure("发送验证码失败：响应异常")
             }
-            let code = (req["code"] as? Int) ?? (req["code"] as? NSNumber)?.intValue ?? -1
+            let code = QQMusicAPI.optionalInt(req["code"]) ?? -1
             let data = req["data"] as? [String: Any] ?? [:]
             switch code {
             case 0:
                 return .sent
             case 20276:
-                if let urlStr = data["securityURL"] as? String, let url = URL(string: urlStr) {
-                    return .captcha(url)
+                if let urlStr = data["securityURL"] as? String,
+                   let url = URL(string: urlStr) {
+                    if Self.isTrustedCaptchaURL(url) {
+                        return .captcha(url)
+                    }
+                    BeansLogger.shared.log("QQ 登录验证码 securityURL 校验失败（非可信 HTTPS 域名）", level: .warn)
+                    return .failure("触发安全验证，但验证地址不可信")
                 }
                 return .failure("触发安全验证，但未返回验证地址")
             case 100001:
@@ -83,7 +119,7 @@ extension QQMusicAuth {
         guard let req = json["req_0"] as? [String: Any] else {
             throw BeansAPIError.unknown("登录接口响应异常")
         }
-        let reqCode = (req["code"] as? Int) ?? (req["code"] as? NSNumber)?.intValue ?? -1
+        let reqCode = QQMusicAPI.optionalInt(req["code"]) ?? -1
         let data = req["data"] as? [String: Any] ?? [:]
         guard reqCode == 0, let musickey = data["musickey"] as? String, !musickey.isEmpty else {
             switch reqCode {
@@ -100,16 +136,10 @@ extension QQMusicAuth {
         }
 
         func str(_ key: String) -> String {
-            if let s = data[key] as? String { return s }
-            if let n = data[key] as? NSNumber { return n.stringValue }
-            return ""
+            Self.safeString(data[key])
         }
         func int64Val(_ key: String) -> Int64 {
-            if let n = data[key] as? Int64 { return n }
-            if let n = data[key] as? Int { return Int64(n) }
-            if let n = data[key] as? NSNumber { return n.int64Value }
-            if let s = data[key] as? String, let n = Int64(s) { return n }
-            return 0
+            Self.safeInt64(data[key])
         }
 
         let openid = str("openid")
@@ -138,7 +168,6 @@ extension QQMusicAuth {
         let euin = str("encryptUin")
         if !euin.isEmpty {
             cookies["euin"] = euin
-            updateEncryptUin(euin)
         }
         let nick = str("nick")
         if !nick.isEmpty {
@@ -196,24 +225,35 @@ extension QQMusicAuth {
         let hadPrevious = hasCredentials
         let newEuin = (dict["euin"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedNickname = nickname ?? Self.fallbackNickname(dict)
-        let inflightRefresh: Task<Bool, Never>? = keychainLock.withLock {
-            let task: Task<Bool, Never>? = stateLock.withLock {
+        let (inflightRefresh, importGeneration): (Task<Bool, Never>?, UInt64) = keychainLock.withLock {
+            let result: (Task<Bool, Never>?, UInt64) = stateLock.withLock {
                 authGeneration &+= 1
                 let existing = refreshInFlightTask
                 refreshInFlightTask = nil
                 refreshInFlightID = nil
                 _cookies = dict
                 _encryptUin = newEuin
-                return existing
+                if newEuin.isEmpty {
+                    defaults.removeObject(forKey: euinKey)
+                } else {
+                    defaults.set(newEuin, forKey: euinKey)
+                }
+                defaults.removeObject(forKey: vipKey)
+                defaults.set(resolvedNickname, forKey: nickKey)
+                return (existing, authGeneration)
             }
-            persistCookies(dict)
+            if !persistCookies(dict) {
+                BeansLogger.shared.log("导入 QQ 登录态时 Keychain 持久化失败，本次登录可能无法在重启后保留", level: .error)
+            }
             if let refreshMeta {
-                saveRefreshMetaToKeychain(refreshMeta)
+                if !saveRefreshMetaToKeychain(refreshMeta) {
+                    BeansLogger.shared.log("导入 QQ 登录态时刷新元数据写入 Keychain 失败，自动续期可能不可用", level: .error)
+                }
             } else {
                 // 切号导入无自动续期凭据的 Cookie 时，必须清除旧账号的续期元数据，防止前台静默覆盖新账号。
                 deleteRefreshMetaFromKeychain()
             }
-            return task
+            return result
         }
         inflightRefresh?.cancel()
 
@@ -229,14 +269,8 @@ extension QQMusicAuth {
             clearSharedHTTPCookies()
         }
 
-        if newEuin.isEmpty {
-            defaults.removeObject(forKey: euinKey)
-        } else {
-            defaults.set(newEuin, forKey: euinKey)
-        }
-        defaults.removeObject(forKey: vipKey)
-        defaults.set(resolvedNickname, forKey: nickKey)
         updatePublishedState {
+            guard self.currentAuthGeneration == importGeneration else { return }
             if accountChanged {
                 MainActor.assumeIsolated {
                     AccountLifecycleCoordinator.shared.resetMainActorState()
@@ -261,16 +295,10 @@ extension QQMusicAuth {
             return nil
         }
         func str(_ key: String) -> String {
-            if let s = obj[key] as? String { return s }
-            if let n = obj[key] as? NSNumber { return n.stringValue }
-            return ""
+            Self.safeString(obj[key])
         }
         func int64Val(_ key: String) -> Int64 {
-            if let n = obj[key] as? Int64 { return n }
-            if let n = obj[key] as? Int { return Int64(n) }
-            if let n = obj[key] as? NSNumber { return n.int64Value }
-            if let s = obj[key] as? String, let n = Int64(s) { return n }
-            return 0
+            Self.safeInt64(obj[key])
         }
         let refreshToken = str("refresh_token")
         let refreshKey = str("refresh_key")
@@ -398,7 +426,7 @@ extension QQMusicAuth {
                 return false
             }
             let req = json["req_0"] as? [String: Any]
-            let reqCode = (req?["code"] as? NSNumber)?.intValue ?? Int(req?["code"] as? String ?? "") ?? -1
+            let reqCode = QQMusicAPI.optionalInt(req?["code"]) ?? -1
             guard let req,
                   reqCode == 0,
                   let data = req["data"] as? [String: Any],
@@ -410,15 +438,15 @@ extension QQMusicAuth {
 
             func str(_ key: String, fallback: String) -> String {
                 if let s = data[key] as? String, !s.isEmpty { return s }
-                if let n = data[key] as? NSNumber, n.int64Value > 0 { return n.stringValue }
+                if let n = data[key] as? NSNumber,
+                   CFGetTypeID(n) != CFBooleanGetTypeID(),
+                   n.int64Value > 0 {
+                    return n.stringValue
+                }
                 return fallback
             }
             func int64Val(_ key: String, fallback: Int64) -> Int64 {
-                if let n = data[key] as? Int64 { return n }
-                if let n = data[key] as? Int { return Int64(n) }
-                if let n = data[key] as? NSNumber { return n.int64Value }
-                if let s = data[key] as? String, let n = Int64(s) { return n }
-                return fallback
+                Self.safeInt64(data[key], fallback: fallback)
             }
 
             let newOpenID = str("openid", fallback: meta.openid)
@@ -445,8 +473,9 @@ extension QQMusicAuth {
                 lastRefreshedAt: Date().timeIntervalSince1970
             )
             let applied: Bool = keychainLock.withLock {
-                let snapshot: [String: String]? = stateLock.withLock {
+                let transition: (previous: [String: String], updated: [String: String])? = stateLock.withLock {
                     guard authGeneration == expectedGeneration, !_cookies.isEmpty else { return nil }
+                    let previous = _cookies
                     _cookies["musickey"] = newKey
                     _cookies["qm_keyst"] = newKey
                     _cookies["qqmusic_key"] = newKey
@@ -460,15 +489,27 @@ extension QQMusicAuth {
                             _cookies["uin"] = newStrMusicID
                         }
                     }
-                    return _cookies
+                    return (previous, _cookies)
                 }
-                guard let snapshot else { return false }
-                saveRefreshMetaToKeychain(updatedMeta)
-                persistCookies(snapshot)
+                guard let transition else { return false }
+                let metaSaved = saveRefreshMetaToKeychain(updatedMeta)
+                let cookiesSaved = metaSaved ? persistCookies(transition.updated) : false
+                if !metaSaved || !cookiesSaved {
+                    if metaSaved && !cookiesSaved {
+                        _ = saveRefreshMetaToKeychain(meta)
+                    }
+                    stateLock.withLock {
+                        if authGeneration == expectedGeneration {
+                            _cookies = transition.previous
+                        }
+                    }
+                    BeansLogger.shared.log("QQ 登录态续期写入 Keychain 失败（metaSaved=\(metaSaved) cookiesSaved=\(cookiesSaved)），已回滚内存凭证", level: .error)
+                    return false
+                }
                 return true
             }
             guard applied else {
-                BeansLogger.shared.log("QQ 登录态续期完成时账号已切换或登出，放弃写回旧会话", level: .info)
+                BeansLogger.shared.log("QQ 登录态续期未应用（账号已切换、登出或 Keychain 写入失败）", level: .info)
                 return false
             }
             if currentAuthGeneration == expectedGeneration,
@@ -481,7 +522,7 @@ extension QQMusicAuth {
                 NotificationCenter.default.post(name: .beansQQLoginDidUpdate, object: nil)
             }
             BeansLogger.shared.log("QQ 登录态自动续期成功", level: .info)
-            await fetchVIPStatus()
+            Task { await self.fetchVIPStatus() }
             return true
         } catch {
             BeansLogger.shared.log("QQ 登录态续期请求失败：\(error.localizedDescription)", level: .warn)
@@ -528,14 +569,14 @@ extension QQMusicAuth {
             var dict: [String: String] = [:]
             func str(_ key: String) -> String? {
                 if let s = obj[key] as? String, !s.isEmpty { return s }
-                if let n = obj[key] as? NSNumber {
+                if let n = obj[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
                     let s = n.stringValue
                     return s.isEmpty || s == "0" ? nil : s
                 }
                 return nil
             }
             if let uid = str("str_musicid") ?? str("musicid") ?? str("wxuin") ?? str("uin") {
-                if str("openid") != nil || str("wxopenid") != nil || obj["loginType"] as? Int == 1 || uid.count >= 15 {
+                if str("openid") != nil || str("wxopenid") != nil || QQMusicAPI.optionalInt(obj["loginType"]) == 1 || uid.count >= 15 {
                     dict["wxuin"] = uid
                 } else {
                     dict["uin"] = uid

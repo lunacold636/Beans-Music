@@ -45,12 +45,7 @@ struct SongCell: View {
                         .truncationMode(.tail)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     if showSongVIPBadge, song.isVIP {
-                        Text("VIP")
-                            .font(BeansFont.appFont(9, .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color(red: 0.93, green: 0.25, blue: 0.22)))
+                        VIPBadgeView(text: "VIP")
                     }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -252,6 +247,7 @@ struct SongInfoSheet: View {
     @ObservedObject private var theme = ThemeStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var copiedFieldID: String?
+    @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
         let _ = theme.accent
@@ -280,6 +276,10 @@ struct SongInfoSheet: View {
             }
             .overlay(alignment: .bottom) {
                 ToastView(center: ToastCenter.shared)
+            }
+            .onDisappear {
+                copyResetTask?.cancel()
+                copyResetTask = nil
             }
         }
     }
@@ -385,7 +385,10 @@ struct SongInfoSheet: View {
         BeansHaptics.tap()
         copiedFieldID = fieldID
         ToastCenter.shared.show("已复制\(label)：\(text)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
             if copiedFieldID == fieldID {
                 copiedFieldID = nil
             }

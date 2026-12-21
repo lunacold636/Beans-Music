@@ -44,21 +44,24 @@ final class DownloadManager: ObservableObject {
         let existingURL = existing.flatMap { DownloadedSongsStore.shared.fileURL(for: $0) }
         if let existing, let existingURL,
            existing.quality.qualityRank >= quality.qualityRank || existing.quality.qqBR == quality.qqBR {
+            let downgraded = existing.quality.qualityRank < quality.qualityRank
             BeansLogger.shared.log("下载命中已持久化本地歌曲：\(song.name) [\(existing.quality.qqBR)]", level: .info)
-            return .success(DownloadResult(url: existingURL, requestedQuality: quality, actualQuality: existing.quality, downgraded: false))
+            return .success(DownloadResult(url: existingURL, requestedQuality: quality, actualQuality: existing.quality, downgraded: downgraded))
         }
 
         // 2) 仅当播放缓存精确命中目标音质档位时直接持久化复制，避免低音质缓存冒充无损
         if let cached = AudioCacheManager.shared.cachedFileURL(for: song, exactBR: quality.qqBR) {
             let ext = cached.pathExtension.isEmpty ? quality.defaultFileExtension : cached.pathExtension
+            let actualQuality = Self.downloadQuality(forQQBR: quality.qqBR)
+            let downgraded = actualQuality.qualityRank < quality.qualityRank
             if let saved = try? await DownloadedSongsStore.shared.saveDownloadedFileAsync(
                 from: cached,
                 song: song,
-                quality: quality,
+                quality: actualQuality,
                 fileExtension: ext
             ), let persistedURL = DownloadedSongsStore.shared.fileURL(for: saved) {
                 BeansLogger.shared.log("下载命中同音质播放缓存并持久化：\(song.name) [\(quality.qqBR)]", level: .info)
-                return .success(DownloadResult(url: persistedURL, requestedQuality: quality, actualQuality: quality, downgraded: false))
+                return .success(DownloadResult(url: persistedURL, requestedQuality: quality, actualQuality: actualQuality, downgraded: downgraded))
             }
         }
 
@@ -74,9 +77,7 @@ final class DownloadManager: ObservableObject {
             if Task.isCancelled {
                 return .failure(CancellationError())
             }
-            let actualQuality = br.uppercased() == quality.qqBR.uppercased()
-                ? quality
-                : Self.downloadQuality(forQQBR: br)
+            let actualQuality = Self.downloadQuality(forQQBR: br)
             // 严禁降级覆盖本机已存在的同等或更高音质离线文件
             if let existing, let existingURL,
                actualQuality.qualityRank <= existing.quality.qualityRank {
@@ -85,7 +86,7 @@ final class DownloadManager: ObservableObject {
                     url: existingURL,
                     requestedQuality: quality,
                     actualQuality: existing.quality,
-                    downgraded: true
+                    downgraded: existing.quality.qualityRank < quality.qualityRank
                 ))
             }
             let urlString: String?
@@ -118,7 +119,7 @@ final class DownloadManager: ObservableObject {
                     lastError = BeansAPIError.unknown("下载失败（HTTP \(http.statusCode)）")
                     continue
                 }
-                guard AudioFileValidator.isUsableAudioFile(at: downloaded, response: response) else {
+                guard AudioFileValidator.isUsableAudioFile(at: downloaded, response: response, minBytes: 32 * 1024) else {
                     lastError = BeansAPIError.unknown("返回内容不是有效音频")
                     try? FileManager.default.removeItem(at: downloaded)
                     continue
@@ -150,7 +151,7 @@ final class DownloadManager: ObservableObject {
                 lastError = BeansAPIError.unknown("保存后的本地文件不可读取")
                 continue
             }
-            let downgraded = index > 0 || br.uppercased() != quality.qqBR.uppercased()
+            let downgraded = index > 0 || actualQuality.qualityRank < quality.qualityRank
             BeansLogger.shared.log("下载成功：\(song.name) 实际音质=\(actualQuality.rawValue) [\(br)]", level: .info)
             return .success(DownloadResult(url: dest, requestedQuality: quality, actualQuality: actualQuality, downgraded: downgraded))
         }

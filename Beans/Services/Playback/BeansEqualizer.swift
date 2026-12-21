@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaToolbox
+import UIKit
 import os
 
 /// 堆分配的 os_unfair_lock 封装：避免实时音频线程调用 ObjC NSLock，支持零阻塞 tryLock()。
@@ -115,6 +116,7 @@ final class BeansEqualizer: ObservableObject {
     private var processingPreampLinear: Float = 1
     private var parameterGeneration: UInt64 = 1
     private var pendingPersistWorkItem: DispatchWorkItem?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     private static let enabledKey = "beans.equalizer.enabled"
     private static let gainsKey = "beans.equalizer.bandGains"
@@ -152,6 +154,22 @@ final class BeansEqualizer: ObservableObject {
         processingEnabled = isEnabled
         processingGains = EqualizerBandGains(normalizedGains)
         processingPreampLinear = Self.linearGain(for: preampGain)
+        let persistNotifications: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.willTerminateNotification
+        ]
+        lifecycleObservers = persistNotifications.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.flushPendingPersist()
+            }
+        }
+    }
+
+    deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        pendingPersistWorkItem?.cancel()
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -331,6 +349,11 @@ final class BeansEqualizer: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
     }
 
+    private func flushPendingPersist() {
+        guard pendingPersistWorkItem != nil else { return }
+        persistNow()
+    }
+
     private func persistNow() {
         pendingPersistWorkItem?.cancel()
         pendingPersistWorkItem = nil
@@ -365,6 +388,7 @@ final class BeansEqualizer: ObservableObject {
     }
 
     private static func normalizedGain(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
         let clamped = min(max(value, -maximumGain), maximumGain)
         return (clamped * 2).rounded() / 2
     }
@@ -475,10 +499,11 @@ private final class EqualizerTapContext {
     }
 
     func prepare(with format: AudioStreamBasicDescription) {
-        sampleRate = max(format.mSampleRate, 8_000)
+        sampleRate = format.mSampleRate.isFinite ? max(format.mSampleRate, 8_000) : 44_100
         processingFormatIsFloat32 = format.mFormatID == kAudioFormatLinearPCM
             && format.mBitsPerChannel == 32
             && (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+            && (format.mFormatFlags & kAudioFormatFlagIsBigEndian) == 0
         resetFilterStates()
         let snapshot = equalizer.readSnapshotBlocking()
         apply(snapshot)
@@ -535,6 +560,9 @@ private final class EqualizerTapContext {
                 for frame in 0..<framesToProcess {
                     let sampleIndex = frame * channelCount + channelOffset
                     var sample = samples[sampleIndex] * preampLinear
+                    if !sample.isFinite {
+                        sample = 0
+                    }
                     for bandIndex in 0..<bandCount {
                         let stateIndex = stateOffset + bandIndex
                         let coefficient = coefficients[bandIndex]
@@ -542,8 +570,13 @@ private final class EqualizerTapContext {
                         let filtered = coefficient.b0 * sample + state.z1
                         state.z1 = coefficient.b1 * sample - coefficient.a1 * filtered + state.z2
                         state.z2 = coefficient.b2 * sample - coefficient.a2 * filtered
-                        filterStates[stateIndex] = state
-                        sample = filtered
+                        if filtered.isFinite && state.z1.isFinite && state.z2.isFinite {
+                            filterStates[stateIndex] = state
+                            sample = filtered
+                        } else {
+                            filterStates[stateIndex] = .zero
+                            sample = 0
+                        }
                     }
                     samples[sampleIndex] = sample.isFinite ? min(max(sample, -4), 4) : 0
                 }

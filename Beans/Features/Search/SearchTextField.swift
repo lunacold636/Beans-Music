@@ -71,6 +71,7 @@ struct SearchTextField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: SearchTextField
+        private var isSubmitting = false
 
         init(_ parent: SearchTextField) {
             self.parent = parent
@@ -89,13 +90,17 @@ struct SearchTextField: UIViewRepresentable {
             if field.markedTextRange != nil {
                 field.unmarkText()
             }
-            let text = field.text ?? ""
-            parent.onSubmit(text)
+            let trimmed = (field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            isSubmitting = true
+            field.text = trimmed
+            parent.onSubmit(trimmed)
             field.resignFirstResponder()
+            isSubmitting = false
             return true
         }
 
         func textFieldDidEndEditing(_ field: UITextField) {
+            guard !isSubmitting else { return }
             let latest = field.text ?? ""
             if parent.text != latest {
                 parent.text = latest

@@ -177,7 +177,7 @@ final class ThemeStore: ObservableObject {
         endPoint: .bottomTrailing
     )
 
-    private let customAccentKey = "beans.accent.custom"
+    private let customAccentKey = AppSettings.Key.customAccent
 
     private init() {
         accent = BeansAccent(rawValue: UserDefaults.standard.string(forKey: AccentTheme.key) ?? "") ?? .emerald
@@ -255,7 +255,7 @@ final class ThemeStore: ObservableObject {
 
 /// 当前配色读取 / 写入（持久化到 UserDefaults，统一走 ThemeStore）
 enum AccentTheme {
-    static let key = "beans.accent"
+    static let key = AppSettings.Key.accent
 
     static var current: BeansAccent {
         ThemeStore.shared.accent
@@ -322,7 +322,11 @@ extension UIColor {
 
     var hexString: String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        getRed(&r, green: &g, blue: &b, alpha: &a)
+        if !getRed(&r, green: &g, blue: &b, alpha: &a) {
+            var w: CGFloat = 0
+            getWhite(&w, alpha: &a)
+            r = w; g = w; b = w
+        }
         let cr = Int((min(max(r, 0), 1) * 255).rounded())
         let cg = Int((min(max(g, 0), 1) * 255).rounded())
         let cb = Int((min(max(b, 0), 1) * 255).rounded())
@@ -331,7 +335,11 @@ extension UIColor {
 
     func shaded(_ amount: CGFloat) -> UIColor {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        getRed(&r, green: &g, blue: &b, alpha: &a)
+        if !getRed(&r, green: &g, blue: &b, alpha: &a) {
+            var w: CGFloat = 0
+            getWhite(&w, alpha: &a)
+            r = w; g = w; b = w
+        }
         let k = max(0, 1 - amount)
         return UIColor(red: r * k, green: g * k, blue: b * k, alpha: a)
     }

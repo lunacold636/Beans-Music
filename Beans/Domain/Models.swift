@@ -8,7 +8,7 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
     case lossless
     case hires
 
-    static let downloadStorageKey = "beans.downloadAudioQuality"
+    static let downloadStorageKey = AppSettings.Key.downloadAudioQuality
 
     var id: String { rawValue }
 
@@ -22,7 +22,7 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// 对应的 QQ 音乐 vkey 档位前缀。
+    /// 对应的 QQ 音乐 vkey 档位前缀（lossless 与 hires 均对应 F000 FLAC 档位）。
     var qqBR: String {
         switch self {
         case .standard: return "M500"
@@ -62,7 +62,7 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
 
     /// 当前官方播放音质（默认 Hi-Res；不可用时由 QQ 接口自动降级）。
     static var current: BeansAudioQuality {
-        let raw = UserDefaults.standard.string(forKey: "beans.audioQuality") ?? Self.hires.rawValue
+        let raw = UserDefaults.standard.string(forKey: AppSettings.Key.audioQuality) ?? Self.hires.rawValue
         return BeansAudioQuality(rawValue: raw) ?? .hires
     }
 
@@ -365,6 +365,18 @@ struct LyricLine: Identifiable, Hashable {
         self.text = text
         self.translation = translation
     }
+
+    static func == (lhs: LyricLine, rhs: LyricLine) -> Bool {
+        lhs.time == rhs.time
+            && lhs.text == rhs.text
+            && lhs.translation == rhs.translation
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(time)
+        hasher.combine(text)
+        hasher.combine(translation)
+    }
 }
 
 enum LyricParser {
@@ -498,7 +510,7 @@ enum LyricParser {
 }
 
 enum LyricTiming {
-    static let userOffsetKey = "beans.lyricOffset"
+    static let userOffsetKey = AppSettings.Key.lyricOffset
 
     static func effectiveProgress(_ progress: Double, userOffset: Double? = nil) -> Double {
         let offset = userOffset ?? UserDefaults.standard.double(forKey: userOffsetKey)

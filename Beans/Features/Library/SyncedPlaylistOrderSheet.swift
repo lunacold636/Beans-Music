@@ -3,7 +3,6 @@ import SwiftUI
 /// 编辑当前平台云端歌单的显示顺序。排序只影响本地展示，不会改动平台服务器上的歌单。
 struct SyncedPlaylistOrderSheet: View {
     let title: String
-    let source: SongSource
     @Binding var playlists: [Playlist]
 
     @EnvironmentObject private var theme: ThemeStore

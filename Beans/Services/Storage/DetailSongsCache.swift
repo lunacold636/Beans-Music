@@ -11,7 +11,8 @@ final class DetailSongsCache {
     }
 
     private let defaults = UserDefaults.standard
-    private let storageKey = "beans.detailSongsCache.v1"
+    private let storageKey = AppSettings.Key.detailSongsCache
+    private let cacheDirectory: URL
     private let cacheFileURL: URL
     private let maxEntries = 30
     private let lock = NSLock()
@@ -19,7 +20,9 @@ final class DetailSongsCache {
         label: "Beans.DetailSongsCache.persistence",
         qos: .utility
     )
-    private var entries: [String: Entry]
+    private var entries: [String: Entry] = [:]
+    private var isLoaded = false
+    private var dirtyKeys: Set<String> = []
 
     /// 详情缓存保留 30 分钟；过期后仍先展示旧内容，再静默请求最新数据。
     let ttl: TimeInterval = 30 * 60
@@ -27,39 +30,41 @@ final class DetailSongsCache {
     private init() {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let dir = base.appendingPathComponent("BeansMetadataCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        cacheFileURL = dir.appendingPathComponent("detail_songs.json")
-        if let data = try? Data(contentsOf: cacheFileURL),
-           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
-            entries = decoded
-        } else if let legacy = defaults.data(forKey: storageKey),
-                  let decoded = try? JSONDecoder().decode([String: Entry].self, from: legacy) {
-            entries = decoded
-            try? legacy.write(to: cacheFileURL, options: .atomic)
-            defaults.removeObject(forKey: storageKey)
-        } else {
-            entries = [:]
+        cacheDirectory = base.appendingPathComponent("BeansMetadataCache", isDirectory: true)
+        cacheFileURL = cacheDirectory.appendingPathComponent("detail_songs.json")
+        persistenceQueue.async { [self] in
+            loadFromDisk()
         }
     }
 
     func cachedSongs(for key: String) -> Entry? {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries[key]
+        lock.withLock {
+            entries[key]
+        }
     }
 
     func save(_ songs: [Song], for key: String) {
-        guard !songs.isEmpty else { return }
-        lock.lock()
-        entries[key] = Entry(songs: songs, savedAt: Date())
-        if entries.count > maxEntries {
-            let sortedKeys = entries.sorted { $0.value.savedAt > $1.value.savedAt }.map(\.key)
-            for staleKey in sortedKeys.dropFirst(maxEntries) {
-                entries.removeValue(forKey: staleKey)
+        if songs.isEmpty {
+            invalidate(for: key)
+            return
+        }
+        lock.withLock {
+            entries[key] = Entry(songs: songs, savedAt: Date())
+            if !isLoaded {
+                dirtyKeys.insert(key)
+            }
+            trimLocked()
+        }
+        persistAsync()
+    }
+
+    func invalidate(for key: String) {
+        lock.withLock {
+            entries.removeValue(forKey: key)
+            if !isLoaded {
+                dirtyKeys.insert(key)
             }
         }
-        lock.unlock()
         persistAsync()
     }
 
@@ -67,10 +72,57 @@ final class DetailSongsCache {
         now.timeIntervalSince(entry.savedAt) < ttl
     }
 
+    private func trimLocked() {
+        guard entries.count > maxEntries else { return }
+        let sortedKeys = entries.sorted { $0.value.savedAt > $1.value.savedAt }.map(\.key)
+        for staleKey in sortedKeys.dropFirst(maxEntries) {
+            entries.removeValue(forKey: staleKey)
+        }
+    }
+
+    private func loadFromDisk() {
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        var loaded: [String: Entry] = [:]
+        var migrated = false
+        if let data = try? Data(contentsOf: cacheFileURL),
+           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
+            loaded = decoded
+        } else if let legacy = defaults.data(forKey: storageKey),
+                  let decoded = try? JSONDecoder().decode([String: Entry].self, from: legacy) {
+            loaded = decoded
+            migrated = true
+            try? legacy.write(to: cacheFileURL, options: .atomic)
+            defaults.removeObject(forKey: storageKey)
+        }
+
+        let snapshotToPersist: [String: Entry]? = lock.withLock {
+            let hadDirty = !dirtyKeys.isEmpty
+            for key in dirtyKeys {
+                if let current = entries[key] {
+                    loaded[key] = current
+                } else {
+                    loaded.removeValue(forKey: key)
+                }
+            }
+            entries = loaded
+            trimLocked()
+            dirtyKeys.removeAll()
+            isLoaded = true
+            return (hadDirty || migrated) ? entries : nil
+        }
+
+        if let snapshotToPersist, let data = try? JSONEncoder().encode(snapshotToPersist) {
+            try? data.write(to: cacheFileURL, options: .atomic)
+        }
+    }
+
     private func persistAsync() {
         persistenceQueue.async { [self] in
-            let snapshot: [String: Entry] = lock.withLock { entries }
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            let snapshot: [String: Entry]? = lock.withLock {
+                isLoaded ? entries : nil
+            }
+            guard let snapshot, let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
             try? data.write(to: cacheFileURL, options: .atomic)
         }
     }

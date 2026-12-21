@@ -31,26 +31,31 @@ struct BeansLogEntry: Identifiable, Equatable {
 // MARK: - 全局日志中心
 
 /// 全局日志中心：线程安全格式化 + 内存环形缓存 + 后台串行队列落盘（不阻塞主线程）。
-final class BeansLogger: ObservableObject {
+final class BeansLogger: ObservableObject, @unchecked Sendable {
     static let shared = BeansLogger()
 
     @Published private(set) var entries: [BeansLogEntry] = []
 
     private let maxEntries = 5000
     private let maxLogFileBytes = 10 * 1024 * 1024
+    private let maxLogRetentionDays = 7
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.beans.logger.io", qos: .utility)
     private var recentEntries: [BeansLogEntry] = []
     private var publishScheduled = false
+    private var cachedLogDirectory: URL?
+    private var lastPrunedStamp: String?
 
     private static let formatterLock = NSLock()
     private static let lineFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
     private static let fileStampFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd"
         return f
     }()
@@ -138,54 +143,145 @@ final class BeansLogger: ObservableObject {
         }
         ioQueue.async { [weak self] in
             guard let self else { return }
-            try? FileManager.default.removeItem(at: self.logDirectory)
+            let dir = self.resolveLogDirectoryURL()
+            try? FileManager.default.removeItem(at: dir)
+            self.cachedLogDirectory = nil
+            self.lastPrunedStamp = nil
         }
         log("日志已清空", level: .info)
     }
 
     // MARK: - 文件持久化
 
-    private var logDirectory: URL {
+    private func resolveLogDirectoryURL() -> URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        var dir = base.appendingPathComponent("BeansLogs", isDirectory: true)
+        return base.appendingPathComponent("BeansLogs", isDirectory: true)
+    }
+
+    private func ensureLogDirectoryOnIOQueue() -> URL {
+        if let cached = cachedLogDirectory,
+           FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        var dir = resolveLogDirectoryURL()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
+        cachedLogDirectory = dir
         return dir
     }
 
-    private func fileURL(for date: Date) -> URL {
-        logDirectory.appendingPathComponent("beans-\(Self.fileStampString(date)).log")
+    private func fileURL(for date: Date, in dir: URL) -> URL {
+        dir.appendingPathComponent("beans-\(Self.fileStampString(date)).log")
+    }
+
+    private func pruneOldLogsOnIOQueue(in dir: URL, now: Date) {
+        let todayStamp = Self.fileStampString(now)
+        guard lastPrunedStamp != todayStamp else { return }
+        lastPrunedStamp = todayStamp
+
+        let cutoffDate = Calendar.current.date(byAdding: .day, value: -maxLogRetentionDays, to: now)
+            ?? now.addingTimeInterval(-Double(maxLogRetentionDays) * 86_400)
+        let cutoffStamp = Self.fileStampString(cutoffDate)
+
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: .skipsHiddenFiles
+        ) else { return }
+
+        for url in files {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("beans-"), url.pathExtension == "log" else { continue }
+            let stampStart = name.index(name.startIndex, offsetBy: "beans-".count)
+            if name.distance(from: stampStart, to: name.endIndex) >= 8 {
+                let stampEnd = name.index(stampStart, offsetBy: 8)
+                let stamp = String(name[stampStart..<stampEnd])
+                if stamp.allSatisfy(\.isASCII) && stamp.allSatisfy(\.isNumber) {
+                    if stamp < cutoffStamp {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                    continue
+                }
+            }
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if modified < cutoffDate {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    private func appendFile(_ source: URL, to destination: URL) -> Bool {
+        guard let input = try? FileHandle(forReadingFrom: source) else { return false }
+        defer { try? input.close() }
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            FileManager.default.createFile(atPath: destination.path, contents: nil)
+        }
+        guard let output = try? FileHandle(forWritingTo: destination) else { return false }
+        defer { try? output.close() }
+        do {
+            _ = try output.seekToEnd()
+            while true {
+                let chunk = try input.read(upToCount: 64 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                try output.write(contentsOf: chunk)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 异步导出日志快照文件（不阻塞主线程，且避免分享时与后台写入/轮转竞争）
     func exportLogURLAsync(filter: BeansLogLevel? = nil) async -> URL {
         let now = Date()
-        let fallbackText = text(filteredBy: filter)
-        let liveURL: URL? = filter == nil ? fileURL(for: now) : nil
+        let stamp = Self.fileStampString(now)
         return await withCheckedContinuation { continuation in
-            ioQueue.async {
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    let fallback = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("BeansLogExport/beans-\(stamp)-empty.log")
+                    continuation.resume(returning: fallback)
+                    return
+                }
                 let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("BeansLogExport", isDirectory: true)
                 try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
                 let suffix = filter?.rawValue.lowercased() ?? "all"
-                let exportURL = exportDir.appendingPathComponent("beans-\(Self.fileStampString(now))-\(suffix).log")
+                let exportURL = exportDir.appendingPathComponent("beans-\(stamp)-\(suffix).log")
                 try? FileManager.default.removeItem(at: exportURL)
-                if let liveURL,
-                   FileManager.default.fileExists(atPath: liveURL.path),
-                   (try? FileManager.default.copyItem(at: liveURL, to: exportURL)) != nil {
-                    continuation.resume(returning: exportURL)
-                    return
+                if filter == nil {
+                    let dir = self.ensureLogDirectoryOnIOQueue()
+                    let liveURL = self.fileURL(for: now, in: dir)
+                    let rotatedURL = liveURL.deletingPathExtension().appendingPathExtension("1.log")
+                    let hasLive = FileManager.default.fileExists(atPath: liveURL.path)
+                    let hasRotated = FileManager.default.fileExists(atPath: rotatedURL.path)
+                    if hasRotated && hasLive {
+                        if self.appendFile(rotatedURL, to: exportURL), self.appendFile(liveURL, to: exportURL) {
+                            continuation.resume(returning: exportURL)
+                            return
+                        }
+                        try? FileManager.default.removeItem(at: exportURL)
+                    } else if hasLive, (try? FileManager.default.copyItem(at: liveURL, to: exportURL)) != nil {
+                        continuation.resume(returning: exportURL)
+                        return
+                    } else if hasRotated, (try? FileManager.default.copyItem(at: rotatedURL, to: exportURL)) != nil {
+                        continuation.resume(returning: exportURL)
+                        return
+                    }
                 }
-                try? fallbackText.write(to: exportURL, atomically: true, encoding: .utf8)
+                let snapshotText = self.text(filteredBy: filter)
+                try? snapshotText.write(to: exportURL, atomically: true, encoding: .utf8)
                 continuation.resume(returning: exportURL)
             }
         }
     }
 
     private func writeOnIOQueue(_ line: String, date: Date) {
-        let url = fileURL(for: date)
+        let dir = ensureLogDirectoryOnIOQueue()
+        pruneOldLogsOnIOQueue(in: dir, now: date)
+        let url = fileURL(for: date, in: dir)
         let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
         if fileSize > maxLogFileBytes {
             let rotated = url.deletingPathExtension().appendingPathExtension("1.log")

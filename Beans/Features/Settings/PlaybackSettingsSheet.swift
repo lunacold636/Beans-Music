@@ -3,10 +3,10 @@ import SwiftUI
 struct PlaybackSettingsSheet: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("beans.audio.mixothers.v1") private var mixesWithOthers = false
-    @AppStorage("beans.audioQuality") private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(AppSettings.Key.mixesWithOthers) private var mixesWithOthers = false
+    @AppStorage(AppSettings.Key.audioQuality) private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
     @AppStorage(BeansHaptics.enabledKey) private var hapticsEnabled = true
-    @AppStorage("beans.playback.autoResumeLast") private var autoResumeLastPlayback = false
+    @AppStorage(AppSettings.Key.autoResumeLast) private var autoResumeLastPlayback = false
     @ObservedObject private var audioCache = AudioCacheManager.shared
     @State private var confirmClearAudioCache = false
 

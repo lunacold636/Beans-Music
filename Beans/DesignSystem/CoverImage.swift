@@ -20,7 +20,7 @@ private actor RemoteCoverInFlightStore {
     }
 }
 
-private enum RemoteCoverCache {
+enum RemoteCoverCache {
     static let memory: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 250
@@ -42,7 +42,7 @@ private enum RemoteCoverCache {
         return URLSession(configuration: config)
     }()
 
-    private static func bucketPixels(for pointSize: CGFloat) -> Int {
+    static func bucketPixels(for pointSize: CGFloat) -> Int {
         let px = Int((pointSize * 3).rounded(.up))
         if px <= 180 { return 180 }
         if px <= 480 { return 480 }
@@ -169,7 +169,7 @@ struct CoverImage: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .task(id: url) {
+            .task(id: "\(url?.absoluteString ?? "")#\(RemoteCoverCache.bucketPixels(for: size))") {
                 guard let url else {
                     loadedImage = nil
                     isLoading = false

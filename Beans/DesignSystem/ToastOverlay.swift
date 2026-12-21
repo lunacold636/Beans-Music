@@ -29,28 +29,31 @@ struct ToastView: View {
 
     var body: some View {
         let _ = theme.accent
-        Text(center.message ?? "")
-            .font(BeansFont.appFont(14, .medium))
-            .foregroundStyle(Color.beansLabel)
-            .lineLimit(2)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
+        Group {
+            if let message = center.message {
+                Text(message)
+                    .font(BeansFont.appFont(14, .medium))
+                    .foregroundStyle(Color.beansLabel)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background {
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay {
+                                Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
+                            }
                     }
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                    .padding(.horizontal, 30)
+                    .padding(.bottom, bottomPadding)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .clipShape(Capsule())
-            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-            .padding(.horizontal, 30)
-            .padding(.bottom, bottomPadding)
-            .opacity(center.message == nil ? 0 : 1)
-            .offset(y: center.message == nil ? 16 : 0)
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: center.message)
-            .allowsHitTesting(false)
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: center.message)
+        .allowsHitTesting(false)
     }
 }
 

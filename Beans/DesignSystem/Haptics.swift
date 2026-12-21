@@ -16,7 +16,7 @@ func beansTimeString(_ seconds: Double) -> String {
 // MARK: - 触感反馈（复用生成器实例，避免每次点击创建新对象造成额外开销/发热）
 
 enum BeansHaptics {
-    static let enabledKey = "beans.haptics.enabled"
+    static let enabledKey = AppSettings.Key.hapticsEnabled
 
     private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)

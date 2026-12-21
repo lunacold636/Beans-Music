@@ -24,12 +24,13 @@ struct SettingsView: View {
 
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("beans.audioQuality") private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
+    @AppStorage(AppSettings.Key.audioQuality) private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
 
     @State private var activeSheet: SettingsSheet?
     @State private var pendingOpenQQLogin = false
+    @State private var confirmClearLogs = false
 
     var body: some View {
         NavigationStack {
@@ -93,6 +94,14 @@ struct SettingsView: View {
                     .environmentObject(theme)
             }
         }
+        .confirmationDialog("确定清空全部内存日志吗？", isPresented: $confirmClearLogs, titleVisibility: .visible) {
+            Button("清空日志", role: .destructive) {
+                BeansLogger.shared.clear()
+                BeansHaptics.success()
+                ToastCenter.shared.show("日志已清空")
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     /// QQ 音乐登录栏目：进入粘贴 Cookie 登录流程，已登录时支持更换或退出。
@@ -103,47 +112,51 @@ struct SettingsView: View {
                 .foregroundStyle(Color.beansComment)
                 .padding(.horizontal, 4)
 
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(.white.opacity(0.06))
-                        .frame(width: 46, height: 46)
-                    Image("BrandQQ")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 46, height: 46)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Button {
+                BeansHaptics.tap()
+                if qqAuth.isLoggedIn {
+                    activeSheet = .qqAccountDetail
+                } else {
+                    activeSheet = .qqLogin
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("QQ 音乐登录")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                    HStack(spacing: 6) {
-                        Group {
-                            if qqAuth.isLoggedIn {
-                                Text(qqAuth.nickname.isEmpty ? "已登录" : qqAuth.nickname)
-                            } else {
-                                Text("未登录 · 粘贴 Cookie 导入登录态")
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.white.opacity(0.06))
+                            .frame(width: 46, height: 46)
+                        Image("BrandQQ")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("QQ 音乐登录")
+                            .font(BeansFont.appFont(15, .semibold))
+                            .foregroundStyle(Color.beansLabel)
+                        HStack(spacing: 6) {
+                            Group {
+                                if qqAuth.isLoggedIn {
+                                    Text(qqAuth.nickname.isEmpty ? "已登录" : qqAuth.nickname)
+                                } else {
+                                    Text("未登录 · 粘贴 Cookie 导入登录态")
+                                }
+                            }
+                            .font(BeansFont.appFont(12))
+                            .foregroundStyle(Color.beansComment)
+                            .lineLimit(1)
+                            if qqAuth.isLoggedIn, let badge = qqAuth.vipBadge {
+                                VIPBadgeView(text: badge)
                             }
                         }
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(1)
-                        if qqAuth.isLoggedIn, let badge = qqAuth.vipBadge {
-                            VIPBadgeView(text: badge)
-                        }
                     }
-                }
-                Spacer(minLength: 6)
-                if qqAuth.isLoggedIn {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                } else {
-                    Button {
-                        BeansHaptics.tap()
-                        activeSheet = .qqLogin
-                    } label: {
+                    Spacer(minLength: 6)
+                    if qqAuth.isLoggedIn {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.beansComment.opacity(0.6))
+                    } else {
                         Text("登录")
                             .font(BeansFont.appFont(13, .medium))
                             .foregroundStyle(Color.beansAmber)
@@ -151,27 +164,17 @@ struct SettingsView: View {
                             .padding(.vertical, 6)
                             .background { BeansSurface(shape: Capsule()) }
                     }
-                    .buttonStyle(GlassPressButtonStyle(scale: 0.96))
                 }
+                .padding(14)
+                .contentShape(Rectangle())
             }
-            .padding(14)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                BeansHaptics.tap()
-                if qqAuth.isLoggedIn {
-                    activeSheet = .qqAccountDetail
-                } else {
-                    activeSheet = .qqLogin
-                }
-            }
+            .buttonStyle(GlassPressButtonStyle(scale: 0.98))
             .background {
                 BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }
     }
 
-    /// 外观设置入口
-    /// 播放与歌词设置。
     private var equalizerSection: some View {
         Button {
             BeansHaptics.select()
@@ -288,8 +291,8 @@ struct SettingsView: View {
                         activeSheet = .logViewer
                     }
                     logActionButton(icon: "trash", title: "清空日志") {
-                        BeansLogger.shared.clear()
-                        ToastCenter.shared.show("日志已清空")
+                        BeansHaptics.tap()
+                        confirmClearLogs = true
                     }
                 }
             }

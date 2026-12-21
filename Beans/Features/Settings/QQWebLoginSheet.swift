@@ -8,6 +8,7 @@ struct QQCookieImportPanel: View {
     @State private var cookieText = ""
     @State private var message = ""
     @State private var didImport = false
+    @State private var dismissTask: Task<Void, Never>?
     @FocusState private var editorFocused: Bool
     let onSuccess: () -> Void
 
@@ -15,7 +16,7 @@ struct QQCookieImportPanel: View {
         let _ = theme.accent
         ScrollView {
             VStack(spacing: 12) {
-                Text("支持直接粘贴浏览器 y.qq.com 复制的 Cookie 字符串，或 greencheck.py 生成的 cred.json 内容")
+                Text("支持直接粘贴浏览器 y.qq.com 复制的 Cookie 字符串，或导出的 cred.json 内容")
                     .font(BeansFont.appFont(12))
                     .foregroundStyle(Color.beansComment)
                     .multilineTextAlignment(.center)
@@ -82,6 +83,11 @@ struct QQCookieImportPanel: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .onDisappear {
+            dismissTask?.cancel()
+            dismissTask = nil
+            didImport = false
+        }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -108,7 +114,10 @@ struct QQCookieImportPanel: View {
         BeansHaptics.success()
         ToastCenter.shared.show("QQ 音乐登录成功")
         Task { await FavoritesStore.shared.syncQQFromCloud(force: true) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+        dismissTask?.cancel()
+        dismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
             onSuccess()
         }
     }

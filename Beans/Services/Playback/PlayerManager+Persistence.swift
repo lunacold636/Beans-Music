@@ -43,7 +43,9 @@ extension PlayerManager {
 
     /// 播放期间仅轻量保存进度标量，避免每 2 秒在主线程序列化整个播放队列。
     func savePersistedProgressOnly() {
-        guard !queue.isEmpty, queue.indices.contains(currentIndex) else { return }
+        guard !queue.isEmpty, queue.indices.contains(currentIndex),
+              let stateID = currentPersistedStateID else { return }
+        defaults.set(stateID, forKey: playbackStateIDKey)
         defaults.set(progress, forKey: playbackProgressKey)
         defaults.set(duration, forKey: playbackDurationKey)
         defaults.set(currentIndex, forKey: playbackIndexKey)
@@ -52,6 +54,8 @@ extension PlayerManager {
     func savePersistedPlaybackState() {
         let key = playbackStateKey
         guard !queue.isEmpty, queue.indices.contains(currentIndex) else {
+            currentPersistedStateID = nil
+            defaults.removeObject(forKey: playbackStateIDKey)
             defaults.removeObject(forKey: playbackProgressKey)
             defaults.removeObject(forKey: playbackDurationKey)
             defaults.removeObject(forKey: playbackIndexKey)
@@ -60,13 +64,17 @@ extension PlayerManager {
             }
             return
         }
+        let stateID = UUID().uuidString
+        currentPersistedStateID = stateID
         let state = PersistedPlaybackState(
+            stateID: stateID,
             queue: queue,
             currentIndex: currentIndex,
             progress: progress,
             duration: duration,
             savedAt: Date()
         )
+        defaults.set(stateID, forKey: playbackStateIDKey)
         defaults.set(progress, forKey: playbackProgressKey)
         defaults.set(duration, forKey: playbackDurationKey)
         defaults.set(currentIndex, forKey: playbackIndexKey)
@@ -82,16 +90,21 @@ extension PlayerManager {
               let saved = try? JSONDecoder().decode(PersistedPlaybackState.self, from: data),
               !saved.queue.isEmpty else { return }
         queue = saved.queue
-        let storedIndex = defaults.object(forKey: playbackIndexKey) != nil
+        currentPersistedStateID = saved.stateID
+        let storedStateID = defaults.string(forKey: playbackStateIDKey)
+        let scalarsMatch = (saved.stateID != nil && storedStateID == saved.stateID)
+        let storedIndex = (scalarsMatch && defaults.object(forKey: playbackIndexKey) != nil)
             ? defaults.integer(forKey: playbackIndexKey)
             : saved.currentIndex
         currentIndex = min(max(storedIndex, 0), saved.queue.count - 1)
-        let storedDuration = defaults.object(forKey: playbackDurationKey) != nil
+        let rawDuration = (scalarsMatch && defaults.object(forKey: playbackDurationKey) != nil)
             ? defaults.double(forKey: playbackDurationKey)
             : saved.duration
-        let storedProgress = defaults.object(forKey: playbackProgressKey) != nil
+        let rawProgress = (scalarsMatch && defaults.object(forKey: playbackProgressKey) != nil)
             ? defaults.double(forKey: playbackProgressKey)
             : saved.progress
+        let storedDuration = rawDuration.isFinite ? rawDuration : 0
+        let storedProgress = rawProgress.isFinite ? rawProgress : 0
         duration = max(storedDuration, currentSong?.duration ?? 0)
         progress = max(0, min(storedProgress, max(duration, currentSong?.duration ?? 0)))
         isPlaying = false
@@ -100,11 +113,14 @@ extension PlayerManager {
         buildPlayOrder()
     }
 
-    /// 听歌排行：按播放次数排序的前几首
+    /// 听歌排行：按播放次数排序的前几首。
+    /// 注：`playCounts` 仅以 `identityKey` 持久化播放次数而不存储曲目元数据，
+    /// 优先从播放历史解析，若已滑出历史上限则回退到当前队列；两者均不存在的键因缺少元数据无法展示。
     var topPlayed: [(song: Song, count: Int)] {
         var result: [(song: Song, count: Int)] = []
         for (key, count) in playCounts {
-            if let song = history.first(where: { $0.identityKey == key }) {
+            if let song = history.first(where: { $0.identityKey == key })
+                ?? queue.first(where: { $0.identityKey == key }) {
                 result.append((song, count))
             }
         }

@@ -68,7 +68,7 @@ final class QQMusicAuth: ObservableObject {
         config.timeoutIntervalForRequest = 20
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
-        session = URLSession(configuration: config)
+        session = URLSession(configuration: config, delegate: QQRedirectCookieGuardDelegate.shared, delegateQueue: nil)
         let loadedCookies: [String: String]
         if let keychainCookies = loadCookiesFromKeychain(), !keychainCookies.isEmpty {
             loadedCookies = keychainCookies
@@ -217,12 +217,14 @@ final class QQMusicAuth: ObservableObject {
         return try? JSONDecoder().decode(RefreshCredentialMeta.self, from: data)
     }
 
-    func persistCookies(_ dict: [String: String]) {
+    @discardableResult
+    func persistCookies(_ dict: [String: String]) -> Bool {
         if saveCookiesToKeychain(dict) {
             defaults.removeObject(forKey: cookieKey)
-        } else {
-            BeansLogger.shared.log("Keychain 写入 QQ 凭证失败，拒绝降级写入明文 UserDefaults", level: .error)
+            return true
         }
+        BeansLogger.shared.log("Keychain 写入 QQ 凭证失败，拒绝降级写入明文 UserDefaults", level: .error)
+        return false
     }
 
     // MARK: - 登录状态
@@ -280,23 +282,35 @@ final class QQMusicAuth: ObservableObject {
         }
     }
 
+    private static func firstNonEmptyCookie(in snap: [String: String], keys: [String]) -> String {
+        for key in keys {
+            if let value = snap[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+        return ""
+    }
+
+    private static func sanitizeCookieComponent(_ raw: String) -> String {
+        raw.filter { $0 != "\r" && $0 != "\n" && $0 != ";" }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// g_tk（写操作接口签名；QQ/微信登录均优先使用音乐域凭证）。
     var gtk: Int {
-        let snap = cookiesSnapshot
-        let key = snap["qqmusic_key"]
-            ?? snap["qm_keyst"]
-            ?? snap["wxskey"]
-            ?? snap["p_skey"]
-            ?? snap["skey"]
-            ?? ""
+        let key = Self.firstNonEmptyCookie(in: cookiesSnapshot, keys: [
+            "qqmusic_key", "qm_keyst", "music_key", "wxskey",
+            "wx_skey", "musickey", "p_skey", "skey",
+        ])
         return key.isEmpty ? 5381 : Self.hash5381(key)
     }
 
     /// 播放接口 authst。QQ vkey 优先识别音乐域凭证，p_skey 仅作旧登录态兜底。
     var loginKey: String {
-        let snap = cookiesSnapshot
-        return snap["qm_keyst"] ?? snap["qqmusic_key"] ?? snap["music_key"]
-            ?? snap["wxskey"] ?? snap["musickey"] ?? snap["p_skey"] ?? ""
+        Self.firstNonEmptyCookie(in: cookiesSnapshot, keys: [
+            "qm_keyst", "qqmusic_key", "music_key", "wxskey",
+            "wx_skey", "musickey", "p_skey",
+        ])
     }
 
     /// 发给 u.y.qq.com 的 Cookie 串（含 qqmusic_key 时 VIP 歌曲播放成功率最高）
@@ -318,16 +332,20 @@ final class QQMusicAuth: ObservableObject {
             "musickey", "p_skey", "skey", "pt4_token"
         ]
         var pairs: [String] = order.compactMap { key in
-            guard let value = snap[key], !value.isEmpty else { return nil }
+            guard let raw = snap[key] else { return nil }
+            let value = Self.sanitizeCookieComponent(raw)
+            guard !value.isEmpty else { return nil }
             if key == "uin", !Self.hasUsableAccountID(value) { return nil }
             return "\(key)=\(value)"
         }
         // 旧版保存的微信登录态可能只有 wxuin；部分 QQ 接口仍只读取 uin。
         if includeCompatibilityUIN,
            !Self.hasUsableAccountID(snap["uin"]),
-           let wxuin = snap["wxuin"],
-           !wxuin.isEmpty {
-            pairs.insert("uin=\(wxuin)", at: 0)
+           let rawWxuin = snap["wxuin"] {
+            let wxuin = Self.sanitizeCookieComponent(rawWxuin)
+            if !wxuin.isEmpty {
+                pairs.insert("uin=\(wxuin)", at: 0)
+            }
         }
         return pairs.joined(separator: "; ")
     }
@@ -344,12 +362,9 @@ final class QQMusicAuth: ObservableObject {
     func updateEncryptUin(_ value: String?) {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else { return }
-        let changed: Bool = stateLock.withLock {
-            guard !_cookies.isEmpty, _encryptUin != trimmed else { return false }
+        stateLock.withLock {
+            guard !_cookies.isEmpty, _encryptUin != trimmed else { return }
             _encryptUin = trimmed
-            return true
-        }
-        if changed {
             defaults.set(trimmed, forKey: euinKey)
         }
     }
@@ -369,37 +384,38 @@ final class QQMusicAuth: ObservableObject {
             ],
         ] : nil
 
-        let inflightRefresh: Task<Bool, Never>? = keychainLock.withLock {
-            let task: Task<Bool, Never>? = stateLock.withLock {
+        let (inflightRefresh, logoutGeneration): (Task<Bool, Never>?, UInt64) = keychainLock.withLock {
+            let result: (Task<Bool, Never>?, UInt64) = stateLock.withLock {
                 authGeneration &+= 1
                 let existing = refreshInFlightTask
                 refreshInFlightTask = nil
                 refreshInFlightID = nil
                 _cookies = [:]
                 _encryptUin = ""
-                return existing
+                defaults.removeObject(forKey: cookieKey)
+                defaults.removeObject(forKey: nickKey)
+                defaults.removeObject(forKey: vipKey)
+                defaults.removeObject(forKey: euinKey)
+                return (existing, authGeneration)
             }
             deleteCookiesFromKeychain()
-            return task
+            return result
         }
         inflightRefresh?.cancel()
 
-        defaults.removeObject(forKey: cookieKey)
-        defaults.removeObject(forKey: nickKey)
-        defaults.removeObject(forKey: vipKey)
-        defaults.removeObject(forKey: euinKey)
         AccountLifecycleCoordinator.shared.resetBackgroundCaches(
             previousAccountIDs: Set([previousCanonicalID, previousRawID, previousPlaylistID])
         )
         clearSharedHTTPCookies()
         updatePublishedState {
+            guard self.currentAuthGeneration == logoutGeneration else { return }
+            self.isLoggedIn = false
+            self.nickname = ""
+            self.vipBadge = nil
             MainActor.assumeIsolated {
                 AccountLifecycleCoordinator.shared.resetMainActorState()
                 self.clearWebViewQQCookies()
             }
-            self.isLoggedIn = false
-            self.nickname = ""
-            self.vipBadge = nil
             NotificationCenter.default.post(name: .beansQQLoginDidUpdate, object: nil)
         }
 
@@ -421,15 +437,31 @@ final class QQMusicAuth: ObservableObject {
 
     @MainActor
     func clearWebViewQQCookies() {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        store.getAllCookies { cookies in
+        let dataStore = WKWebsiteDataStore.default()
+        let cookieStore = dataStore.httpCookieStore
+        cookieStore.getAllCookies { cookies in
             for cookie in cookies {
                 let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
                 if domain == "qq.com" || domain.hasSuffix(".qq.com")
                     || domain == "tencent.com" || domain.hasSuffix(".tencent.com") {
-                    store.delete(cookie)
+                    cookieStore.delete(cookie)
                 }
             }
+        }
+        let types: Set<String> = [
+            WKWebsiteDataTypeCookies,
+            WKWebsiteDataTypeLocalStorage,
+            WKWebsiteDataTypeIndexedDBDatabases,
+            WKWebsiteDataTypeSessionStorage,
+        ]
+        dataStore.fetchDataRecords(ofTypes: types) { records in
+            let targets = records.filter { record in
+                let domain = record.displayName.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                return domain == "qq.com" || domain.hasSuffix(".qq.com")
+                    || domain == "tencent.com" || domain.hasSuffix(".tencent.com")
+            }
+            guard !targets.isEmpty else { return }
+            dataStore.removeData(ofTypes: types, for: targets) {}
         }
     }
 
@@ -460,8 +492,11 @@ final class QQMusicAuth: ObservableObject {
     }
 
     static func toUInt32(_ d: Double) -> UInt32 {
-        var r = d.truncatingRemainder(dividingBy: 4294967296.0)
-        if r < 0 { r += 4294967296.0 }
+        guard d.isFinite else { return 0 }
+        let modulus = 4294967296.0
+        var r = d.rounded(.towardZero).truncatingRemainder(dividingBy: modulus)
+        if r < 0 { r += modulus }
+        if r >= modulus { r = 0 }
         return UInt32(r)
     }
 

@@ -8,7 +8,7 @@ final class FavoritesStore: ObservableObject {
     @Published private(set) var qqFavoriteSongs: [Song] = []
 
     private let defaults = UserDefaults.standard
-    private let qqKey = "beans.fav.qq.v1"
+    private let qqKey = AppSettings.Key.qqFavorites
     private var inFlightKeys: Set<String> = []
     private var lastMutationAt: Date = .distantPast
     private var lastCloudSyncAt: Date = .distantPast
@@ -100,7 +100,7 @@ final class FavoritesStore: ObservableObject {
         delayedPlaylistNotifyTask?.cancel()
         delayedPlaylistNotifyTask = nil
         lastCloudSyncAt = .distantPast
-        lastMutationAt = Date()
+        lastMutationAt = .distantPast
         qqFavoriteSongs = []
         let key = qqKey
         persistenceQueue.async {
@@ -112,10 +112,12 @@ final class FavoritesStore: ObservableObject {
     /// 默认带 180 秒冷却节流，并自动取消上一次未完成的全量分页同步，避免高频歌单刷新反复全量拉取。
     func syncQQFromCloud(force: Bool = false) async {
         guard QQMusicAuth.shared.hasCredentials else { return }
-        // 刚完成本地确认的红心写操作时，跳过短暂窗口内的覆盖，防止 QQ 云端读副本延迟把红心回滚。
-        guard Date().timeIntervalSince(lastMutationAt) >= 4.0 else { return }
-        if !force, Date().timeIntervalSince(lastCloudSyncAt) < 180 {
-            return
+        // 刚完成本地确认的红心写操作时，非强制同步跳过短暂窗口内的覆盖，防止 QQ 云端读副本延迟把红心回滚。
+        if !force {
+            guard Date().timeIntervalSince(lastMutationAt) >= 4.0 else { return }
+            if Date().timeIntervalSince(lastCloudSyncAt) < 180 {
+                return
+            }
         }
         if let existing = cloudSyncTask {
             if !force {

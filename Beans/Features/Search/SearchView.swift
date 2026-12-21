@@ -34,13 +34,25 @@ struct SearchView: View {
     @State private var albumHasMore = true
     @State private var loadingMoreAlbums = false
 
+    private enum ActiveSheet: Identifiable {
+        case artist(Artist)
+        case album(Album)
+        case songContext(SongContextSheet)
+
+        var id: String {
+            switch self {
+            case .artist(let artist): return "artist-\(artist.id)"
+            case .album(let album): return "album-\(album.id)"
+            case .songContext(let sheet): return "song-\(sheet.id)"
+            }
+        }
+    }
+
     @State private var searching = false
     @State private var searchRequestID = 0
     @State private var suppressNextDebounce = false
     @State private var errorMessage: String?
-    @State private var selectedArtist: Artist?
-    @State private var selectedAlbum: Album?
-    @State private var activeContextSheet: SongContextSheet?
+    @State private var activeSheet: ActiveSheet?
     @ObservedObject private var historyStore = SearchHistoryStore.shared
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchTask: Task<Void, Never>?
@@ -101,18 +113,38 @@ struct SearchView: View {
             }
         }
         .beansHideSystemTabBar()
-        .beansSongContextSheet($activeContextSheet)
-        .sheet(item: $selectedArtist) { artist in
-            ArtistHomeSheet(artist: artist)
-                .environmentObject(player)
-                .environmentObject(player.highlightState)
-                .environmentObject(theme)
+        .onDisappear {
+            debounceTask?.cancel()
+            searchTask?.cancel()
+            loadMoreSongsTask?.cancel()
+            loadMoreArtistsTask?.cancel()
+            loadMoreAlbumsTask?.cancel()
         }
-        .sheet(item: $selectedAlbum) { album in
-            AlbumDetailView(album: album)
-                .environmentObject(player)
-                .environmentObject(player.highlightState)
-                .environmentObject(theme)
+        .environment(\.beansSongContextAction) { action in
+            activeSheet = .songContext(action)
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .artist(let artist):
+                ArtistHomeSheet(artist: artist)
+                    .environmentObject(player)
+                    .environmentObject(player.highlightState)
+                    .environmentObject(theme)
+            case .album(let album):
+                AlbumDetailView(album: album)
+                    .environmentObject(player)
+                    .environmentObject(player.highlightState)
+                    .environmentObject(theme)
+            case .songContext(let context):
+                switch context {
+                case .info(let song):
+                    SongInfoSheet(song: song)
+                        .environmentObject(theme)
+                case .addToPlaylist(let song):
+                    AddToPlaylistSheet(song: song)
+                        .environmentObject(theme)
+                }
+            }
         }
     }
 
@@ -190,6 +222,7 @@ struct SearchView: View {
                 .buttonStyle(.plain)
                 .opacity(keyword.isEmpty ? 0 : 1)
                 .disabled(keyword.isEmpty)
+                .accessibilityLabel("清空搜索词")
             }
             .frame(width: 20, height: 22)
             Button {
@@ -386,7 +419,7 @@ struct SearchView: View {
                             Button {
                                 BeansHaptics.tap()
                                 searchController.dismissKeyboard()
-                                selectedArtist = artist
+                                activeSheet = .artist(artist)
                             } label: {
                                 HStack(spacing: 12) {
                                     CoverImage(url: artist.coverURL, size: 44, cornerRadius: 22)
@@ -463,7 +496,7 @@ struct SearchView: View {
                             Button {
                                 BeansHaptics.tap()
                                 searchController.dismissKeyboard()
-                                selectedAlbum = album
+                                activeSheet = .album(album)
                             } label: {
                                 HStack(spacing: 12) {
                                     CoverImage(url: album.coverURL, size: 44, cornerRadius: 9)

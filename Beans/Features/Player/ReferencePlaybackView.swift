@@ -9,6 +9,7 @@ private struct ReferenceLyricCenterKey: PreferenceKey {
 }
 
 struct ReferencePlaybackView: View {
+    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
@@ -29,9 +30,8 @@ struct ReferencePlaybackView: View {
     let onViewAlbum: () -> Void
     let onPlayerSettings: () -> Void
 
-    @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
-    private let downloadFeatureUnlocked = true
+    @AppStorage(AppSettings.Key.lyricOffset) private var lyricOffset = 0.0
+    @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
     private var isLiked: Bool {
         favorites.isLiked(song)
@@ -121,7 +121,8 @@ struct ReferencePlaybackView: View {
                 HStack(spacing: 2) {
                     compactActionButton(
                         icon: isLiked ? "heart.fill" : "heart",
-                        active: isLiked
+                        active: isLiked,
+                        accessibilityLabel: isLiked ? "取消喜欢" : "喜欢"
                     ) { onFavorite() }
                     moreActionsMenu
                 }
@@ -165,9 +166,10 @@ struct ReferencePlaybackView: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(primaryColor.opacity(0.84))
-                .frame(width: 38, height: 38)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
+        .accessibilityLabel("更多操作")
     }
 
     @ViewBuilder
@@ -178,32 +180,35 @@ struct ReferencePlaybackView: View {
                 .ignoresSafeArea()
 
             CoverBlurBackground(url: song?.coverURL, scheme: colorScheme)
-                .overlay(Color.black.opacity(colorScheme == .dark ? 0.44 : 0.34))
+                .overlay(Color.black.opacity(colorScheme == .dark ? 0.16 : 0.12))
                 .ignoresSafeArea()
         }
     }
 
     private func coverPage(size: CGSize) -> some View {
         let contentWidth = max(size.width - 56, 0)
-        let artworkSize = min(contentWidth, min(size.height * 0.43, 360))
+        let artworkSize = max(0, min(contentWidth, min(size.height * 0.43, 360)))
 
         return VStack(spacing: 0) {
             Spacer(minLength: 8)
 
-            ReferenceCoverArtwork(
-                url: song?.coverURL,
-                size: artworkSize
-            )
-            .frame(width: artworkSize, height: artworkSize)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: .black.opacity(0.46), radius: 32, y: 16)
-            .scaleEffect(player.isPlaying ? 1 : 0.965)
-            .animation(.spring(response: 0.36, dampingFraction: 0.84), value: player.isPlaying)
-            .onTapGesture {
+            Button {
                 guard !lyrics.isEmpty else { return }
                 BeansHaptics.tap()
                 showLyrics = true
+            } label: {
+                ReferenceCoverArtwork(
+                    url: song?.coverURL,
+                    size: artworkSize
+                )
+                .frame(width: artworkSize, height: artworkSize)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.46), radius: 32, y: 16)
+                .scaleEffect(player.isPlaying ? 1 : 0.965)
+                .animation(.spring(response: 0.36, dampingFraction: 0.84), value: player.isPlaying)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lyrics.isEmpty ? "专辑封面" : "专辑封面，轻点查看歌词")
 
             Spacer(minLength: 14)
 
@@ -224,12 +229,7 @@ struct ReferencePlaybackView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.78)
                     if showSongVIPBadge, song?.isVIP == true {
-                        Text("VIP")
-                            .font(BeansFont.appFont(9, .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color(red: 0.93, green: 0.25, blue: 0.22), in: Capsule())
+                        VIPBadgeView(text: "VIP")
                     }
                 }
                 Text(artistDisplayText)
@@ -243,12 +243,11 @@ struct ReferencePlaybackView: View {
             HStack(spacing: 2) {
                 compactActionButton(
                     icon: isLiked ? "heart.fill" : "heart",
-                    active: isLiked
+                    active: isLiked,
+                    accessibilityLabel: isLiked ? "取消喜欢" : "喜欢"
                 ) { onFavorite() }
 
-                if downloadFeatureUnlocked {
-                    downloadActionButton
-                }
+                downloadActionButton
 
                 moreActionsMenu
             }
@@ -273,6 +272,7 @@ struct ReferencePlaybackView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .accessibilityLabel("切换播放模式")
 
                 Spacer(minLength: 4)
 
@@ -287,6 +287,7 @@ struct ReferencePlaybackView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .accessibilityLabel("上一曲")
 
                 Spacer(minLength: 4)
 
@@ -301,6 +302,7 @@ struct ReferencePlaybackView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.92))
+                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
                 Spacer(minLength: 4)
 
@@ -315,6 +317,7 @@ struct ReferencePlaybackView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .accessibilityLabel("下一曲")
 
                 Spacer(minLength: 4)
 
@@ -329,6 +332,7 @@ struct ReferencePlaybackView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                .accessibilityLabel("播放列表")
             }
             .frame(maxWidth: 440)
             .padding(.bottom, 4)
@@ -411,7 +415,12 @@ struct ReferencePlaybackView: View {
         }
     }
 
-    private func compactActionButton(icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private func compactActionButton(
+        icon: String,
+        active: Bool = false,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
             BeansHaptics.tap()
             action()
@@ -419,10 +428,11 @@ struct ReferencePlaybackView: View {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(active ? accentColor : primaryColor.opacity(0.78))
-                .frame(width: 38, height: 38)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 
     private var commentsGesture: some Gesture {
@@ -443,12 +453,14 @@ struct ReferencePlaybackView: View {
     }
 
     private var accentColor: Color {
-        Color(red: 1.0, green: 0.28, blue: 0.36)
+        _ = theme.accent
+        return Color.beansHighlight
     }
 }
 /// 非发布引用容器：保存歌词行位置而不触发 SwiftUI 每帧重绘
-private final class LyricCentersBox: ObservableObject {
+private final class LyricCentersBox {
     var centers: [UUID: CGFloat] = [:]
+    var lastFocusUpdateAt: TimeInterval = 0
 }
 
 /// 全屏歌词页叶子视图（独立订阅 PlaybackClock，避免切回封面页时继续触发父视图重绘）
@@ -462,14 +474,15 @@ private struct ReferenceLyricsPageView: View {
     let secondaryColor: Color
     let onDismissLyrics: () -> Void
 
-    @StateObject private var centersBox = LyricCentersBox()
+    @State private var centersBox = LyricCentersBox()
     @State private var focusedLyricID: UUID?
     @State private var previewLyricID: UUID?
     @State private var lyricsViewportHeight: CGFloat = 0
     @State private var isDraggingLyrics = false
     @State private var resumeTask: Task<Void, Never>?
     @State private var scrollSettleTask: Task<Void, Never>?
-    @AppStorage("beans.lyricTranslation") private var showLyricTranslation = true
+    @State private var initialScrollTask: Task<Void, Never>?
+    @AppStorage(AppSettings.Key.lyricTranslation) private var showLyricTranslation = true
 
     private var currentPlaybackLyricIndex: Int? {
         guard !lyrics.isEmpty else { return nil }
@@ -512,11 +525,13 @@ private struct ReferenceLyricsPageView: View {
                                 lyricLine(line, isFocused: line.id == currentVisualLyricID, proxy: proxy)
                                     .id(line.id)
                                     .background {
-                                        GeometryReader { rowGeometry in
-                                            Color.clear.preference(
-                                                key: ReferenceLyricCenterKey.self,
-                                                value: [line.id: rowGeometry.frame(in: .named("referenceLyricsViewport")).midY]
-                                            )
+                                        if isDraggingLyrics {
+                                            GeometryReader { rowGeometry in
+                                                Color.clear.preference(
+                                                    key: ReferenceLyricCenterKey.self,
+                                                    value: [line.id: rowGeometry.frame(in: .named("referenceLyricsViewport")).midY]
+                                                )
+                                            }
                                         }
                                     }
                             }
@@ -547,13 +562,18 @@ private struct ReferenceLyricsPageView: View {
                     .onPreferenceChange(ReferenceLyricCenterKey.self) { centers in
                         centersBox.centers = centers
                         if isDraggingLyrics, previewLyricID == nil {
-                            updateFocusedLyric(from: centers)
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if now - centersBox.lastFocusUpdateAt >= 0.08 {
+                                centersBox.lastFocusUpdateAt = now
+                                updateFocusedLyric(from: centers)
+                            }
                             scheduleScrollSettle(proxy: proxy)
                         }
                     }
                     .simultaneousGesture(lyricsDragGesture(proxy: proxy))
                     .onAppear {
-                        Task { @MainActor in
+                        initialScrollTask?.cancel()
+                        initialScrollTask = Task { @MainActor in
                             try? await Task.sleep(nanoseconds: 60_000_000)
                             guard !Task.isCancelled else { return }
                             scrollToPlaybackLyric(proxy: proxy, animated: false)
@@ -578,6 +598,8 @@ private struct ReferenceLyricsPageView: View {
         .onDisappear {
             resumeTask?.cancel()
             scrollSettleTask?.cancel()
+            initialScrollTask?.cancel()
+            initialScrollTask = nil
         }
     }
 
@@ -693,6 +715,7 @@ private struct ReferenceLyricsPageView: View {
         scrollSettleTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, isDraggingLyrics else { return }
+            updateFocusedLyric(from: centersBox.centers)
             if let id = focusedLyricID {
                 previewLyricID = id
             }
@@ -809,15 +832,28 @@ private struct ReferenceScrubber: View {
             }
             .frame(height: 30)
 
+            let rawTotal = max(clock.duration, player.currentSong?.duration ?? 0)
+            let total = rawTotal.isFinite && rawTotal > 0 ? rawTotal : 0
+            let displayedProgress = scrubbing ? scrubValue : clock.progress
             HStack {
-                Text(beansTimeString(scrubbing ? scrubValue : clock.progress))
+                Text(beansTimeString(displayedProgress))
                 Spacer()
-                Text(beansTimeString(max(clock.duration, player.currentSong?.duration ?? 0)))
+                Text(beansTimeString(total))
             }
             .font(BeansFont.appFont(11, .regular, .monospaced))
             .foregroundStyle(.white.opacity(0.52))
         }
         .frame(maxWidth: 420)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(beansTimeString(scrubbing ? scrubValue : clock.progress)) / \(beansTimeString(max(clock.duration, player.currentSong?.duration ?? 0)))")
+        .accessibilityAdjustableAction { direction in
+            let total = max(clock.duration, player.currentSong?.duration ?? 0)
+            guard player.currentSong != nil, total.isFinite, total > 0 else { return }
+            let delta: Double = direction == .increment ? 10 : -10
+            let target = min(max(clock.progress + delta, 0), total)
+            player.seek(to: target)
+        }
         .animation(.spring(response: 0.24, dampingFraction: 0.82), value: scrubbing)
         .onChange(of: player.currentSong?.identityKey) { _ in
             scrubbing = false

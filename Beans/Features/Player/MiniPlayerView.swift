@@ -15,7 +15,7 @@ struct MiniPlayerView: View {
     var transitionNamespace: Namespace.ID?
     @State private var suppressTapAfterSwipe = false
     @State private var swipeResetWorkItem: DispatchWorkItem?
-    @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
+    @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
     private var coverSize: CGFloat { 40 }
     private var controlSize: CGFloat { 36 }
@@ -52,12 +52,7 @@ struct MiniPlayerView: View {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if showSongVIPBadge, player.currentSong?.isVIP == true {
-                            Text("VIP")
-                                .font(BeansFont.appFont(8, .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color(red: 0.93, green: 0.25, blue: 0.22)))
+                            VIPBadgeView(text: "VIP")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,6 +147,10 @@ struct MiniPlayerView: View {
         .scaleEffect(showPlayer ? 0.985 : 1)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showPlayer)
         .transitionSource(in: transitionNamespace)
+        .onDisappear {
+            swipeResetWorkItem?.cancel()
+            swipeResetWorkItem = nil
+        }
     }
 }
 

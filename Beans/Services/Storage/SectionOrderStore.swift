@@ -1,13 +1,11 @@
-import SwiftUI
+import Foundation
 
-// MARK: - 板块自定义排序（音乐库 / 主页板块顺序可拖动调整并持久化）
+// MARK: - 板块自定义排序（音乐库板块顺序可拖动调整并持久化）
 
 enum SectionOrderStore {
-    static let libraryKey = "beans.library.sectionOrder"
-    static let homeKey = "beans.home.sectionOrder"
+    static let libraryKey = AppSettings.Key.librarySectionOrder
 
     static let libraryDefaults = ["我的歌单", "最近播放"]
-    static let homeDefaults = ["每日推荐", "排行榜", "歌单广场"]
 
     static func load(_ key: String, defaults: [String]) -> [String] {
         let raw = UserDefaults.standard.stringArray(forKey: key) ?? defaults

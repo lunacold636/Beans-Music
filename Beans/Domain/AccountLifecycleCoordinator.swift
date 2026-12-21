@@ -12,12 +12,14 @@ final class AccountLifecycleCoordinator {
         for accountID in previousAccountIDs where !accountID.isEmpty {
             SyncedPlaylistCache.shared.clear(source: .qq, accountID: accountID)
         }
+        SyncedPlaylistCache.shared.clear(source: .qq, accountID: "default")
     }
 
-    /// 清理需在主线程执行的账号绑定状态（收藏、主页推荐缓存等）。
+    /// 清理需在主线程执行的账号绑定状态（收藏、主页推荐缓存、歌单自定义顺序等）。
     @MainActor
     func resetMainActorState() {
         FavoritesStore.shared.clearQQFavorites()
         DiscoverCache.shared.clear()
+        SyncedPlaylistOrderStore.shared.reset(source: .qq)
     }
 }

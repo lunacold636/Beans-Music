@@ -20,7 +20,7 @@ struct PlaylistView: View {
     @State private var loadGeneration = 0
     @State private var errorMessage: String?
     @State private var searchText = ""
-    @FocusState private var searchFocused: Bool
+    @State private var isSearchExpanded = false
     @State private var sortMode: PlaylistSortMode = .original
     @State private var isCollectedState: Bool = false
     @State private var collectInFlight = false
@@ -64,36 +64,39 @@ struct PlaylistView: View {
                         }
                     } else {
                         List {
-                            header
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                            Section {
-                                ForEach(Array(songs.enumerated()), id: \.element.identityKey) { index, song in
-                                    SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
-                                        player.play(songs: songs, startAt: index)
-                                    }
-                                    .id(song.identityKey)
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        if canRemoveCloudSongs {
-                                            Button(role: .destructive) {
-                                                removeTrackFromCloud(song)
-                                            } label: {
-                                                Label(
-                                                    playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
-                                                    systemImage: "trash"
-                                                )
+                            header(songs: songs)
+                                .beansCollectionHeaderRowInsets()
+                            if !tracks.isEmpty && songs.isEmpty {
+                                EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的歌曲")
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                            } else {
+                                Section {
+                                    ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
+                                        SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
+                                            player.play(songs: songs, startAt: index)
+                                        }
+                                        .id("\(index)-\(song.identityKey)")
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                            if canRemoveCloudSongs {
+                                                Button(role: .destructive) {
+                                                    removeTrackFromCloud(song, occurrenceIndex: index)
+                                                } label: {
+                                                    Label(
+                                                        playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
+                                                        systemImage: "trash"
+                                                    )
+                                                }
                                             }
                                         }
+                                        .beansCollectionSongRowInsets()
                                     }
-                                    .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
+                                    Color.clear
+                                        .frame(height: 150)
+                                        .listRowInsets(EdgeInsets())
+                                        .listRowBackground(Color.clear)
+                                        .listRowSeparator(.hidden)
                                 }
-                                Color.clear
-                                    .frame(height: 150)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
                             }
                         }
                         .scrollContentBackground(.hidden)
@@ -106,9 +109,9 @@ struct PlaylistView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !loading, errorMessage == nil, currentSongInPlaylist != nil, !searchFocused {
+                if !loading, errorMessage == nil, currentSongInPlaylist != nil, !isSearchExpanded {
                     LocateCurrentSongButton {
-                        scrollToCurrentSong(with: scrollProxy)
+                        scrollToCurrentSong(with: scrollProxy, displayedSongs: songs)
                     }
                     .padding(.trailing, 18)
                     .padding(.bottom, 128)
@@ -120,6 +123,32 @@ struct PlaylistView: View {
         }
         .navigationTitle(playlist.name)
         .navigationBarTitleDisplayMode(.inline)
+        .beansCollectionSearchBar(
+            isPresented: $isSearchExpanded,
+            text: $searchText,
+            placeholder: "搜索歌单内歌曲"
+        )
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !tracks.isEmpty {
+                    CollectionSearchToolbarButton(
+                        isPresented: $isSearchExpanded,
+                        searchText: $searchText
+                    )
+                    Menu {
+                        Picker("排序", selection: $sortMode) {
+                            ForEach(PlaylistSortMode.allCases) { mode in
+                                Text(LocalizedStringKey(mode.rawValue)).tag(mode)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundStyle(Color.beansAmber)
+                    }
+                    .accessibilityLabel("排序")
+                }
+            }
+        }
         .beansHideSystemTabBar()
         .beansSongContextSheet($activeContextSheet)
         .onAppear {
@@ -151,44 +180,35 @@ struct PlaylistView: View {
             if added {
                 if !tracks.contains(where: { $0.matches(song) }) {
                     tracks.append(song)
-                    SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                    if !loading && !tracks.isEmpty {
+                        SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                    }
                 }
             } else {
                 tracks.removeAll { $0.matches(song) }
-                SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                if !loading && !tracks.isEmpty {
+                    SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                }
             }
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 18) {
-                CoverImage(url: playlist.coverURL, size: 96, cornerRadius: 18)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(playlist.name)
-                        .font(BeansFont.appFont(18, .bold))
-                        .foregroundStyle(Color.beansLabel)
-                        .lineLimit(2)
-                    if !playlist.creatorName.isEmpty {
-                        Text(playlist.creatorName)
-                            .font(BeansFont.appFont(12))
-                            .foregroundStyle(Color.beansComment)
-                    }
-                    Text(beansSongCountText(tracks.count))
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 10) {
-                GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
-                    player.play(songs: displayedTracks, startAt: 0)
-                }
-                GlassButton(title: "随机播放", systemName: "shuffle") {
-                    if !displayedTracks.isEmpty {
-                        player.play(songs: displayedTracks.shuffled(), startAt: 0)
-                    }
-                }
+    private func header(songs: [Song]) -> some View {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let meta = trimmed.isEmpty
+            ? beansSongCountText(tracks.count)
+            : "筛选出 \(songs.count) / \(tracks.count) 首"
+        return CollectionHeaderCard(
+            title: playlist.name,
+            subtitle: playlist.creatorName.isEmpty ? nil : playlist.creatorName,
+            metaText: meta,
+            songs: songs,
+            playContextDescription: "歌单中的歌曲",
+            showsPlayButton: !tracks.isEmpty,
+            cover: {
+                CoverImage(url: playlist.coverURL, size: 92, cornerRadius: 18)
+            },
+            actions: {
                 if canToggleCollect {
                     GlassButton(
                         title: isCollectedState ? "已收藏" : "收藏",
@@ -199,65 +219,7 @@ struct PlaylistView: View {
                     .disabled(collectInFlight)
                 }
             }
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.beansComment)
-                    TextField("搜索歌单内歌曲", text: $searchText)
-                        .font(BeansFont.appFont(14))
-                        .autocorrectionDisabled()
-                        .focused($searchFocused)
-                        .submitLabel(.search)
-                        .onSubmit { searchFocused = false }
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color.beansComment)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
-
-                if searchFocused {
-                    Button {
-                        searchFocused = false
-                    } label: {
-                        Text("完成")
-                            .font(BeansFont.appFont(14, .semibold))
-                            .foregroundStyle(Color.beansAmber)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-
-                Menu {
-                    Picker("排序", selection: $sortMode) {
-                        ForEach(PlaylistSortMode.allCases) { mode in
-                            Text(LocalizedStringKey(mode.rawValue)).tag(mode)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(width: 38, height: 38)
-                        .background { BeansSurface(shape: Circle()) }
-                }
-                .buttonStyle(GlassPressButtonStyle())
-            }
-            .animation(.easeInOut(duration: 0.18), value: searchFocused)
-        }
-        .padding(14)
-        .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)) }
+        )
     }
 
     /// 歌单内搜索 + 排序后的列表
@@ -281,22 +243,26 @@ struct PlaylistView: View {
         return list
     }
 
-    private func scrollToCurrentSong(with proxy: ScrollViewProxy) {
+    private func scrollToCurrentSong(with proxy: ScrollViewProxy, displayedSongs: [Song]) {
         guard let current = player.currentSong else { return }
         BeansHaptics.tap()
-        if let target = displayedTracks.first(where: { $0.matches(current) }) {
+        if let index = displayedSongs.firstIndex(where: { $0.matches(current) }) {
+            let targetID = "\(index)-\(displayedSongs[index].identityKey)"
             withAnimation(.easeInOut(duration: 0.3)) {
-                proxy.scrollTo(target.identityKey, anchor: .center)
+                proxy.scrollTo(targetID, anchor: .center)
             }
             return
         }
-        guard let target = tracks.first(where: { $0.matches(current) }) else { return }
+        guard tracks.contains(where: { $0.matches(current) }) else { return }
         // 当前播放歌曲被歌单内搜索过滤时，清空搜索后再定位，避免滚空。
         searchText = ""
-        searchFocused = false
+        isSearchExpanded = false
         DispatchQueue.main.async {
+            let updated = displayedTracks
+            guard let index = updated.firstIndex(where: { $0.matches(current) }) else { return }
+            let targetID = "\(index)-\(updated[index].identityKey)"
             withAnimation(.easeInOut(duration: 0.3)) {
-                proxy.scrollTo(target.identityKey, anchor: .center)
+                proxy.scrollTo(targetID, anchor: .center)
             }
         }
     }
@@ -374,7 +340,7 @@ struct PlaylistView: View {
     }
 
     @MainActor
-    private func removeTrackFromCloud(_ song: Song) {
+    private func removeTrackFromCloud(_ song: Song, occurrenceIndex: Int? = nil) {
         let key = song.identityKey
         guard !removingSongKeys.contains(key) else { return }
         removingSongKeys.insert(key)
@@ -391,7 +357,17 @@ struct PlaylistView: View {
             }
             if ok {
                 BeansHaptics.success()
-                tracks.removeAll { $0.identityKey == key }
+                if isLikedPlaylist {
+                    tracks.removeAll { $0.identityKey == key }
+                } else if let occurrenceIndex,
+                          sortMode == .original,
+                          searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          tracks.indices.contains(occurrenceIndex),
+                          tracks[occurrenceIndex].identityKey == key {
+                    tracks.remove(at: occurrenceIndex)
+                } else if let firstIdx = tracks.firstIndex(where: { $0.identityKey == key }) {
+                    tracks.remove(at: firstIdx)
+                }
                 SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
                 ToastCenter.shared.show(
                     isLikedPlaylist

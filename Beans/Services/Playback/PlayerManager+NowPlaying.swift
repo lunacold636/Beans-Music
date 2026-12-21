@@ -36,7 +36,49 @@ extension PlayerManager {
         systemPlaybackPrepared = true
         observeInterruptions()
         observeRouteChanges()
+        observeMediaServicesReset()
         setupRemoteCommands()
+    }
+
+    func observeMediaServicesReset() {
+        guard !mediaServicesResetObserverInstalled else { return }
+        mediaServicesResetObserverInstalled = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleMediaServicesReset(_ notification: Notification) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.handleMediaServicesReset(notification)
+            }
+            return
+        }
+        BeansLogger.shared.log("系统媒体服务已重置，重新初始化音频会话与播放器", level: .info)
+        sessionConfigured = false
+        let shouldResume = isPlaying || wantsToPlay
+        let resumeTime = progress
+        cancelPendingPlaybackWorkItems()
+        removeCurrentObservers()
+        if let previousPlayer = player {
+            previousPlayer.pause()
+            previousPlayer.replaceCurrentItem(with: nil)
+        }
+        player = nil
+        setActivePlaybackURL(nil)
+        configureAudioSession()
+        if shouldResume && currentSong != nil {
+            loadCurrent(resumeAt: resumeTime)
+        } else {
+            wantsToPlay = false
+            isPlaying = false
+            isBuffering = false
+            updateNowPlaying()
+        }
     }
 
     func observeRouteChanges() {
@@ -61,6 +103,9 @@ extension PlayerManager {
         let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         let reason = rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
         if reason == .oldDeviceUnavailable {
+            wantsToPlay = false
+            wasPlayingBeforeInterruption = false
+            cancelPendingPlaybackWorkItems()
             syncLiveProgressFromPlayer()
             player?.pause()
             isBuffering = false
@@ -69,8 +114,17 @@ extension PlayerManager {
             updateNowPlaying()
             return
         }
+        let actionableReasons: Set<AVAudioSession.RouteChangeReason> = [
+            .newDeviceAvailable,
+            .override,
+            .wakeFromSleep,
+            .noSuitableRouteForCategory
+        ]
+        let needsReconfigure = reason.map(actionableReasons.contains) == true
+            || AVAudioSession.sharedInstance().category != .playback
+        guard needsReconfigure else { return }
         sessionConfigured = false
-        guard isPlaying else { return }
+        guard isPlaying || wantsToPlay else { return }
         configureAudioSession()
     }
 
@@ -99,11 +153,13 @@ extension PlayerManager {
               let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-            if isPlaying {
+            if isPlaying || wantsToPlay {
                 wasPlayingBeforeInterruption = true
             }
             // 开启「与其他音频同时播放」时，不被其他 App 音频中断，保持继续播放
             guard !mixesWithOthers else { return }
+            wantsToPlay = false
+            cancelPendingPlaybackWorkItems()
             syncLiveProgressFromPlayer()
             player?.pause()
             isBuffering = false
@@ -118,6 +174,7 @@ extension PlayerManager {
             sessionConfigured = false
             if shouldResume {
                 if let player, !loadFailed {
+                    wantsToPlay = true
                     configureAudioSession()
                     syncLiveProgressFromPlayer()
                     player.playImmediately(atRate: Float(rate))
@@ -130,6 +187,8 @@ extension PlayerManager {
                 configureAudioSession()
                 syncLiveProgressFromPlayer()
             } else if !mixesWithOthers {
+                wantsToPlay = false
+                isBuffering = false
                 isPlaying = false
             }
             updateNowPlaying()
@@ -141,7 +200,12 @@ extension PlayerManager {
     // MARK: - 系统正在播放
 
     func updateNowPlaying() {
-        guard let song = currentSong else { return }
+        guard let song = currentSong else {
+            inFlightArtworkKey = nil
+            activeNowPlayingArtwork = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.name,
             MPMediaItemPropertyArtist: song.artists,
@@ -152,18 +216,22 @@ extension PlayerManager {
         ]
         if let artworkURL = song.coverURL {
             let artworkKey = song.identityKey + "|" + artworkURL.absoluteString
-            if let cached = Self.nowPlayingArtworkCache.object(forKey: artworkURL as NSURL) {
-                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
-            } else if lastNowPlayingArtworkKey != artworkKey {
-                lastNowPlayingArtworkKey = artworkKey
+            if let active = activeNowPlayingArtwork, active.key == artworkKey {
+                info[MPMediaItemPropertyArtwork] = active.artwork
+            } else if let cached = Self.nowPlayingArtworkCache.object(forKey: artworkURL as NSURL) {
+                let artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+                activeNowPlayingArtwork = (key: artworkKey, artwork: artwork)
+                info[MPMediaItemPropertyArtwork] = artwork
+            } else if inFlightArtworkKey != artworkKey {
+                inFlightArtworkKey = artworkKey
                 let expectedSongKey = song.identityKey
                 let attemptedArtworkKey = artworkKey
                 Task { [weak self] in
                     guard let (data, _) = try? await URLSession.shared.data(from: artworkURL),
                           let image = UIImage(data: data) else {
                         await MainActor.run { [weak self] in
-                            if self?.lastNowPlayingArtworkKey == attemptedArtworkKey {
-                                self?.lastNowPlayingArtworkKey = nil
+                            if self?.inFlightArtworkKey == attemptedArtworkKey {
+                                self?.inFlightArtworkKey = nil
                             }
                         }
                         return
@@ -171,15 +239,23 @@ extension PlayerManager {
                     let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
                     Self.nowPlayingArtworkCache.setObject(image, forKey: artworkURL as NSURL, cost: cost)
                     await MainActor.run { [weak self] in
-                        guard let self, self.currentSong?.identityKey == expectedSongKey else { return }
+                        guard let self else { return }
+                        if self.inFlightArtworkKey == attemptedArtworkKey {
+                            self.inFlightArtworkKey = nil
+                        }
+                        guard self.currentSong?.identityKey == expectedSongKey,
+                              self.currentSong?.coverURL == artworkURL else { return }
+                        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                        self.activeNowPlayingArtwork = (key: attemptedArtworkKey, artwork: artwork)
                         var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                        updated[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                        updated[MPMediaItemPropertyArtwork] = artwork
                         MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
                     }
                 }
             }
         } else {
-            lastNowPlayingArtworkKey = nil
+            inFlightArtworkKey = nil
+            activeNowPlayingArtwork = nil
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -194,12 +270,13 @@ extension PlayerManager {
         center.previousTrackCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
+        let playToken = center.playCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
             self.performOnMain { [weak self] in
                 guard let self else { return }
                 guard self.ensurePlaybackAllowed() else { return }
                 if let player = self.player, !self.loadFailed {
+                    self.wantsToPlay = true
                     if !self.sessionConfigured {
                         self.configureAudioSession()
                     }
@@ -213,10 +290,13 @@ extension PlayerManager {
             }
             return .success
         }
-        center.pauseCommand.addTarget { [weak self] _ in
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
             self.performOnMain { [weak self] in
                 guard let self else { return }
+                self.wantsToPlay = false
+                self.wasPlayingBeforeInterruption = false
+                self.cancelPendingPlaybackWorkItems()
                 self.syncLiveProgressFromPlayer()
                 self.player?.pause()
                 self.isBuffering = false
@@ -226,22 +306,39 @@ extension PlayerManager {
             }
             return .success
         }
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
             self?.performOnMain { [weak self] in self?.next() }
             return .success
         }
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        let prevToken = center.previousTrackCommand.addTarget { [weak self] _ in
             self?.performOnMain { [weak self] in self?.previous() }
             return .success
         }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
             self?.performOnMain { [weak self] in self?.togglePlayPause() }
             return .success
         }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             self?.performOnMain { [weak self] in self?.seek(to: event.positionTime) }
             return .success
         }
+        remoteCommandTokens = [
+            (center.playCommand, playToken),
+            (center.pauseCommand, pauseToken),
+            (center.nextTrackCommand, nextToken),
+            (center.previousTrackCommand, prevToken),
+            (center.togglePlayPauseCommand, toggleToken),
+            (center.changePlaybackPositionCommand, seekToken),
+        ]
+    }
+
+    func removeRemoteCommands() {
+        guard remoteCommandsInstalled else { return }
+        for entry in remoteCommandTokens {
+            entry.command.removeTarget(entry.target)
+        }
+        remoteCommandTokens.removeAll()
+        remoteCommandsInstalled = false
     }
 }

@@ -61,11 +61,19 @@ final class CrashReporter {
         values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let stamp = formatter.string(from: Date())
+        let now = Date()
+        let displayFormatter = DateFormatter()
+        displayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        displayFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let stamp = displayFormatter.string(from: now)
 
-        let file = dir.appendingPathComponent("crash-\(stamp.replacingOccurrences(of: ":", with: "-")).log")
+        let fileFormatter = DateFormatter()
+        fileFormatter.locale = Locale(identifier: "en_US_POSIX")
+        fileFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss-SSS"
+        let fileStamp = fileFormatter.string(from: now)
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+
+        let file = dir.appendingPathComponent("crash-\(fileStamp)-\(suffix).log")
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         Self.lock.lock()

@@ -47,45 +47,48 @@ enum BeansDeviceIdentity {
     private static let legacyDefaultsKey = "beans.qqmusic.fixedDeviceGuid.v1"
 
     private static func loadOrCreateGUID() -> String {
-        if let stored = readKeychain(), stored.count == 32 { return stored }
+        if let stored = readKeychainString(service: keychainService, account: keychainAccount),
+           stored.count == 32 {
+            return stored
+        }
         if let legacy = UserDefaults.standard.string(forKey: legacyDefaultsKey), legacy.count == 32 {
-            if writeKeychain(legacy) {
+            if writeKeychainString(legacy, service: keychainService, account: keychainAccount) {
                 UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
             }
             return legacy
         }
-        let generated = String(
-            (UUID().uuidString + UUID().uuidString)
-                .replacingOccurrences(of: "-", with: "")
-                .prefix(32)
-                .lowercased()
-        )
-        _ = writeKeychain(generated)
+        let generated = UUID().uuidString
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+        _ = writeKeychainString(generated, service: keychainService, account: keychainAccount)
         return generated
     }
 
-    private static func readKeychain() -> String? {
+    static func readKeychainData(service: String, account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else { return nil }
-        return value
+              let data = item as? Data else { return nil }
+        return data
+    }
+
+    static func readKeychainString(service: String, account: String) -> String? {
+        guard let data = readKeychainData(service: service, account: account) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     @discardableResult
-    private static func writeKeychain(_ value: String) -> Bool {
-        let data = Data(value.utf8)
+    static func writeKeychainData(_ data: Data, service: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
         ]
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
@@ -100,6 +103,20 @@ enum BeansDeviceIdentity {
             return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
         }
         return false
+    }
+
+    @discardableResult
+    static func writeKeychainString(_ value: String, service: String, account: String) -> Bool {
+        writeKeychainData(Data(value.utf8), service: service, account: account)
+    }
+
+    static func deleteKeychain(service: String, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 
     private static func hexDigest(_ input: String) -> String {
@@ -124,92 +141,74 @@ final class BeansAndroidSessionStore {
     private let legacyDefaultsKey = "beans.qqmusic.androidSession.v1"
     private let keychainService = "com.beans.qqmusic.device"
     private let keychainAccount = "android.session.v1"
+    /// lock 仅保护内存状态（绝不跨越 Keychain IPC 持有）；keychainLock 仅串行化 Keychain 写/删。
+    /// 锁顺序严格固定为：keychainLock -> lock。
     private let lock = NSLock()
+    private let keychainLock = NSLock()
     private var memory: BeansAndroidSession?
+    private var generation: UInt64 = 0
 
     var current: BeansAndroidSession? {
-        lock.lock()
-        defer { lock.unlock() }
-        if let memory { return memory }
-        if let data = readKeychainData(),
+        let (cached, capturedGen): (BeansAndroidSession?, UInt64) = lock.withLock {
+            (memory, generation)
+        }
+        if let cached { return cached }
+
+        var loaded: BeansAndroidSession?
+        var shouldRemoveLegacy = false
+        if let data = BeansDeviceIdentity.readKeychainData(service: keychainService, account: keychainAccount),
            let value = try? JSONDecoder().decode(BeansAndroidSession.self, from: data) {
-            memory = value
+            loaded = value
             if UserDefaults.standard.object(forKey: legacyDefaultsKey) != nil {
-                UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+                shouldRemoveLegacy = true
             }
-            return value
-        }
-        if let legacyData = UserDefaults.standard.data(forKey: legacyDefaultsKey),
-           let value = try? JSONDecoder().decode(BeansAndroidSession.self, from: legacyData) {
-            if writeKeychainData(legacyData) {
-                UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+        } else if let legacyData = UserDefaults.standard.data(forKey: legacyDefaultsKey),
+                  let value = try? JSONDecoder().decode(BeansAndroidSession.self, from: legacyData) {
+            if BeansDeviceIdentity.writeKeychainData(legacyData, service: keychainService, account: keychainAccount) {
+                shouldRemoveLegacy = true
             }
-            memory = value
-            return value
+            loaded = value
         }
-        return nil
+        if shouldRemoveLegacy {
+            UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+        }
+        guard let loaded else { return nil }
+        return lock.withLock {
+            if let existing = memory { return existing }
+            guard generation == capturedGen else { return memory }
+            memory = loaded
+            return loaded
+        }
     }
 
     func update(_ value: BeansAndroidSession) {
-        lock.lock()
-        memory = value
-        if let data = try? JSONEncoder().encode(value) {
-            _ = writeKeychainData(data)
+        let encoded = try? JSONEncoder().encode(value)
+        let capturedGen: UInt64 = lock.withLock {
+            generation &+= 1
+            memory = value
+            return generation
         }
-        UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
-        lock.unlock()
+        keychainLock.withLock {
+            let stillLatest = lock.withLock { generation == capturedGen }
+            guard stillLatest else { return }
+            if let encoded {
+                _ = BeansDeviceIdentity.writeKeychainData(encoded, service: keychainService, account: keychainAccount)
+            }
+            UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+        }
     }
 
     func clear() {
-        lock.lock()
-        memory = nil
-        deleteKeychainData()
-        UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
-        lock.unlock()
-    }
-
-    private func readKeychainData() -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return data
-    }
-
-    @discardableResult
-    private func writeKeychainData(_ data: Data) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-        ]
-        let updateAttributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let status = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
-        if status == errSecSuccess { return true }
-        if status == errSecItemNotFound {
-            var attributes = query
-            attributes[kSecValueData as String] = data
-            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+        let capturedGen: UInt64 = lock.withLock {
+            generation &+= 1
+            memory = nil
+            return generation
         }
-        return false
-    }
-
-    private func deleteKeychainData() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-        ]
-        SecItemDelete(query as CFDictionary)
+        keychainLock.withLock {
+            let stillLatest = lock.withLock { generation == capturedGen }
+            guard stillLatest else { return }
+            BeansDeviceIdentity.deleteKeychain(service: keychainService, account: keychainAccount)
+            UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+        }
     }
 }

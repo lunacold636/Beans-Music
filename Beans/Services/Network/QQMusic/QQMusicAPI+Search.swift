@@ -6,31 +6,73 @@ extension QQMusicAPI {
     /// 搜索歌曲（优先移动端 DoSearchForQQMusicMobile + QIMEI36，稳定可用）
     func searchSongs(keyword: String, limit: Int = 30, offset: Int = 0) async throws -> [Song] {
         let pageSize = max(limit, 1)
-        let page = max(offset, 0) / pageSize + 1
-        let data = try await mobileMusicu(
-            module: "music.search.SearchCgiService",
-            method: "DoSearchForQQMusicMobile",
-            param: [
-                "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
-                "query": keyword,
-                "search_type": 0,
-                "num_per_page": pageSize,
-                "page_num": page,
-                "highlight": 0,
-                "grp": 1,
-            ]
-        )
-        let body = data["body"] as? [String: Any] ?? [:]
-        let list = body["item_song"] as? [[String: Any]] ?? []
-        let parsed = list.compactMap { song(from: $0) }
-        if !parsed.isEmpty { return parsed }
+        let safeOffset = max(offset, 0)
+        let startPage = safeOffset / pageSize + 1
+        let innerOffset = safeOffset % pageSize
+        var hadSuccess = false
+        var lastError: Error?
+
+        do {
+            var collected: [Song] = []
+            var seen = Set<String>()
+            let maxPages = innerOffset > 0 ? 2 : 1
+            for pageDelta in 0..<maxPages {
+                try Task.checkCancellation()
+                let data = try await mobileMusicu(
+                    module: "music.search.SearchCgiService",
+                    method: "DoSearchForQQMusicMobile",
+                    param: [
+                        "searchid": "\(Int(Date().timeIntervalSince1970 * 1000))",
+                        "query": keyword,
+                        "search_type": 0,
+                        "num_per_page": pageSize,
+                        "page_num": startPage + pageDelta,
+                        "highlight": 0,
+                        "grp": 1,
+                    ],
+                    throwOnBusinessError: true
+                )
+                hadSuccess = true
+                let body = data["body"] as? [String: Any] ?? [:]
+                let list = body["item_song"] as? [[String: Any]] ?? []
+                let parsed = list.compactMap { song(from: $0) }
+                for item in parsed where seen.insert(item.identityKey).inserted {
+                    collected.append(item)
+                }
+                if list.count < pageSize || collected.count >= innerOffset + pageSize {
+                    break
+                }
+            }
+            if !collected.isEmpty {
+                let start = min(innerOffset, collected.count)
+                let end = min(start + pageSize, collected.count)
+                return Array(collected[start..<end])
+            }
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            lastError = error
+        }
 
         // 兜底：旧版 client_search_cp
-        if let url = clientSearchURL(keyword: keyword, limit: pageSize, type: 0, page: page),
-           let json = try? await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html") {
-            let legacyList = ((json["data"] as? [String: Any])?["song"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
-            return legacyList.compactMap { song(from: $0) }
+        try Task.checkCancellation()
+        if let url = clientSearchURL(keyword: keyword, limit: pageSize, type: 0, page: startPage) {
+            do {
+                let json = try await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html")
+                hadSuccess = true
+                let legacyList = ((json["data"] as? [String: Any])?["song"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
+                var parsed = legacyList.compactMap { song(from: $0) }
+                if innerOffset > 0, innerOffset < parsed.count {
+                    parsed = Array(parsed.dropFirst(innerOffset).prefix(pageSize))
+                } else if innerOffset >= parsed.count {
+                    parsed = []
+                }
+                return parsed
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+                lastError = error
+            }
         }
+        if !hadSuccess, let lastError { throw lastError }
         return []
     }
 
@@ -51,7 +93,8 @@ extension QQMusicAPI {
                     "page_num": safePage,
                     "highlight": 0,
                     "grp": 1,
-                ]
+                ],
+                throwOnBusinessError: true
             )
             hadSuccess = true
             let body = data["body"] as? [String: Any] ?? [:]
@@ -82,6 +125,7 @@ extension QQMusicAPI {
             return []
         }
         // 兜底：smartbox_new.fcg 联想接口
+        try Task.checkCancellation()
         var smartboxComponents = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
         smartboxComponents?.queryItems = [
             URLQueryItem(name: "format", value: "json"),
@@ -115,6 +159,7 @@ extension QQMusicAPI {
             }
         }
         // 兜底 2：歌曲搜索结果里的歌手名去重
+        try Task.checkCancellation()
         do {
             let songs = try await searchSongs(keyword: keyword, limit: 40)
             hadSuccess = true
@@ -156,7 +201,8 @@ extension QQMusicAPI {
                     "page_num": safePage,
                     "highlight": 0,
                     "grp": 1,
-                ]
+                ],
+                throwOnBusinessError: true
             )
             hadSuccess = true
             let body = data["body"] as? [String: Any] ?? [:]
@@ -168,6 +214,7 @@ extension QQMusicAPI {
             if Self.isCancellationError(error) || Task.isCancelled { throw error }
             lastError = error
         }
+        try Task.checkCancellation()
         if let url = clientSearchURL(keyword: keyword, limit: limit, type: 8, page: safePage) {
             do {
                 let json = try await get(url.absoluteString, referer: "https://y.qq.com/portal/player.html")

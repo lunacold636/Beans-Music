@@ -21,7 +21,7 @@ extension QQMusicAPI {
         ])
         let hot = pagenum == 0 ? (((json["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []) : []
         let normal = ((json["comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []
-        let commentTotal = ((json["comment"] as? [String: Any])?["commenttotal"] as? Int) ?? 0
+        let commentTotal = Self.optionalInt((json["comment"] as? [String: Any])?["commenttotal"]) ?? 0
         var seen = Set<String>()
         var result: [SongComment] = []
         let taggedItems: [(item: [String: Any], isHot: Bool)] =
@@ -125,14 +125,28 @@ extension QQMusicAPI {
         "e400768": "🔥",
         "e400432": "👑",
     ]
+    private static let commentEmojiRegex = try? NSRegularExpression(pattern: #"\[em\](e\d+)\[/em\]"#)
+
     static func decodeCommentEmoji(_ raw: String) -> String {
-        var text = raw
-        while let range = text.range(of: #"\[em\]e\d+\[/em\]"#, options: .regularExpression) {
-            let token = String(text[range])
-            let code = token.replacingOccurrences(of: "[em]", with: "").replacingOccurrences(of: "[/em]", with: "")
-            text.replaceSubrange(range, with: commentEmojis[code] ?? "")
+        guard let regex = commentEmojiRegex, raw.contains("[em]") else { return raw }
+        let nsRange = NSRange(raw.startIndex..., in: raw)
+        let matches = regex.matches(in: raw, range: nsRange)
+        guard !matches.isEmpty else { return raw }
+        var output = ""
+        output.reserveCapacity(raw.count)
+        var cursor = raw.startIndex
+        for match in matches {
+            guard let fullRange = Range(match.range, in: raw),
+                  let codeRange = Range(match.range(at: 1), in: raw) else { continue }
+            output.append(contentsOf: raw[cursor..<fullRange.lowerBound])
+            let code = String(raw[codeRange])
+            if let emoji = commentEmojis[code] {
+                output.append(emoji)
+            }
+            cursor = fullRange.upperBound
         }
-        return text
+        output.append(contentsOf: raw[cursor...])
+        return output
     }
 
     /// QQ 峰尖榜总览（榜单列表在响应的 data.topList，字段为 topTitle / picUrl）
@@ -143,7 +157,7 @@ extension QQMusicAPI {
         let list = data["topList"] as? [[String: Any]] ?? []
         var result: [QQTopInfo] = []
         for item in list {
-            guard let id = item["id"] as? Int else { continue }
+            guard let id = Self.optionalInt(item["id"]) else { continue }
             let name = item["topTitle"] as? String ?? (item["title"] as? String ?? "")
             // 总览接口同时返回 MV/有声等非歌曲榜单；它们的详情接口没有可解析的歌曲，
             // 继续展示会让用户点进一个空白榜单。只保留歌曲榜单。
@@ -188,7 +202,8 @@ extension QQMusicAPI {
         let data = try await mobileMusicu(
             module: "music.recommend.TrackRelationServer",
             method: "GetSimilarSongs",
-            param: ["songid": songID]
+            param: ["songid": songID],
+            throwOnBusinessError: true
         )
         let list = data["vecSong"] as? [[String: Any]] ?? []
         var result: [Song] = []
@@ -226,7 +241,8 @@ extension QQMusicAPI {
                 let radarData = try await mobileMusicu(
                     module: "music.recommend.TrackRelationServer",
                     method: "GetRadarSong",
-                    param: ["Page": 1, "ReqType": 0, "FavSongs": [], "EntranceSongs": []]
+                    param: ["Page": 1, "ReqType": 0, "FavSongs": [], "EntranceSongs": []],
+                    throwOnBusinessError: true
                 )
                 hadSuccess = true
                 let vec = radarData["VecSongs"] as? [[String: Any]] ?? []
@@ -246,7 +262,8 @@ extension QQMusicAPI {
                     let radioData = try await mobileMusicu(
                         module: "music.radioProxy.MbTrackRadioSvr",
                         method: "get_radio_track",
-                        param: ["id": 99, "num": 12, "from": 0, "scene": 0, "song_ids": []]
+                        param: ["id": 99, "num": 12, "from": 0, "scene": 0, "song_ids": []],
+                        throwOnBusinessError: true
                     )
                     hadSuccess = true
                     let tracks = radioData["tracks"] as? [[String: Any]] ?? []
@@ -345,7 +362,10 @@ extension QQMusicAPI {
                 if songs.isEmpty { throw error }
                 break
             }
-            guard let req = json["req_1"] as? [String: Any],
+            let topCode = Self.optionalInt(json["code"])
+            guard topCode == nil || topCode == 0,
+                  let req = json["req_1"] as? [String: Any],
+                  Self.optionalInt(req["code"]) == 0,
                   let data = req["data"] as? [String: Any],
                   let list = data["songList"] as? [[String: Any]],
                   !list.isEmpty else {
@@ -483,7 +503,10 @@ extension QQMusicAPI {
             ],
         ]
         let json = try await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader)
-        guard let req = json["req"] as? [String: Any],
+        let topCode = Self.optionalInt(json["code"])
+        guard topCode == nil || topCode == 0,
+              let req = json["req"] as? [String: Any],
+              Self.optionalInt(req["code"]) == 0,
               let data = req["data"] as? [String: Any],
               let list = data["songList"] as? [[String: Any]] else {
             return []
@@ -521,23 +544,27 @@ extension QQMusicAPI {
                     "param": ["song_mid": songmid],
                 ],
             ]
-            if let json = try? await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : ""),
-               let block = json["songinfo"] as? [String: Any],
-               let data = block["data"] as? [String: Any],
-               let track = data["track_info"] as? [String: Any],
-               let albumDict = track["album"] as? [String: Any] {
-                let albumMid = (albumDict["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let albumPmid = (albumDict["pmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let albumName = Self.stripHighlightTags(albumDict["name"] as? String ?? song.album)
-                if !albumMid.isEmpty {
-                    return Album(
-                        id: albumMid,
-                        name: albumName.isEmpty ? song.name : albumName,
-                        artistName: song.artists,
-                        coverURL: Self.photoURL(albumPmid.isEmpty ? albumMid : albumPmid) ?? song.coverURL,
-                        source: .qq
-                    )
+            do {
+                let json = try await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "")
+                if let block = json["songinfo"] as? [String: Any],
+                   let data = block["data"] as? [String: Any],
+                   let track = data["track_info"] as? [String: Any],
+                   let albumDict = track["album"] as? [String: Any] {
+                    let albumMid = (albumDict["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let albumPmid = (albumDict["pmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let albumName = Self.stripHighlightTags(albumDict["name"] as? String ?? song.album)
+                    if !albumMid.isEmpty {
+                        return Album(
+                            id: albumMid,
+                            name: albumName.isEmpty ? song.name : albumName,
+                            artistName: song.artists,
+                            coverURL: Self.photoURL(albumPmid.isEmpty ? albumMid : albumPmid) ?? song.coverURL,
+                            source: .qq
+                        )
+                    }
                 }
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { return nil }
             }
         }
         let fallbackName = song.album.trimmingCharacters(in: .whitespacesAndNewlines)

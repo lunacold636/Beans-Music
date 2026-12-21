@@ -20,7 +20,7 @@ final class QQRedirectCookieGuardDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// 音频下载/缓存文件通用有效性校验（过滤 HTML/JSON/XML 错误页与过小文件）。
+/// 音频下载/缓存文件通用有效性校验（过滤 HTML/JSON/XML 错误页、截断文件与非音频文件头）。
 enum AudioFileValidator {
     static func isUsableAudioFile(at url: URL, response: URLResponse, minBytes: Int64 = 1024) -> Bool {
         if let mimeType = response.mimeType?.lowercased(),
@@ -32,6 +32,9 @@ enum AudioFileValidator {
               fileSize.int64Value > minBytes else {
             return false
         }
+        if response.expectedContentLength > 0, fileSize.int64Value < response.expectedContentLength {
+            return false
+        }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         let prefix = (try? handle.read(upToCount: 64)) ?? Data()
@@ -40,12 +43,45 @@ enum AudioFileValidator {
         let text = String(decoding: prefix, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return !text.hasPrefix("{")
-            && !text.hasPrefix("[")
-            && !text.hasPrefix("<html")
-            && !text.hasPrefix("<!doctype")
-            && !text.hasPrefix("<?xml")
-            && !text.hasPrefix("<error")
+        if text.hasPrefix("{")
+            || text.hasPrefix("[")
+            || text.hasPrefix("<html")
+            || text.hasPrefix("<!doctype")
+            || text.hasPrefix("<?xml")
+            || text.hasPrefix("<error") {
+            return false
+        }
+        return hasRecognizedAudioSignature(in: prefix)
+    }
+
+    private static func hasRecognizedAudioSignature(in prefix: Data) -> Bool {
+        let bytes = [UInt8](prefix)
+        guard bytes.count >= 4 else { return false }
+        // fLaC
+        if bytes[0] == 0x66 && bytes[1] == 0x4C && bytes[2] == 0x61 && bytes[3] == 0x43 {
+            return true
+        }
+        // ID3 (MP3)
+        if bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33 {
+            return true
+        }
+        // MPEG / ADTS frame sync (11 set bits)
+        if bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+            return true
+        }
+        // MP4 / M4A ftyp box at offset 4
+        if bytes.count >= 8 && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
+            return true
+        }
+        // OggS
+        if bytes[0] == 0x4F && bytes[1] == 0x67 && bytes[2] == 0x67 && bytes[3] == 0x53 {
+            return true
+        }
+        // RIFF (WAV)
+        if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 {
+            return true
+        }
+        return false
     }
 }
 
@@ -62,6 +98,19 @@ private final class AudioCacheGenerationCounter: @unchecked Sendable {
     }
 }
 
+private final class AudioCacheCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+    }
+}
+
 /// 本地音频磁盘缓存（LRU + 音质隔离 + 仅 Wi-Fi 可选 + 后台扫盘）：
 /// - 缓存文件名包含 QQ 音质档位（如 `F000` / `M800` / `M500`），调高音质不会误命中旧低音质 MP3；
 /// - 命中缓存时直接返回本地 `file://` 给 AVPlayer 秒播，不走网络与 vkey 接口；
@@ -71,8 +120,8 @@ private final class AudioCacheGenerationCounter: @unchecked Sendable {
 final class AudioCacheManager: ObservableObject {
     static let shared = AudioCacheManager()
 
-    static let maxSizeMBKey = "beans.audioCache.maxSizeMB"
-    static let wifiOnlyKey = "beans.audioCache.wifiOnly"
+    static let maxSizeMBKey = AppSettings.Key.audioCacheMaxSizeMB
+    static let wifiOnlyKey = AppSettings.Key.audioCacheWifiOnly
 
     /// 可选缓存上限（MB）：0 表示关闭音频缓存（关闭 / 1 GB / 5 GB / 30 GB）
     static let limitOptionsMB: [Int] = [0, 1024, 5120, 30720]
@@ -97,6 +146,7 @@ final class AudioCacheManager: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.beans.audiocache.network", qos: .utility)
     private let ioQueue = DispatchQueue(label: "com.beans.audiocache.io", qos: .utility)
+    private var hasResolvedNetworkPath = false
     private var isOnWiFi = false
 
     private init() {
@@ -105,10 +155,12 @@ final class AudioCacheManager: ObservableObject {
             ?? fm.temporaryDirectory
         cacheDirectory = base.appendingPathComponent("AudioCache", isDirectory: true)
         try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        Self.excludeFromBackup(cacheDirectory)
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor [weak self] in
+                self?.hasResolvedNetworkPath = true
                 self?.isOnWiFi = wifi
             }
         }
@@ -144,7 +196,7 @@ final class AudioCacheManager: ObservableObject {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.wifiOnlyKey)
-            if newValue && !isOnWiFi {
+            if newValue && hasResolvedNetworkPath && !isOnWiFi {
                 cancelBackgroundCache()
             }
             objectWillChange.send()
@@ -187,7 +239,7 @@ final class AudioCacheManager: ObservableObject {
         return findCachedFile(key: Self.cacheKey(for: song, br: br))
     }
 
-    private func findCachedFile(key: String) -> URL? {
+    private func findCachedFile(key: String, touch: Bool = true) -> URL? {
         let fm = FileManager.default
         for ext in Self.allowedExtensions {
             let candidate = cacheDirectory.appendingPathComponent("\(key).\(ext)")
@@ -195,7 +247,12 @@ final class AudioCacheManager: ObservableObject {
                let attrs = try? fm.attributesOfItem(atPath: candidate.path),
                let size = attrs[.size] as? NSNumber,
                size.int64Value > 32 * 1024 {
-                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
+                if touch {
+                    let touchedPath = candidate.path
+                    ioQueue.async {
+                        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: touchedPath)
+                    }
+                }
                 return candidate
             }
         }
@@ -235,11 +292,11 @@ final class AudioCacheManager: ObservableObject {
     func cacheInBackground(song: Song, remoteURL: URL, headers: [String: String], br: String? = nil) {
         guard isEnabled else { return }
         guard !remoteURL.isFileURL else { return }
-        if wifiOnly && !isOnWiFi { return }
+        if wifiOnly && (!hasResolvedNetworkPath || !isOnWiFi) { return }
 
         let resolvedBR = Self.normalizedBR(br, fallbackURL: remoteURL)
         let key = Self.cacheKey(for: song, br: resolvedBR)
-        if findCachedFile(key: key) != nil { return }
+        if findCachedFile(key: key, touch: false) != nil { return }
         if activeCacheKey == key, activeTask != nil { return }
 
         cancelBackgroundCache()
@@ -252,6 +309,7 @@ final class AudioCacheManager: ObservableObject {
         let songName = song.name
         let ioQueue = self.ioQueue
         let manager = self
+        let cancellationFlag = AudioCacheCancellationFlag()
         activeTask = Task.detached(priority: .utility) {
             defer {
                 Task { @MainActor in
@@ -263,75 +321,83 @@ final class AudioCacheManager: ObservableObject {
                     }
                 }
             }
-            var request = URLRequest(url: remoteURL)
-            request.timeoutInterval = 45
-            for (k, v) in headers {
-                if k.caseInsensitiveCompare("Cookie") == .orderedSame && !QQMusicAPI.isTrustedQQAudioURL(remoteURL) {
-                    continue
+            await withTaskCancellationHandler {
+                var request = URLRequest(url: remoteURL)
+                request.timeoutInterval = 45
+                for (k, v) in headers {
+                    if k.caseInsensitiveCompare("Cookie") == .orderedSame && !QQMusicAPI.isTrustedQQAudioURL(remoteURL) {
+                        continue
+                    }
+                    request.setValue(v, forHTTPHeaderField: k)
                 }
-                request.setValue(v, forHTTPHeaderField: k)
-            }
 
-            do {
-                let (tempURL, response) = try await Self.cacheSession.download(for: request)
-                defer { try? FileManager.default.removeItem(at: tempURL) }
-                guard !Task.isCancelled, manager.currentClearGeneration() == expectedClearGen else { return }
+                do {
+                    let (tempURL, response) = try await Self.cacheSession.download(for: request)
+                    defer { try? FileManager.default.removeItem(at: tempURL) }
+                    guard !Task.isCancelled,
+                          !cancellationFlag.isCancelled,
+                          manager.currentClearGeneration() == expectedClearGen else { return }
 
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    return
-                }
-                guard AudioFileValidator.isUsableAudioFile(at: tempURL, response: response, minBytes: 32 * 1024) else {
-                    return
-                }
-                let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
-                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        return
+                    }
+                    guard AudioFileValidator.isUsableAudioFile(at: tempURL, response: response, minBytes: 32 * 1024) else {
+                        return
+                    }
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
+                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 
-                let ext = Self.inferExtension(url: remoteURL, response: response)
-                // 通过 ioQueue 串行原子落盘，并在队列内再次校验 clearGeneration 避免 clearAll 后写入脏文件
-                let persisted: Bool = await withCheckedContinuation { continuation in
-                    ioQueue.async {
-                        guard manager.currentClearGeneration() == expectedClearGen else {
-                            continuation.resume(returning: false)
-                            return
-                        }
-                        let fm = FileManager.default
-                        try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
-                        let finalURL = targetDir.appendingPathComponent("\(key).\(ext)")
-                        let stagingURL = targetDir.appendingPathComponent(".\(key).\(UUID().uuidString).tmp")
-                        defer { try? fm.removeItem(at: stagingURL) }
-                        do {
-                            try fm.moveItem(at: tempURL, to: stagingURL)
-                            if fm.fileExists(atPath: finalURL.path) {
-                                _ = try fm.replaceItemAt(finalURL, withItemAt: stagingURL)
-                            } else {
-                                try fm.moveItem(at: stagingURL, to: finalURL)
+                    let ext = Self.inferExtension(url: remoteURL, response: response)
+                    // 通过 ioQueue 串行原子落盘，并在队列内再次校验取消状态与 clearGeneration 避免写入脏文件
+                    let persisted: Bool = await withCheckedContinuation { continuation in
+                        ioQueue.async {
+                            guard !cancellationFlag.isCancelled,
+                                  manager.currentClearGeneration() == expectedClearGen else {
+                                continuation.resume(returning: false)
+                                return
                             }
-                            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: finalURL.path)
-                            // 清理同 key 不同扩展名的历史残留文件
-                            for otherExt in Self.allowedExtensions where otherExt != ext {
-                                let stale = targetDir.appendingPathComponent("\(key).\(otherExt)")
-                                if fm.fileExists(atPath: stale.path) {
-                                    try? fm.removeItem(at: stale)
+                            let fm = FileManager.default
+                            try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+                            Self.excludeFromBackup(targetDir)
+                            let finalURL = targetDir.appendingPathComponent("\(key).\(ext)")
+                            let stagingURL = targetDir.appendingPathComponent(".\(key).\(UUID().uuidString).tmp")
+                            defer { try? fm.removeItem(at: stagingURL) }
+                            do {
+                                try fm.moveItem(at: tempURL, to: stagingURL)
+                                if fm.fileExists(atPath: finalURL.path) {
+                                    _ = try fm.replaceItemAt(finalURL, withItemAt: stagingURL)
+                                } else {
+                                    try fm.moveItem(at: stagingURL, to: finalURL)
                                 }
+                                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: finalURL.path)
+                                // 清理同 key 不同扩展名的历史残留文件
+                                for otherExt in Self.allowedExtensions where otherExt != ext {
+                                    let stale = targetDir.appendingPathComponent("\(key).\(otherExt)")
+                                    if fm.fileExists(atPath: stale.path) {
+                                        try? fm.removeItem(at: stale)
+                                    }
+                                }
+                                continuation.resume(returning: true)
+                            } catch {
+                                continuation.resume(returning: false)
                             }
-                            continuation.resume(returning: true)
-                        } catch {
-                            continuation.resume(returning: false)
                         }
                     }
-                }
-                guard persisted else { return }
+                    guard persisted else { return }
 
-                await MainActor.run {
-                    let manager = AudioCacheManager.shared
-                    manager.enforceLimit()
-                    BeansLogger.shared.log(
-                        "音频缓存完成：\(songName) [\(resolvedBR)] (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))",
-                        level: .debug
-                    )
+                    await MainActor.run {
+                        let manager = AudioCacheManager.shared
+                        manager.enforceLimit()
+                        BeansLogger.shared.log(
+                            "音频缓存完成：\(songName) [\(resolvedBR)] (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))",
+                            level: .debug
+                        )
+                    }
+                } catch {
+                    // defer 已保证清理 activeTask / activeCacheKey
                 }
-            } catch {
-                // defer 已保证清理 activeTask / activeCacheKey
+            } onCancel: {
+                cancellationFlag.cancel()
             }
         }
     }
@@ -358,13 +424,15 @@ final class AudioCacheManager: ObservableObject {
 
     func refreshStats() {
         let dir = cacheDirectory
-        ioQueue.async {
+        let expectedClearGen = currentClearGeneration()
+        ioQueue.async { [weak self] in
             let entries = Self.scanEntries(in: dir)
             let total = entries.reduce(Int64(0)) { $0 + $1.size }
             let count = entries.count
-            Task { @MainActor in
-                AudioCacheManager.shared.usedBytes = total
-                AudioCacheManager.shared.cachedCount = count
+            Task { @MainActor [weak self] in
+                guard let self, self.currentClearGeneration() == expectedClearGen else { return }
+                self.usedBytes = total
+                self.cachedCount = count
             }
         }
     }
@@ -378,13 +446,16 @@ final class AudioCacheManager: ObservableObject {
         let dir = cacheDirectory
         let maxBytes = Int64(limitMB) * 1024 * 1024
         let activePath = protectedPlaybackURL?.path
-        ioQueue.async {
+        let expectedClearGen = currentClearGeneration()
+        ioQueue.async { [weak self] in
+            guard let self, self.currentClearGeneration() == expectedClearGen else { return }
             let fm = FileManager.default
             let entries = Self.scanEntries(in: dir).sorted { $0.modified < $1.modified }
             var total = entries.reduce(Int64(0)) { $0 + $1.size }
             var kept: [CacheEntry] = []
 
             for entry in entries {
+                guard self.currentClearGeneration() == expectedClearGen else { return }
                 if total > maxBytes, entry.url.standardizedFileURL.path != activePath {
                     do {
                         try fm.removeItem(at: entry.url)
@@ -398,9 +469,10 @@ final class AudioCacheManager: ObservableObject {
             }
             let finalBytes = max(0, total)
             let finalCount = kept.count
-            Task { @MainActor in
-                AudioCacheManager.shared.usedBytes = finalBytes
-                AudioCacheManager.shared.cachedCount = finalCount
+            Task { @MainActor [weak self] in
+                guard let self, self.currentClearGeneration() == expectedClearGen else { return }
+                self.usedBytes = finalBytes
+                self.cachedCount = finalCount
             }
         }
     }
@@ -452,10 +524,22 @@ final class AudioCacheManager: ObservableObject {
     }
 
     private static func cacheKey(for song: Song, br: String) -> String {
-        let raw = (song.qqMid?.isEmpty == false ? song.qqMid! : "\(song.id)")
+        let raw: String
+        if let mid = song.qqMid, !mid.isEmpty {
+            raw = mid
+        } else {
+            raw = "\(song.id)"
+        }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
         let sanitized = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
         return "qq_\(String(sanitized))_\(br.uppercased())"
+    }
+
+    private nonisolated static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
     }
 
     private nonisolated static func inferExtension(url: URL, response: URLResponse) -> String {

@@ -22,6 +22,9 @@ final class QQMusicAPI {
     let sessionFetchLock = NSLock()
     var androidSessionTask: Task<BeansAndroidSession?, Never>?
     var androidSessionTaskID: UUID?
+    var androidSessionGeneration: UInt64 = 0
+    static let vkeyGuidLock = NSLock()
+    static var cachedVkeyGuid: String?
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -64,9 +67,9 @@ final class QQMusicAPI {
                 throw BeansAPIError.network
             }
             guard let json = parseJSON(data) else {
-                BeansLogger.shared.log("QQ HTTP GET JSON 解析失败 response=\(Self.responseSummary(data))", level: .error)
-                let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-                throw BeansAPIError.decoding(String(snippet))
+                let summary = Self.responseSummary(data)
+                BeansLogger.shared.log("QQ HTTP GET JSON 解析失败 response=\(summary)", level: .error)
+                throw BeansAPIError.decoding(summary)
             }
             BeansLogger.shared.log("QQ HTTP GET JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
@@ -113,9 +116,9 @@ final class QQMusicAPI {
                 throw BeansAPIError.network
             }
             guard let json = parseJSON(data) else {
-                BeansLogger.shared.log("QQ musicu JSON 解析失败 response=\(Self.responseSummary(data))", level: .error)
-                let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-                throw BeansAPIError.decoding(String(snippet))
+                let summary = Self.responseSummary(data)
+                BeansLogger.shared.log("QQ musicu JSON 解析失败 response=\(summary)", level: .error)
+                throw BeansAPIError.decoding(summary)
             }
             BeansLogger.shared.log("QQ musicu JSON 结构 \(Self.jsonSummary(json))", level: .debug)
             return json
@@ -136,6 +139,7 @@ final class QQMusicAPI {
 
     /// 表单 POST（fcg 老接口统一走这里，如 H5 评论接口；参数值做严格 RFC 3986 表单编码避免 &/=/+ 截断）
     func postForm(_ urlString: String, body: [String: Any], referer: String = "https://y.qq.com/", cookie: String = "") async throws -> [String: Any] {
+        try Task.checkCancellation()
         guard let url = URL(string: urlString) else { throw BeansAPIError.unknown("请求地址无效") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -154,8 +158,7 @@ final class QQMusicAPI {
             throw BeansAPIError.network
         }
         guard let json = parseJSON(data) else {
-            let snippet = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-            throw BeansAPIError.decoding(String(snippet))
+            throw BeansAPIError.decoding(Self.responseSummary(data))
         }
         return json
     }
@@ -193,14 +196,15 @@ final class QQMusicAPI {
         guard !value.isEmpty else { return nil }
         value = value.replacingOccurrences(of: "\\/", with: "/")
         value = decodeJSONStringValue(value)
-        if value.hasPrefix("data:image") { return nil }
-        if value.hasPrefix("http://") {
+        let lower = value.lowercased()
+        if lower.hasPrefix("data:image") { return nil }
+        if lower.hasPrefix("http://") {
             value = "https://" + String(value.dropFirst(7))
         } else if value.hasPrefix("//") {
             value = "https:" + value
         } else if value.hasPrefix("/") {
             value = "https://y.gtimg.cn" + value
-        } else if !value.hasPrefix("https://") {
+        } else if !lower.hasPrefix("https://") {
             value = "https://y.gtimg.cn/" + value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         }
         return URL(string: value)
@@ -284,22 +288,27 @@ final class QQMusicAPI {
     /// 获取/刷新 Android 匿名会话（sid/uid）。当天有效则复用，并对并发请求合并去重；失败静默返回 nil。
     @discardableResult
     func ensureAndroidSession(force: Bool = false) async -> BeansAndroidSession? {
+        guard !Task.isCancelled else { return nil }
         let store = BeansAndroidSessionStore.shared
         if !force, let cached = store.current, cached.savedToday { return cached }
 
         let taskID = UUID()
-        let (task, isOwner): (Task<BeansAndroidSession?, Never>, Bool) = sessionFetchLock.withLock {
+        let (task, previousTask, isOwner): (Task<BeansAndroidSession?, Never>, Task<BeansAndroidSession?, Never>?, Bool) = sessionFetchLock.withLock {
             if !force, let existing = androidSessionTask {
-                return (existing, false)
+                return (existing, nil, false)
             }
+            let prev = force ? androidSessionTask : nil
+            androidSessionGeneration &+= 1
+            let expectedGeneration = androidSessionGeneration
             let created = Task<BeansAndroidSession?, Never> { [weak self] in
                 guard let self else { return nil }
-                return await self.fetchAndroidSession()
+                return await self.fetchAndroidSession(expectedGeneration: expectedGeneration)
             }
             androidSessionTask = created
             androidSessionTaskID = taskID
-            return (created, true)
+            return (created, prev, true)
         }
+        previousTask?.cancel()
 
         let result = await task.value
         if isOwner {
@@ -313,7 +322,8 @@ final class QQMusicAPI {
         return result
     }
 
-    func fetchAndroidSession() async -> BeansAndroidSession? {
+    func fetchAndroidSession(expectedGeneration: UInt64? = nil) async -> BeansAndroidSession? {
+        guard !Task.isCancelled else { return nil }
         let store = BeansAndroidSessionStore.shared
         let staleUID = store.current?.uid ?? ""
         let payload: [String: Any] = [
@@ -338,6 +348,7 @@ final class QQMusicAPI {
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.httpBody = body
         guard let (data, response) = try? await session.data(for: request),
+              !Task.isCancelled,
               (response as? HTTPURLResponse)?.statusCode == 200,
               let json = parseJSON(data),
               let req = json["req_0"] as? [String: Any],
@@ -349,19 +360,30 @@ final class QQMusicAPI {
         let uid: String
         if let value = sessionData["uid"] as? String {
             uid = value
-        } else if let value = sessionData["uid"] as? NSNumber {
+        } else if let value = sessionData["uid"] as? NSNumber,
+                  CFGetTypeID(value) != CFBooleanGetTypeID() {
             uid = value.stringValue
         } else {
             return nil
         }
         guard let sid = sessionData["sid"] as? String, !sid.isEmpty, !uid.isEmpty else { return nil }
+        if let expectedGeneration {
+            let isLatest = sessionFetchLock.withLock { androidSessionGeneration == expectedGeneration }
+            guard isLatest else { return nil }
+        }
         let value = BeansAndroidSession(uid: uid, sid: sid, savedAt: Date().timeIntervalSince1970)
         store.update(value)
         return value
     }
 
     /// 移动端 musicu.fcg 请求（使用 Android 移动端 UA 与统一设备指纹）
-    func mobileMusicu(module: String, method: String, param: [String: Any], timeout: TimeInterval = 10) async throws -> [String: Any] {
+    func mobileMusicu(
+        module: String,
+        method: String,
+        param: [String: Any],
+        timeout: TimeInterval = 10,
+        throwOnBusinessError: Bool = false
+    ) async throws -> [String: Any] {
         try Task.checkCancellation()
         // 先确保当日匿名会话可用（失败静默，不阻塞业务请求）。
         _ = await ensureAndroidSession()
@@ -398,14 +420,20 @@ final class QQMusicAPI {
             throw BeansAPIError.httpStatus(http.statusCode, "")
         }
         guard let json = parseJSON(data) else {
-            throw BeansAPIError.decoding("QQ mobileMusicu JSON 解析失败")
+            throw BeansAPIError.decoding(Self.responseSummary(data))
         }
         if let topCode = Self.optionalInt(json["code"]), topCode != 0 {
             BeansLogger.shared.log("QQ mobileMusicu 顶层错误 \(module).\(method) code=\(topCode)", level: .warn)
+            if throwOnBusinessError {
+                throw BeansAPIError.unknown("QQ 接口错误 \(module).\(method)（code=\(topCode)）")
+            }
         }
         if let req = json["req_0"] as? [String: Any] {
             if let reqCode = Self.optionalInt(req["code"]), reqCode != 0 {
                 BeansLogger.shared.log("QQ mobileMusicu 业务错误 \(module).\(method) code=\(reqCode)", level: .warn)
+                if throwOnBusinessError {
+                    throw BeansAPIError.unknown("QQ 接口错误 \(module).\(method)（code=\(reqCode)）")
+                }
             }
             if let dataObj = req["data"] as? [String: Any] {
                 return dataObj

@@ -9,9 +9,10 @@ struct DiscoverView: View {
     @State private var loading = true
     @State private var errorMessage: String?
 
-    @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
+    @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
     @State private var isLoadingRequest = false
+    @State private var loadGeneration = 0
     @State private var lastLoadedAt = Date.distantPast
     @State private var activeContextSheet: SongContextSheet?
 
@@ -113,7 +114,7 @@ struct DiscoverView: View {
                 player.play(songs: dailySongs, startAt: 0)
             }
             LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(Array(dailySongs.enumerated()), id: \.element.identityKey) { index, song in
+                ForEach(Array(dailySongs.enumerated()), id: \.offset) { index, song in
                     let isCurrent = player.currentSong?.identityKey == song.identityKey
                     Button {
                         BeansHaptics.tap()
@@ -123,12 +124,7 @@ struct DiscoverView: View {
                             CoverImage(url: song.coverURL, size: cardSize, cornerRadius: 16)
                                 .overlay(alignment: .topLeading) {
                                     if showSongVIPBadge, song.isVIP {
-                                        Text("VIP")
-                                            .font(BeansFont.appFont(9, .bold))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(Color(red: 0.93, green: 0.25, blue: 0.22)))
+                                        VIPBadgeView(text: "VIP")
                                             .padding(7)
                                     }
                                 }
@@ -173,8 +169,14 @@ struct DiscoverView: View {
             errorMessage = nil
             return
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoadingRequest = true
-        defer { isLoadingRequest = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingRequest = false
+            }
+        }
 
         if let cached = cache.cached(), !force {
             apply(cached)
@@ -188,7 +190,7 @@ struct DiscoverView: View {
         }
 
         let dr: [Song] = (try? await QQMusicAPI.shared.recommendSongs(limit: 30)) ?? []
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadGeneration == generation else { return }
 
         var snapshot = DiscoverCache.Snapshot()
         snapshot.savedAt = Date()

@@ -58,9 +58,18 @@ final class DownloadedSongsStore: ObservableObject {
     @Published private(set) var items: [DownloadedSong] = []
 
     private let ioQueue = DispatchQueue(label: "Beans.DownloadedSongsStore.io", qos: .utility)
+    private let exportQueue = DispatchQueue(label: "Beans.DownloadedSongsStore.export", qos: .userInitiated)
     private var storeGeneration: UInt64 = 0
+    private var isIndexLoaded = false
+    private var pendingSavedRecords: [DownloadedSong] = []
+    private var pendingDeletedIDs: Set<String> = []
     private let downloadsDirectory: URL
+    private let indexDirectory: URL
     private let indexFileURL: URL
+    private let legacyIndexFileURL: URL
+
+    private nonisolated static let allowedExtensions: Set<String> = ["flac", "mp3", "m4a", "aac", "ogg", "wav"]
+    private nonisolated static let exportRetentionSeconds: TimeInterval = 3600
 
     var songs: [Song] {
         items.map(\.song)
@@ -75,17 +84,51 @@ final class DownloadedSongsStore: ObservableObject {
     }
 
     private init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         downloadsDirectory = docs.appendingPathComponent("Downloads", isDirectory: true)
-        indexFileURL = downloadsDirectory.appendingPathComponent("index.json")
-        try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        legacyIndexFileURL = downloadsDirectory.appendingPathComponent("index.json")
+
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? docs
+        indexDirectory = appSupport.appendingPathComponent("BeansDownloads", isDirectory: true)
+        indexFileURL = indexDirectory.appendingPathComponent("index.json")
+
+        try? fm.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: indexDirectory, withIntermediateDirectories: true)
         Self.excludeFromBackup(downloadsDirectory)
-        loadIndex()
+        Self.excludeFromBackup(indexDirectory)
+        loadIndexAsync()
+    }
+
+    /// 校验并解析 `Documents/Downloads/` 内的安全文件 URL，防止用户篡改索引造成路径穿越。
+    func resolvedFileURL(for fileName: String) -> URL? {
+        Self.resolvedFileURL(for: fileName, in: downloadsDirectory)
+    }
+
+    private nonisolated static func resolvedFileURL(for fileName: String, in directory: URL) -> URL? {
+        guard !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("\0"),
+              !fileName.contains(".."),
+              fileName != "." else {
+            return nil
+        }
+        let basePath = directory.standardizedFileURL.path
+        let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        let candidate = directory.appendingPathComponent(fileName)
+        let candidatePath = candidate.standardizedFileURL.path
+        guard candidatePath.hasPrefix(prefix),
+              candidate.lastPathComponent == fileName else {
+            return nil
+        }
+        return candidate
     }
 
     func fileURL(for item: DownloadedSong) -> URL? {
-        let url = downloadsDirectory.appendingPathComponent(item.fileName)
+        guard let url = resolvedFileURL(for: item.fileName) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -114,11 +157,12 @@ final class DownloadedSongsStore: ObservableObject {
         quality: BeansAudioQuality,
         fileExtension: String
     ) async throws -> DownloadedSong {
-        let ext = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).isEmpty
-            ? quality.defaultFileExtension
-            : fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let ext = Self.sanitizedExtension(fileExtension, fallback: quality.defaultFileExtension)
         let stem = Self.sanitizedFileStem(song: song, quality: quality)
         let fileName = "\(stem).\(ext)"
+        guard let destURL = resolvedFileURL(for: fileName) else {
+            throw BeansAPIError.unknown("无效的下载文件名")
+        }
         let previous = match(song)
         let previousFileName = previous?.fileName
         let dir = downloadsDirectory
@@ -129,7 +173,6 @@ final class DownloadedSongsStore: ObservableObject {
                 let fm = FileManager.default
                 do {
                     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let destURL = dir.appendingPathComponent(fileName)
                     let stagingURL = dir.appendingPathComponent(".\(stem).\(UUID().uuidString).tmp")
                     defer { try? fm.removeItem(at: stagingURL) }
                     try fm.copyItem(at: sourceURL, to: stagingURL)
@@ -141,10 +184,6 @@ final class DownloadedSongsStore: ObservableObject {
                     Self.excludeFromBackup(destURL)
                     let attrs = try? fm.attributesOfItem(atPath: destURL.path)
                     let bytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                    if let previousFileName, previousFileName != fileName {
-                        let oldURL = dir.appendingPathComponent(previousFileName)
-                        try? fm.removeItem(at: oldURL)
-                    }
                     continuation.resume(returning: bytes)
                 } catch {
                     continuation.resume(throwing: error)
@@ -154,9 +193,8 @@ final class DownloadedSongsStore: ObservableObject {
 
         // 若拷贝期间执行了 deleteAll()，放弃写入索引并清理残留文件，避免产生幽灵条目
         guard storeGeneration == expectedGeneration else {
-            let staleURL = dir.appendingPathComponent(fileName)
             ioQueue.async {
-                try? FileManager.default.removeItem(at: staleURL)
+                try? FileManager.default.removeItem(at: destURL)
             }
             throw CancellationError()
         }
@@ -173,60 +211,103 @@ final class DownloadedSongsStore: ObservableObject {
                 || (!(existing.song.qqMid ?? "").isEmpty && existing.song.qqMid == song.qqMid)
         }
         items.insert(record, at: 0)
-        persistIndex(items)
+        if !isIndexLoaded {
+            pendingDeletedIDs.remove(record.id)
+            pendingSavedRecords.removeAll { existing in
+                existing.song.identityKey == song.identityKey
+                    || (!(existing.song.qqMid ?? "").isEmpty && existing.song.qqMid == song.qqMid)
+            }
+            pendingSavedRecords.insert(record, at: 0)
+        }
+        // 仅在索引更新落盘后再清理旧文件名，防止 deleteAll 或写入失败时丢失唯一有效文件
+        let obsoleteURL: URL? = {
+            guard let previousFileName, previousFileName != fileName else { return nil }
+            return Self.resolvedFileURL(for: previousFileName, in: dir)
+        }()
+        persistIndex(items, removingAfterPersist: obsoleteURL)
         return record
     }
 
     func delete(_ item: DownloadedSong) {
-        let url = downloadsDirectory.appendingPathComponent(item.fileName)
+        let url = resolvedFileURL(for: item.fileName)
         items.removeAll { $0.id == item.id }
+        if !isIndexLoaded {
+            pendingSavedRecords.removeAll { $0.id == item.id }
+            pendingDeletedIDs.insert(item.id)
+        }
         let snapshot = items
-        ioQueue.async { [indexFileURL] in
-            try? FileManager.default.removeItem(at: url)
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: indexFileURL, options: .atomic)
+        let shouldPersist = isIndexLoaded
+        let targetIndexDir = indexDirectory
+        let targetIndexURL = indexFileURL
+        ioQueue.async {
+            if let url {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if shouldPersist, let data = try? JSONEncoder().encode(snapshot) {
+                try? FileManager.default.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
+                try? data.write(to: targetIndexURL, options: .atomic)
             }
         }
     }
 
     func deleteAll() {
         storeGeneration &+= 1
+        isIndexLoaded = true
+        pendingSavedRecords.removeAll()
+        pendingDeletedIDs.removeAll()
         items = []
-        ioQueue.async { [downloadsDirectory, indexFileURL] in
+        let targetDownloadsDir = downloadsDirectory
+        let targetIndexDir = indexDirectory
+        let targetIndexURL = indexFileURL
+        let targetLegacyIndexURL = legacyIndexFileURL
+        ioQueue.async {
             let fm = FileManager.default
-            if let files = try? fm.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
-                for file in files where file.lastPathComponent != "index.json" {
+            if let files = try? fm.contentsOfDirectory(at: targetDownloadsDir, includingPropertiesForKeys: nil) {
+                for file in files {
                     try? fm.removeItem(at: file)
                 }
             }
+            try? fm.removeItem(at: targetLegacyIndexURL)
             if let data = try? JSONEncoder().encode([DownloadedSong]()) {
-                try? data.write(to: indexFileURL, options: .atomic)
+                try? fm.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
+                try? data.write(to: targetIndexURL, options: .atomic)
             }
         }
     }
 
-    /// 异步生成一份适合导出到 iOS「文件」App 的可读临时副本（歌名 - 歌手.ext），避免主线程拷贝大 FLAC 卡顿。
+    /// 异步生成一份适合导出到 iOS「文件」App 的可读临时副本（独立队列 + 独立子目录，支持并发导出不互相覆盖）。
     func makeExportCopyAsync(for item: DownloadedSong) async -> URL? {
         guard let source = fileURL(for: item) else { return nil }
-        let ext = source.pathExtension.isEmpty ? item.quality.defaultFileExtension : source.pathExtension
+        let ext = Self.sanitizedExtension(source.pathExtension, fallback: item.quality.defaultFileExtension)
         let safeBase = Self.sanitizedExportName(song: item.song)
         return await withCheckedContinuation { continuation in
-            ioQueue.async {
+            exportQueue.async {
                 let fm = FileManager.default
-                let dir = fm.temporaryDirectory.appendingPathComponent("BeansExport", isDirectory: true)
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                // 清理上一次残留的临时导出副本，避免 tmp 持续堆积
-                if let staleFiles = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                    for stale in staleFiles {
-                        try? fm.removeItem(at: stale)
+                let rootDir = fm.temporaryDirectory.appendingPathComponent("BeansExport", isDirectory: true)
+                try? fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+                // 仅清理超过 1 小时的过期导出子目录/文件，避免并发导出相互误删
+                let cutoff = Date().addingTimeInterval(-Self.exportRetentionSeconds)
+                if let entries = try? fm.contentsOfDirectory(
+                    at: rootDir,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for entry in entries {
+                        let vals = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
+                        let modified = vals?.contentModificationDate ?? .distantPast
+                        if modified < cutoff {
+                            try? fm.removeItem(at: entry)
+                        }
                     }
                 }
-                let dest = dir.appendingPathComponent("\(safeBase).\(ext)")
-                try? fm.removeItem(at: dest)
+                let runDir = rootDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 do {
+                    try fm.createDirectory(at: runDir, withIntermediateDirectories: true)
+                    let dest = runDir.appendingPathComponent("\(safeBase).\(ext)")
                     try fm.copyItem(at: source, to: dest)
                     continuation.resume(returning: dest)
                 } catch {
+                    try? fm.removeItem(at: runDir)
                     continuation.resume(returning: nil)
                 }
             }
@@ -258,25 +339,160 @@ final class DownloadedSongsStore: ObservableObject {
         return result.isEmpty ? "song" : result
     }
 
-    private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexFileURL),
-              let saved = try? JSONDecoder().decode([DownloadedSong].self, from: data) else {
-            items = []
-            return
-        }
-        let fm = FileManager.default
-        let valid = saved.filter { fm.fileExists(atPath: downloadsDirectory.appendingPathComponent($0.fileName).path) }
-        items = valid
-        if valid.count != saved.count {
-            persistIndex(valid)
+    private func loadIndexAsync() {
+        let expectedGeneration = storeGeneration
+        let targetDownloadsDir = downloadsDirectory
+        let targetIndexDir = indexDirectory
+        let targetIndexURL = indexFileURL
+        let targetLegacyIndexURL = legacyIndexFileURL
+
+        ioQueue.async { [weak self] in
+            let fm = FileManager.default
+            let sourceURL: URL?
+            let migratingFromLegacy: Bool
+            if fm.fileExists(atPath: targetIndexURL.path) {
+                sourceURL = targetIndexURL
+                migratingFromLegacy = false
+            } else if fm.fileExists(atPath: targetLegacyIndexURL.path) {
+                sourceURL = targetLegacyIndexURL
+                migratingFromLegacy = true
+            } else {
+                sourceURL = nil
+                migratingFromLegacy = false
+            }
+
+            guard let sourceURL else {
+                Task { @MainActor [weak self] in
+                    self?.finishIndexLoad(
+                        loaded: [],
+                        needsPersist: false,
+                        expectedGeneration: expectedGeneration
+                    )
+                }
+                return
+            }
+
+            guard let data = try? Data(contentsOf: sourceURL) else {
+                Task { @MainActor [weak self] in
+                    BeansLogger.shared.log("读取下载索引失败：\(sourceURL.lastPathComponent)", level: .warn)
+                    self?.finishIndexLoad(
+                        loaded: [],
+                        needsPersist: false,
+                        expectedGeneration: expectedGeneration
+                    )
+                }
+                return
+            }
+
+            let saved: [DownloadedSong]
+            do {
+                saved = try JSONDecoder().decode([DownloadedSong].self, from: data)
+            } catch {
+                // 保留损坏索引的备份，避免静默清空丢失记录
+                let backupURL = targetIndexDir.appendingPathComponent("index.corrupt.json")
+                try? fm.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
+                try? data.write(to: backupURL, options: .atomic)
+                let message = error.localizedDescription
+                Task { @MainActor [weak self] in
+                    BeansLogger.shared.log("下载索引解析失败，已备份到 index.corrupt.json：\(message)", level: .error)
+                    self?.finishIndexLoad(
+                        loaded: [],
+                        needsPersist: false,
+                        expectedGeneration: expectedGeneration
+                    )
+                }
+                return
+            }
+
+            let valid = saved.filter { entry in
+                guard let url = Self.resolvedFileURL(for: entry.fileName, in: targetDownloadsDir) else {
+                    return false
+                }
+                return fm.fileExists(atPath: url.path)
+            }
+
+            var migratedSuccessfully = false
+            if migratingFromLegacy {
+                do {
+                    try fm.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
+                    let encoded = try JSONEncoder().encode(valid)
+                    try encoded.write(to: targetIndexURL, options: .atomic)
+                    try? fm.removeItem(at: targetLegacyIndexURL)
+                    migratedSuccessfully = true
+                } catch {
+                    // 迁移失败时保留旧文件供下次启动重试
+                }
+            }
+
+            let needsPersist = valid.count != saved.count && (!migratingFromLegacy || !migratedSuccessfully)
+            Task { @MainActor [weak self] in
+                self?.finishIndexLoad(
+                    loaded: valid,
+                    needsPersist: needsPersist,
+                    expectedGeneration: expectedGeneration
+                )
+            }
         }
     }
 
-    private func persistIndex(_ snapshot: [DownloadedSong]) {
-        ioQueue.async { [indexFileURL] in
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: indexFileURL, options: .atomic)
+    private func finishIndexLoad(
+        loaded: [DownloadedSong],
+        needsPersist: Bool,
+        expectedGeneration: UInt64
+    ) {
+        guard storeGeneration == expectedGeneration else { return }
+        isIndexLoaded = true
+        let hadPending = !pendingSavedRecords.isEmpty || !pendingDeletedIDs.isEmpty
+        var merged = loaded
+        if !pendingDeletedIDs.isEmpty {
+            merged.removeAll { pendingDeletedIDs.contains($0.id) }
         }
+        if !pendingSavedRecords.isEmpty {
+            let pendingIDs = Set(pendingSavedRecords.map(\.id))
+            let pendingMids = Set(pendingSavedRecords.compactMap { entry in
+                let mid = entry.song.qqMid ?? ""
+                return mid.isEmpty ? nil : mid
+            })
+            merged.removeAll { existing in
+                pendingIDs.contains(existing.id)
+                    || (!(existing.song.qqMid ?? "").isEmpty && pendingMids.contains(existing.song.qqMid ?? ""))
+            }
+            merged.insert(contentsOf: pendingSavedRecords, at: 0)
+        }
+        pendingSavedRecords.removeAll()
+        pendingDeletedIDs.removeAll()
+        items = merged
+        if needsPersist || hadPending {
+            persistIndex(merged)
+        }
+    }
+
+    private func persistIndex(_ snapshot: [DownloadedSong], removingAfterPersist obsoleteURL: URL? = nil) {
+        let shouldPersist = isIndexLoaded
+        let targetIndexDir = indexDirectory
+        let targetIndexURL = indexFileURL
+        ioQueue.async {
+            if shouldPersist, let data = try? JSONEncoder().encode(snapshot) {
+                try? FileManager.default.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
+                do {
+                    try data.write(to: targetIndexURL, options: .atomic)
+                    if let obsoleteURL {
+                        try? FileManager.default.removeItem(at: obsoleteURL)
+                    }
+                } catch {
+                    // 索引落盘失败时保留旧文件，避免下次启动丢失记录
+                }
+            }
+        }
+    }
+
+    private nonisolated static func sanitizedExtension(_ raw: String, fallback: String) -> String {
+        let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        if allowedExtensions.contains(cleaned) {
+            return cleaned
+        }
+        let cleanedFallback = fallback.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        return allowedExtensions.contains(cleanedFallback) ? cleanedFallback : "mp3"
     }
 
     private static func sanitizedFileStem(song: Song, quality: BeansAudioQuality) -> String {
@@ -284,10 +500,22 @@ final class DownloadedSongsStore: ObservableObject {
         if let mid = song.qqMid, !mid.isEmpty {
             key = "qq_\(mid)_\(quality.qqBR)"
         } else {
-            key = "song_\(song.id)_\(quality.qqBR)"
+            let hashSource = "\(song.identityKey)|\(song.name)|\(song.artists)|\(song.album)"
+            let hashHex = String(fnv1a64(hashSource), radix: 16)
+            key = "song_\(song.id)_\(hashHex)_\(quality.qqBR)"
         }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
         return key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.map(String.init).joined()
+    }
+
+    /// 跨启动稳定的 64 位 FNV-1a 哈希，避免无 `qqMid` 且 `id == 0` 的不同歌曲文件名冲突。
+    private static func fnv1a64(_ string: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return hash
     }
 
     private nonisolated static func excludeFromBackup(_ url: URL) {

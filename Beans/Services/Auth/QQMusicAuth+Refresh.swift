@@ -31,7 +31,7 @@ extension QQMusicAuth {
             let json = try await musicu(payload)
             guard currentAuthGeneration == capturedGen, hasCredentials else { return }
             let req0 = json["req_0"] as? [String: Any]
-            let reqCode = (req0?["code"] as? NSNumber)?.intValue ?? Int(req0?["code"] as? String ?? "")
+            let reqCode = QQMusicAPI.optionalInt(req0?["code"])
             guard reqCode == 0, req0?["data"] is [String: Any] else { return }
             let badge = Self.parseVIPBadge(json)
             if badge != vipBadge {
@@ -137,7 +137,7 @@ extension QQMusicAuth {
             guard currentAuthGeneration == capturedGen, hasCredentials else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            let code = obj["code"] as? Int ?? -1
+            let code = QQMusicAPI.optionalInt(obj["code"]) ?? -1
             // code 1000 = 资料接口不可用（Mineradio 排障记录），不视为未登录，改用 Cookie 兜底
             guard code == 0 || code == 1000 else { return }
             if let nick = Self.extractNickname(obj), !nick.isEmpty, nick != nickname {
@@ -262,7 +262,12 @@ extension QQMusicAuth {
                     "param": ["uin": currentUin]
                 ]
             ]
-            return try? await self.musicu(payload)
+            do {
+                return try await self.musicu(payload)
+            } catch {
+                if QQMusicAPI.isCancellationError(error) || Task.isCancelled { return nil }
+                return nil
+            }
         }()
 
         let profileURL = profileHomepageURL(uin: currentUin)
@@ -273,14 +278,19 @@ extension QQMusicAuth {
             request.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
             request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
             request.setValue(currentCookieHeader, forHTTPHeaderField: "Cookie")
-            guard let (data, response) = try? await self.session.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            do {
+                let (data, response) = try await self.session.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+                return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            } catch {
+                if QQMusicAPI.isCancellationError(error) || Task.isCancelled { return nil }
+                return nil
+            }
         }()
 
         let vipJSON = await vipTask
         let profileJSON = await profileTask
-        guard currentAuthGeneration == capturedGen, hasCredentials else { return detail }
+        guard !Task.isCancelled, currentAuthGeneration == capturedGen, hasCredentials else { return detail }
 
         if let vipJSON {
             if let badge = Self.parseVIPBadge(vipJSON) {
@@ -296,7 +306,7 @@ extension QQMusicAuth {
         }
 
         if let profileJSON {
-            let code = profileJSON["code"] as? Int ?? -1
+            let code = QQMusicAPI.optionalInt(profileJSON["code"]) ?? -1
             if code == 0 || code == 1000 {
                 if let nick = Self.extractNickname(profileJSON), !nick.isEmpty {
                     detail.nickname = nick
@@ -330,8 +340,7 @@ extension QQMusicAuth {
                 for (k, v) in dict {
                     let lower = k.lowercased()
                     if lower == "viplevel" || lower == "vip_level" || lower == "svip_level" || lower == "sviplevel" {
-                        if let n = v as? Int, n > 0 { bestLevel = max(bestLevel ?? 0, n) }
-                        else if let s = v as? String, let n = Int(s), n > 0 { bestLevel = max(bestLevel ?? 0, n) }
+                        if let n = QQMusicAPI.optionalInt(v), n > 0 { bestLevel = max(bestLevel ?? 0, n) }
                     } else if expireText == nil,
                               lower == "svip_endtime" || lower == "vip_endtime" || lower == "due_date" || lower == "endtime" {
                         if let s = v as? String, !s.isEmpty, s != "0", !s.hasPrefix("1970") {
@@ -362,21 +371,21 @@ extension QQMusicAuth {
         let avatarURL: String? = rawAvatar.flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            return trimmed.hasPrefix("http://") ? "https://" + trimmed.dropFirst(7) : trimmed
+            return trimmed.lowercased().hasPrefix("http://") ? "https://" + trimmed.dropFirst(7) : trimmed
         }
 
         let nums = creator?["nums"] as? [String: Any]
-        let following = (nums?["follownum"] as? Int) ?? (nums?["follow_num"] as? Int)
-        let followers = (nums?["fansnum"] as? Int) ?? (nums?["fans_num"] as? Int)
+        let following = QQMusicAPI.optionalInt(nums?["follownum"]) ?? QQMusicAPI.optionalInt(nums?["follow_num"])
+        let followers = QQMusicAPI.optionalInt(nums?["fansnum"]) ?? QQMusicAPI.optionalInt(nums?["fans_num"])
 
         var likedSongs: Int?
         var createdPlaylists: Int?
         if let list = data["mymusic"] as? [[String: Any]] {
-            if let first = list.first, let n = first["num0"] as? Int { likedSongs = n }
-            if list.count > 1, let n = list[1]["num0"] as? Int { createdPlaylists = n }
+            if let first = list.first, let n = QQMusicAPI.optionalInt(first["num0"]) { likedSongs = n }
+            if list.count > 1, let n = QQMusicAPI.optionalInt(list[1]["num0"]) { createdPlaylists = n }
         } else if let myDict = mymusic {
-            if let n = myDict["num0"] as? Int { likedSongs = n }
-            if let n = myDict["num1"] as? Int { createdPlaylists = n }
+            if let n = QQMusicAPI.optionalInt(myDict["num0"]) { likedSongs = n }
+            if let n = QQMusicAPI.optionalInt(myDict["num1"]) { createdPlaylists = n }
         }
 
         return (avatarURL, likedSongs, createdPlaylists, following, followers)

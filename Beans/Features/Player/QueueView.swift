@@ -4,6 +4,7 @@ struct QueueView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @State private var activeContextSheet: SongContextSheet?
+    @State private var confirmClearQueue = false
 
     var body: some View {
         let _ = theme.accent
@@ -40,16 +41,27 @@ struct QueueView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            player.clearQueue()
+                    if !player.queue.isEmpty {
+                        Menu {
+                            Button(role: .destructive) {
+                                BeansHaptics.tap()
+                                confirmClearQueue = true
+                            } label: {
+                                Label("清空队列", systemImage: "trash")
+                            }
                         } label: {
-                            Label("清空队列", systemImage: "trash")
+                            Image(systemName: "ellipsis.circle")
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+                        .accessibilityLabel("队列操作")
                     }
                 }
+            }
+            .confirmationDialog("确定清空整个播放队列吗？", isPresented: $confirmClearQueue, titleVisibility: .visible) {
+                Button("清空队列", role: .destructive) {
+                    player.clearQueue()
+                    BeansHaptics.success()
+                }
+                Button("取消", role: .cancel) {}
             }
         }
     }

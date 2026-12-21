@@ -60,13 +60,28 @@ extension QQMusicAPI {
         return "keys=[\(names.joined(separator: ","))] count=\(names.count)"
     }
 
+    private static let responseSecretRegex: NSRegularExpression? = {
+        let keys = [
+            "musickey", "qm_keyst", "qqmusic_key", "music_key",
+            "refresh_key", "refresh_token", "access_token", "authst",
+            "vkey", "p_skey", "skey", "wxskey", "wx_skey", "pt4_token",
+            "openid", "unionid", "sid", "uid", "aid", "ekey", "purl",
+            "encrypt_login", "encrypt_uin", "encryptuin",
+            "uin", "wxuin", "qq", "str_musicid", "musicid",
+            "phoneno", "phone", "guid", "qimei36",
+            "openudid", "openudid2", "udid",
+            "nick", "nickname", "securityurl",
+        ].joined(separator: "|")
+        let pattern = #"("(?:\#(keys))"\s*:\s*)(?:"(?:\\.|[^"\\])*"|[^,\}\]\s]+)"#
+        return try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+    }()
+
     static func responseSummary(_ data: Data) -> String {
         let text = String(data: data, encoding: .utf8) ?? ""
         var compact = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        let secretPattern = #"("(?:musickey|qm_keyst|qqmusic_key|refresh_key|refresh_token|access_token|authst|vkey|p_skey|skey|wxskey|pt4_token|openid|unionid|sid|ekey|purl|encrypt_login|encrypt_uin|uin|wxuin|phoneno|guid|qimei36|openudid|udid)"\s*:\s*")[^"]*(")"#
-        if let regex = try? NSRegularExpression(pattern: secretPattern, options: .caseInsensitive) {
+        if let regex = responseSecretRegex {
             let range = NSRange(compact.startIndex..., in: compact)
-            compact = regex.stringByReplacingMatches(in: compact, options: [], range: range, withTemplate: "$1<redacted>$2")
+            compact = regex.stringByReplacingMatches(in: compact, options: [], range: range, withTemplate: "$1\"<redacted>\"")
         }
         return "text=\(String(compact.prefix(300)))"
     }
@@ -74,13 +89,15 @@ extension QQMusicAPI {
     static func isSensitiveLogKey(_ key: String) -> Bool {
         let lower = key.lowercased()
         let exactSensitive: Set<String> = [
-            "qq", "userid", "uid", "sid", "aid", "ekey", "guid", "traceid", "phoneno",
+            "qq", "userid", "uid", "sid", "aid", "ekey", "guid", "traceid",
+            "phoneno", "phone", "nick", "nickname", "musicid", "str_musicid",
+            "securityurl", "music_key", "wx_skey", "encryptuin", "openudid2",
         ]
         if exactSensitive.contains(lower) {
             return true
         }
         let sensitiveTokens = [
-            "authst", "musickey", "keyst", "qqmusic_key", "vkey", "refresh_key",
+            "authst", "musickey", "keyst", "qqmusic_key", "music_key", "vkey", "refresh_key",
             "uin", "g_tk", "token", "cookie", "secret", "password",
             "skey", "openid", "unionid", "purl", "encrypt_login", "qimei", "udid",
         ]
@@ -124,6 +141,9 @@ extension QQMusicAPI {
         let privateKeys: Set<String> = [
             "uin", "loginuin", "userid", "hostuin", "wxuin", "g_tk", "g_tk_new",
             "vkey", "guid", "skey", "p_skey", "openid", "musickey", "qm_keyst", "qqmusic_key",
+            "authst", "refresh_token", "refresh_key", "access_token", "unionid",
+            "pt4_token", "wxskey", "wx_skey", "sid", "uid", "aid", "ekey",
+            "encrypt_uin", "encrypt_login", "phoneno", "qimei36", "openudid", "udid",
         ]
         items = items.map { item in
             privateKeys.contains(item.name.lowercased()) ? URLQueryItem(name: item.name, value: "<redacted>") : item

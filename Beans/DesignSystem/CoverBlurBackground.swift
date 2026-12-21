@@ -86,6 +86,11 @@ final class CoverBlurView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        activeDataTask?.cancel()
+        activeDataTask = nil
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         gradientHost.frame = bounds
@@ -135,10 +140,10 @@ final class CoverBlurView: UIView {
     }
 
     func updateScheme(_ scheme: ColorScheme) {
-        // 播放页前景控件恒为浅色（白色），统一使用深色遮罩保证浅色模式与亮色封面下仍清晰可读
+        // 播放页前景控件恒为浅色（白色），统一使用单层适中深色遮罩保证浅色模式与亮色封面下清晰可读
         tintView.backgroundColor = scheme == .dark
-            ? UIColor.black.withAlphaComponent(0.32)
-            : UIColor.black.withAlphaComponent(0.24)
+            ? UIColor.black.withAlphaComponent(0.28)
+            : UIColor.black.withAlphaComponent(0.22)
     }
 
     func load(url: URL?) {
@@ -161,9 +166,22 @@ final class CoverBlurView: UIView {
             return
         }
 
-        let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+        var request = URLRequest(url: url)
+        request.cachePolicy = .returnCacheDataElseLoad
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+
+        let task = RemoteCoverCache.session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
-            guard error == nil, let data, let source = UIImage(data: data) else {
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.currentURL == url else { return }
+                    self.currentURL = nil
+                }
+                return
+            }
+            guard error == nil, let data,
+                  let source = RemoteCoverCache.downsampled(data: data, maxPixelSize: 480) else {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.currentURL == url else { return }
                     // 下载失败时复位 currentURL，允许后续重试
@@ -279,8 +297,16 @@ private extension UIColor {
     func mixed(with other: UIColor, amount: CGFloat) -> UIColor {
         var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
         var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-        getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-        other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        if !getRed(&r1, green: &g1, blue: &b1, alpha: &a1) {
+            var w1: CGFloat = 0
+            getWhite(&w1, alpha: &a1)
+            r1 = w1; g1 = w1; b1 = w1
+        }
+        if !other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) {
+            var w2: CGFloat = 0
+            other.getWhite(&w2, alpha: &a2)
+            r2 = w2; g2 = w2; b2 = w2
+        }
         let a = min(max(amount, 0), 1)
         return UIColor(
             red: r1 * (1 - a) + r2 * a,

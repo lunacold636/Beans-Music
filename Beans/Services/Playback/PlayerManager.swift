@@ -22,6 +22,10 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 切歌代次：防止旧歌的 URL 解析任务覆盖新歌（快速切歌时）
     var loadGeneration = 0
     var loadTask: Task<Void, Never>?
+    private let seekGenerationLock = NSLock()
+    private var _seekGeneration: UInt64 = 0
+    /// 播放意图标记：用于拦截暂停/打断/断开耳机后才返回的异步加载与重试回调。
+    var wantsToPlay = false
     let clock = PlaybackClock()
     let highlightState = PlaybackHighlightState()
     let sleepTimerState = SleepTimerState()
@@ -58,13 +62,16 @@ final class PlayerManager: NSObject, ObservableObject {
     var systemPlaybackPrepared = false
     var routeObserverInstalled = false
     var interruptionObserverInstalled = false
+    var mediaServicesResetObserverInstalled = false
     var remoteCommandsInstalled = false
+    var remoteCommandTokens: [(command: MPRemoteCommand, target: Any)] = []
     var playOrder: [Int] = []
     var orderPosition = 0
     var sleepTimer: Timer?
     var lastCountedSongID: String?
     var wasPlayingBeforeInterruption = false
-    var lastNowPlayingArtworkKey: String?
+    var inFlightArtworkKey: String?
+    var activeNowPlayingArtwork: (key: String, artwork: MPMediaItemArtwork)?
     /// 记录 QQ 官方 vkey 已经尝试过的 BR，官方地址实际打不开时继续换档位。
     var attemptedQQOfficialBRsBySong: [String: Set<String>] = [:]
     var activeQQOfficialBR: String?
@@ -78,6 +85,8 @@ final class PlayerManager: NSObject, ObservableObject {
     var failureAutoSkipWorkItem: DispatchWorkItem?
     var playbackConfirmationWorkItem: DispatchWorkItem?
     var playbackStallWorkItem: DispatchWorkItem?
+    var retryCDNWorkItem: DispatchWorkItem?
+    var retryOfficialTask: Task<Void, Never>?
     static let nowPlayingArtworkCache: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
         cache.countLimit = 24
@@ -88,6 +97,7 @@ final class PlayerManager: NSObject, ObservableObject {
     let historyKey = "beans.history"
     let countsKey = "beans.playcounts"
     let playbackStateKey = "beans.player.playbackState.v1"
+    let playbackStateIDKey = "beans.player.stateID.v1"
     let playbackProgressKey = "beans.player.progress.v1"
     let playbackDurationKey = "beans.player.duration.v1"
     let playbackIndexKey = "beans.player.currentIndex.v1"
@@ -97,9 +107,11 @@ final class PlayerManager: NSObject, ObservableObject {
     let autoResumeLastPlaybackKey = "beans.playback.autoResumeLast"
     let defaults = UserDefaults.standard
     let persistenceQueue = DispatchQueue(label: "com.beans.player.persistence", qos: .utility)
+    var currentPersistedStateID: String?
     var didAttemptAutoResume = false
 
     struct PersistedPlaybackState: Codable {
+        let stateID: String?
         let queue: [Song]
         let currentIndex: Int
         let progress: Double
@@ -173,8 +185,9 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     deinit {
-        loadTask?.cancel()
+        cancelPendingPlaybackWorkItems()
         removeCurrentObservers()
+        removeRemoteCommands()
         stopSleepTimer()
         if let equalizerSettingsObserver {
             NotificationCenter.default.removeObserver(equalizerSettingsObserver)
@@ -183,6 +196,36 @@ final class PlayerManager: NSObject, ObservableObject {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
+    }
+
+    func currentSeekGeneration() -> UInt64 {
+        seekGenerationLock.lock()
+        defer { seekGenerationLock.unlock() }
+        return _seekGeneration
+    }
+
+    @discardableResult
+    func advanceSeekGeneration() -> UInt64 {
+        seekGenerationLock.lock()
+        defer { seekGenerationLock.unlock() }
+        _seekGeneration &+= 1
+        return _seekGeneration
+    }
+
+    func cancelPendingPlaybackWorkItems() {
+        loadTask?.cancel()
+        loadTask = nil
+        failureAutoSkipWorkItem?.cancel()
+        failureAutoSkipWorkItem = nil
+        playbackStallWorkItem?.cancel()
+        playbackStallWorkItem = nil
+        playbackConfirmationWorkItem?.cancel()
+        playbackConfirmationWorkItem = nil
+        retryCDNWorkItem?.cancel()
+        retryCDNWorkItem = nil
+        retryOfficialTask?.cancel()
+        retryOfficialTask = nil
+        playbackRecoveryInFlightSongKey = nil
     }
 
     func syncHighlightState() {
@@ -260,10 +303,11 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func pausePlayback() {
+        wantsToPlay = false
+        wasPlayingBeforeInterruption = false
+        cancelPendingPlaybackWorkItems()
         syncLiveProgressFromPlayer()
         player?.pause()
-        playbackStallWorkItem?.cancel()
-        playbackStallWorkItem = nil
         isBuffering = false
         isPlaying = false
         savePersistedPlaybackState()

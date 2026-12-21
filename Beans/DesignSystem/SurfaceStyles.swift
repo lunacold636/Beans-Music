@@ -86,11 +86,12 @@ struct GlassIconButton: View {
     var size: CGFloat = 44
     var active = false
     var forceLiquid = false
+    var accessibilityLabel: String? = nil
     let action: () -> Void
 
     var body: some View {
         let _ = theme.accent
-        Button(action: action) {
+        let button = Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: size * 0.42, weight: .semibold))
                 .foregroundStyle(active ? Color.beansAmber : Color.primary)
@@ -106,6 +107,12 @@ struct GlassIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(GlassPressButtonStyle())
+
+        if let accessibilityLabel {
+            button.accessibilityLabel(accessibilityLabel)
+        } else {
+            button
+        }
     }
 }
 
@@ -177,5 +184,341 @@ struct GlassButton: View {
             .clipShape(Capsule())
         }
         .buttonStyle(GlassPressButtonStyle())
+    }
+}
+
+// MARK: - 歌单 / 本地歌曲 / 专辑 通用头部与播放/搜索组件
+
+/// 歌单类页面右上角圆形「播放全部」按钮：自动随播放器当前模式决定顺序或随机播放。
+struct PlayAllCircleButton: View {
+    @EnvironmentObject private var player: PlayerManager
+    @EnvironmentObject private var theme: ThemeStore
+    let songs: [Song]
+    var size: CGFloat = 44
+    var contextDescription: String = "歌单中的歌曲"
+    var afterPlay: (() -> Void)? = nil
+
+    var body: some View {
+        let _ = theme.accent
+        Button {
+            guard !songs.isEmpty else { return }
+            BeansHaptics.tap()
+            if player.playMode == .shuffle {
+                player.play(songs: songs.shuffled(), startAt: 0)
+            } else {
+                player.play(songs: songs, startAt: 0)
+            }
+            afterPlay?()
+        } label: {
+            Image(systemName: "play.fill")
+                .font(.system(size: size * 0.36, weight: .semibold))
+                .foregroundStyle(.white)
+                .offset(x: 1)
+                .frame(width: size, height: size)
+                .background {
+                    ZStack {
+                        BeansGlass(shape: Circle(), forceLiquid: true)
+                        Circle().fill(Color.beansAmber.opacity(songs.isEmpty ? 0.35 : 0.9))
+                    }
+                }
+                .clipShape(Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(GlassPressButtonStyle())
+        .disabled(songs.isEmpty)
+        .accessibilityLabel("播放全部")
+        .accessibilityHint(
+            player.playMode == .shuffle
+                ? "当前为随机播放模式，将随机播放\(contextDescription)"
+                : "按当前播放模式从头播放\(contextDescription)"
+        )
+    }
+}
+
+/// 歌单/本地/歌手页复用搜索框。
+struct CollectionSearchBar<Trailing: View>: View {
+    @EnvironmentObject private var theme: ThemeStore
+    let placeholder: String
+    @Binding var text: String
+    var isFocused: FocusState<Bool>.Binding
+    var onCollapse: (() -> Void)? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        let _ = theme.accent
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.beansComment)
+                TextField(placeholder, text: $text)
+                    .font(BeansFont.appFont(14))
+                    .autocorrectionDisabled()
+                    .focused(isFocused)
+                    .submitLabel(.search)
+                    .onSubmit { isFocused.wrappedValue = false }
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.beansComment)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空搜索词")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)) }
+
+            if let onCollapse {
+                Button {
+                    text = ""
+                    isFocused.wrappedValue = false
+                    onCollapse()
+                } label: {
+                    Text("取消")
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(Color.beansAmber)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if isFocused.wrappedValue {
+                Button {
+                    isFocused.wrappedValue = false
+                } label: {
+                    Text("完成")
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(Color.beansAmber)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
+            trailing()
+        }
+        .animation(.easeInOut(duration: 0.18), value: isFocused.wrappedValue)
+    }
+}
+
+extension CollectionSearchBar where Trailing == EmptyView {
+    init(
+        placeholder: String,
+        text: Binding<String>,
+        isFocused: FocusState<Bool>.Binding,
+        onCollapse: (() -> Void)? = nil
+    ) {
+        self.init(
+            placeholder: placeholder,
+            text: text,
+            isFocused: isFocused,
+            onCollapse: onCollapse,
+            trailing: { EmptyView() }
+        )
+    }
+}
+
+/// 歌单 / 本地歌曲 / 专辑通用顶部信息卡片：
+/// 固定高度布局（左侧封面、中间标题/副标题/统计、右侧「播放全部」），不包含会引发布局跳动的折叠搜索框。
+struct CollectionHeaderCard<Cover: View, Actions: View>: View {
+    @EnvironmentObject private var theme: ThemeStore
+    let title: String
+    var subtitle: String? = nil
+    let metaText: String
+    let songs: [Song]
+    var playContextDescription: String = "歌单中的歌曲"
+    var showsPlayButton: Bool = true
+    @ViewBuilder var cover: () -> Cover
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        let _ = theme.accent
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
+                cover()
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title)
+                        .font(BeansFont.appFont(18, .bold))
+                        .foregroundStyle(Color.beansLabel)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(BeansFont.appFont(12))
+                            .foregroundStyle(Color.beansComment)
+                            .lineLimit(1)
+                    }
+                    Text(metaText)
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                if showsPlayButton {
+                    PlayAllCircleButton(
+                        songs: songs,
+                        size: 44,
+                        contextDescription: playContextDescription
+                    )
+                }
+            }
+
+            actions()
+        }
+        .padding(14)
+        .background { BeansSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous)) }
+    }
+}
+
+extension CollectionHeaderCard where Actions == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        metaText: String,
+        songs: [Song],
+        playContextDescription: String = "歌单中的歌曲",
+        showsPlayButton: Bool = true,
+        @ViewBuilder cover: @escaping () -> Cover
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            metaText: metaText,
+            songs: songs,
+            playContextDescription: playContextDescription,
+            showsPlayButton: showsPlayButton,
+            cover: cover,
+            actions: { EmptyView() }
+        )
+    }
+}
+
+/// 导航栏右上角搜索开关按钮（供歌单 / 本地歌曲 / 专辑页共用）。
+struct CollectionSearchToolbarButton: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Binding var isPresented: Bool
+    @Binding var searchText: String
+
+    private var isActive: Bool {
+        isPresented || !searchText.isEmpty
+    }
+
+    var body: some View {
+        let _ = theme.accent
+        Button {
+            BeansHaptics.tap()
+            if isActive && !searchText.isEmpty {
+                isPresented = true
+            } else {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    isPresented.toggle()
+                }
+            }
+        } label: {
+            Image(systemName: isActive ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                .foregroundStyle(Color.beansAmber)
+        }
+        .accessibilityLabel(isActive ? "收起搜索" : "搜索歌曲")
+    }
+}
+
+/// 挂载在 `List` 外部的顶部纯覆盖悬浮搜索条（通过 `overlay` 悬浮于列表之上，不推开列表、不改动任何 cell 高度）。
+private struct CollectionSearchBarInsetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var text: String
+    let placeholder: String
+    @FocusState private var isFocused: Bool
+    @State private var focusTask: Task<Void, Never>?
+
+    private var isVisible: Bool {
+        isPresented || !text.isEmpty
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if isVisible {
+                        VStack(spacing: 0) {
+                            CollectionSearchBar(
+                                placeholder: placeholder,
+                                text: $text,
+                                isFocused: $isFocused,
+                                onCollapse: {
+                                    focusTask?.cancel()
+                                    focusTask = nil
+                                    isFocused = false
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                        isPresented = false
+                                    }
+                                }
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            Divider().opacity(0.35)
+                        }
+                        .background(.ultraThinMaterial)
+                        .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(10)
+                    }
+                }
+                .animation(.spring(response: 0.28, dampingFraction: 0.88), value: isVisible)
+            }
+            .onChange(of: isPresented) { presented in
+                focusTask?.cancel()
+                if presented {
+                    focusTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 90_000_000)
+                        guard !Task.isCancelled, isPresented else { return }
+                        isFocused = true
+                    }
+                } else {
+                    isFocused = false
+                }
+            }
+            .onDisappear {
+                focusTask?.cancel()
+                focusTask = nil
+            }
+    }
+}
+
+extension View {
+    /// 在 `List` 外顶部挂载纯覆盖悬浮搜索条，零列表位移与挤压。
+    func beansCollectionSearchBar(
+        isPresented: Binding<Bool>,
+        text: Binding<String>,
+        placeholder: String
+    ) -> some View {
+        modifier(
+            CollectionSearchBarInsetModifier(
+                isPresented: isPresented,
+                text: text,
+                placeholder: placeholder
+            )
+        )
+    }
+
+    /// 统一歌单/本地歌曲/专辑头部卡片在 `List` 中的行内边距，消除顶部/底部多余留空。
+    func beansCollectionHeaderRowInsets() -> some View {
+        listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    /// 统一歌单/本地歌曲/专辑歌曲行在 `List` 中的行内边距。
+    func beansCollectionSongRowInsets() -> some View {
+        listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 }

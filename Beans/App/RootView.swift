@@ -27,13 +27,12 @@ enum RootTab: String, CaseIterable, Identifiable {
 struct RootView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var favorites: FavoritesStore
 
     @State private var selection: RootTab = .discover
     @State private var showPlayer = false
     @Namespace private var nowPlayingTransition
     /// 底栏是否显示文字（关闭后只显示图标）
-    @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
+    @AppStorage(AppSettings.Key.tabLabelsVisible) private var tabLabelsVisible = true
 
     private var usesSystemPlayerDismissal: Bool {
         if #available(iOS 18.0, *) { return true }
@@ -78,8 +77,6 @@ struct RootView: View {
                 playerPresentation
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.86), value: player.currentSong?.id)
-        .animation(.easeInOut(duration: 0.22), value: selection)
         .overlay(alignment: .bottom) {
             ToastView(
                 center: ToastCenter.shared,
@@ -119,6 +116,8 @@ struct RootView: View {
                 }
             }
         }
+        .animation(.spring(response: 0.4, dampingFraction: 0.86), value: player.currentSong?.identityKey)
+        .animation(.easeInOut(duration: 0.22), value: selection)
     }
 
     @ViewBuilder
@@ -129,7 +128,7 @@ struct RootView: View {
         ) {
             PlayerView(isPresented: $showPlayer)
                 .environmentObject(theme)
-                .environmentObject(favorites)
+                .environmentObject(FavoritesStore.shared)
                 .environmentObject(player)
                 .environmentObject(player.highlightState)
                 .environmentObject(player.clock)
@@ -140,8 +139,8 @@ private enum BeansNowPlayingPresentationMetrics {
     static let indicatorTopSpacing: CGFloat = 6
     static let indicatorWidth: CGFloat = 52
     static let indicatorHeight: CGFloat = 5
-    static let indicatorHitWidth: CGFloat = 180
-    static let indicatorHitHeight: CGFloat = 82
+    static let indicatorHitWidth: CGFloat = 100
+    static let indicatorHitHeight: CGFloat = 28
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
     static let dismissAnimation = Animation.spring(
@@ -183,9 +182,8 @@ struct BeansNowPlayingPresentation<Content: View>: View {
         .onAppear { dragOffset = 0 }
     }
 
-    @ViewBuilder
     private func dragIndicator(safeAreaTop: CGFloat) -> some View {
-        let surface = ZStack(alignment: .top) {
+        ZStack(alignment: .top) {
             Color.clear
             Capsule()
                 // Keep the indicator's hit area and gesture, but hide the visual
@@ -203,15 +201,8 @@ struct BeansNowPlayingPresentation<Content: View>: View {
         )
         .contentShape(Rectangle())
         .accessibilityLabel("下拉关闭播放页")
-
-        if usesSystemInteractiveDismissal {
-            surface
-                .padding(.top, safeAreaTop)
-        } else {
-            surface
-                .padding(.top, safeAreaTop)
-                .gesture(dismissGesture)
-        }
+        .padding(.top, safeAreaTop)
+        .gesture(dismissGesture)
     }
 
     private var dismissGesture: some Gesture {

@@ -12,10 +12,25 @@ struct LibraryView: View {
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var downloadedSongs = DownloadedSongsStore.shared
 
-    @State private var showHistory = false
-    @State private var showSectionSort = false
-    @State private var showSyncedPlaylistSort = false
-    @State private var showSettings = false
+    private enum ActiveSheet: Identifiable {
+        case history
+        case sectionSort
+        case syncedPlaylistSort
+        case settings
+        case songContext(SongContextSheet)
+
+        var id: String {
+            switch self {
+            case .history: return "history"
+            case .sectionSort: return "sectionSort"
+            case .syncedPlaylistSort: return "syncedPlaylistSort"
+            case .settings: return "settings"
+            case .songContext(let sheet): return "song-\(sheet.id)"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
     @State private var libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
     @State private var navigationPath: [LibraryRoute] = []
     @State private var showCreatePlaylist = false
@@ -23,7 +38,6 @@ struct LibraryView: View {
     @State private var pendingActionPlaylist: Playlist?
     @State private var showPlaylistActionConfirm = false
     @State private var playlistActionInFlight = false
-    @State private var activeContextSheet: SongContextSheet?
     @State private var qqPlaylists: [Playlist] = []
     @State private var qqLoading = false
     @State private var qqSavedAt = Date.distantPast
@@ -114,33 +128,43 @@ struct LibraryView: View {
                 Task { await loadQQPlaylists(force: true) }
             }
             .beansHideSystemTabBar()
-            .beansSongContextSheet($activeContextSheet)
-            .sheet(isPresented: $showHistory) {
-                HistoryView()
-                    .environmentObject(player)
-                    .environmentObject(player.highlightState)
+            .environment(\.beansSongContextAction) { action in
+                activeSheet = .songContext(action)
+            }
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .history:
+                    HistoryView()
+                        .environmentObject(player)
+                        .environmentObject(player.highlightState)
+                        .environmentObject(theme)
+                case .sectionSort:
+                    SectionOrderSheet(
+                        title: "音乐库板块排序",
+                        sections: SectionOrderStore.libraryDefaults,
+                        order: $libraryOrder
+                    )
                     .environmentObject(theme)
-            }
-            .sheet(isPresented: $showSectionSort) {
-                SectionOrderSheet(
-                    title: "音乐库板块排序",
-                    sections: SectionOrderStore.libraryDefaults,
-                    order: $libraryOrder
-                )
-                .environmentObject(theme)
-                .onDisappear { SectionOrderStore.save(SectionOrderStore.libraryKey, libraryOrder) }
-            }
-            .sheet(isPresented: $showSyncedPlaylistSort) {
-                SyncedPlaylistOrderSheet(
-                    title: "QQ 音乐歌单排序",
-                    source: .qq,
-                    playlists: syncedPlaylistBinding
-                )
-                .environmentObject(theme)
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView()
+                    .onDisappear { SectionOrderStore.save(SectionOrderStore.libraryKey, libraryOrder) }
+                case .syncedPlaylistSort:
+                    SyncedPlaylistOrderSheet(
+                        title: "QQ 音乐歌单排序",
+                        playlists: syncedPlaylistBinding
+                    )
                     .environmentObject(theme)
+                case .settings:
+                    SettingsView()
+                        .environmentObject(theme)
+                case .songContext(let context):
+                    switch context {
+                    case .info(let song):
+                        SongInfoSheet(song: song)
+                            .environmentObject(theme)
+                    case .addToPlaylist(let song):
+                        AddToPlaylistSheet(song: song)
+                            .environmentObject(theme)
+                    }
+                }
             }
             .alert("新建 QQ 云端歌单", isPresented: $showCreatePlaylist) {
                 TextField("歌单名称", text: $newPlaylistName)
@@ -181,6 +205,7 @@ struct LibraryView: View {
         case .localSongs:
             LocalSongsView()
                 .environmentObject(player)
+                .environmentObject(player.highlightState)
                 .environmentObject(theme)
         }
     }
@@ -255,17 +280,17 @@ struct LibraryView: View {
                     .font(BeansFont.appFont(34, .bold))
                     .foregroundStyle(Color.beansLabel)
                 Spacer(minLength: 12)
-                GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: true) {
+                GlassIconButton(systemName: "arrow.up.arrow.down", forceLiquid: true, accessibilityLabel: "板块排序") {
                     BeansHaptics.tap()
-                    showSectionSort = true
+                    activeSheet = .sectionSort
                 }
-                GlassIconButton(systemName: "list.number", forceLiquid: true) {
+                GlassIconButton(systemName: "list.number", forceLiquid: true, accessibilityLabel: "歌单排序") {
                     BeansHaptics.tap()
-                    showSyncedPlaylistSort = true
+                    activeSheet = .syncedPlaylistSort
                 }
-                GlassIconButton(systemName: "gearshape", forceLiquid: true) {
+                GlassIconButton(systemName: "gearshape", forceLiquid: true, accessibilityLabel: "设置") {
                     BeansHaptics.tap()
-                    showSettings = true
+                    activeSheet = .settings
                 }
             }
         }
@@ -275,14 +300,14 @@ struct LibraryView: View {
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: "最近播放", trailing: "查看全部") {
-                showHistory = true
+                activeSheet = .history
             }
             if player.history.isEmpty {
                 EmptyStateView(icon: "clock.arrow.circlepath", text: "暂无播放记录")
             } else {
                 VStack(spacing: 0) {
                     let recentHistory = Array(player.history.prefix(5))
-                    ForEach(Array(recentHistory.enumerated()), id: \.element.identityKey) { index, song in
+                    ForEach(Array(recentHistory.enumerated()), id: \.offset) { index, song in
                         SongCell(
                             song: song,
                             suppressNativeCleanRowGlass: true,

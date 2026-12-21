@@ -88,14 +88,16 @@ extension PlayerManager {
             loadCurrent(resumeAt: progress)
             return
         }
-        if isPlaying || player.timeControlStatus != .paused {
+        if isPlaying || player.timeControlStatus != .paused || wantsToPlay {
+            wantsToPlay = false
+            wasPlayingBeforeInterruption = false
+            cancelPendingPlaybackWorkItems()
             syncLiveProgressFromPlayer()
             player.pause()
-            playbackStallWorkItem?.cancel()
-            playbackStallWorkItem = nil
             isBuffering = false
             isPlaying = false
         } else {
+            wantsToPlay = true
             if !sessionConfigured {
                 configureAudioSession()
             }
@@ -134,8 +136,10 @@ extension PlayerManager {
     }
 
     func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
         let effectiveDuration = max(duration, currentSong?.duration ?? 0)
         let clamped = max(0, min(seconds, effectiveDuration))
+        let seekGen = advanceSeekGeneration()
         progress = clamped
         guard let player else {
             updateNowPlaying()
@@ -150,7 +154,10 @@ extension PlayerManager {
         ) { [weak self, weak player] finished in
             guard let self, let player, finished else { return }
             self.performOnMain { [weak self, weak player] in
-                guard let self, let player, self.player === player else { return }
+                guard let self,
+                      let player,
+                      self.player === player,
+                      self.currentSeekGeneration() == seekGen else { return }
                 let actual = player.currentTime().seconds
                 if actual.isFinite, abs(actual - self.progress) > 0.25 {
                     self.progress = actual

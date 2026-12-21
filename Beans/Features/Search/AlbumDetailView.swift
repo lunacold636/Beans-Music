@@ -10,9 +10,23 @@ struct AlbumDetailView: View {
     @State private var tracks: [Song] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var searchText = ""
+    @State private var isSearchExpanded = false
     @State private var activeContextSheet: SongContextSheet?
 
+    private var displayedTracks: [Song] {
+        let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return tracks }
+        return tracks.filter { song in
+            song.name.lowercased().contains(kw)
+                || song.artists.lowercased().contains(kw)
+                || song.album.lowercased().contains(kw)
+        }
+    }
+
     var body: some View {
+        let songs = displayedTracks
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationStack {
             ZStack {
                 GlassBackdrop()
@@ -22,49 +36,54 @@ struct AlbumDetailView: View {
                     ErrorStateView(message: errorMessage) { Task { await load() } }
                 } else {
                     List {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 14) {
-                                CoverImage(url: album.coverURL, size: 92, cornerRadius: 16)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(album.name)
-                                        .font(BeansFont.appFont(19, .bold))
-                                        .foregroundStyle(Color.beansLabel)
-                                        .lineLimit(2)
-                                    Text(album.artistName.isEmpty ? "未知歌手" : album.artistName)
-                                        .font(BeansFont.appFont(13))
-                                        .foregroundStyle(Color.beansComment)
-                                    Text(beansSongCountText(tracks.count))
-                                        .font(BeansFont.appFont(12))
-                                        .foregroundStyle(Color.beansComment)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            if !tracks.isEmpty {
-                                GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
-                                    player.play(songs: tracks, startAt: 0)
-                                }
-                            }
+                        CollectionHeaderCard(
+                            title: album.name,
+                            subtitle: album.artistName.isEmpty ? "未知歌手" : album.artistName,
+                            metaText: trimmed.isEmpty
+                                ? beansSongCountText(tracks.count)
+                                : "筛选出 \(songs.count) / \(tracks.count) 首",
+                            songs: songs,
+                            playContextDescription: "专辑中的歌曲",
+                            showsPlayButton: !tracks.isEmpty
+                        ) {
+                            CoverImage(url: album.coverURL, size: 92, cornerRadius: 18)
                         }
-                        .padding(.vertical, 10)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .beansCollectionHeaderRowInsets()
 
-                        ForEach(Array(tracks.enumerated()), id: \.element.identityKey) { index, song in
-                            SongCell(song: song, glassRow: true, playbackContext: tracks, playbackIndex: index) {
-                                player.play(songs: tracks, startAt: index)
+                        if !tracks.isEmpty && songs.isEmpty {
+                            EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的专辑歌曲")
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        } else {
+                            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
+                                SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
+                                    player.play(songs: songs, startAt: index)
+                                }
+                                .beansCollectionSongRowInsets()
                             }
-                            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
                         }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
             .navigationTitle(album.name)
             .navigationBarTitleDisplayMode(.inline)
+            .beansCollectionSearchBar(
+                isPresented: $isSearchExpanded,
+                text: $searchText,
+                placeholder: "搜索专辑内歌曲"
+            )
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !tracks.isEmpty {
+                        CollectionSearchToolbarButton(
+                            isPresented: $isSearchExpanded,
+                            searchText: $searchText
+                        )
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
@@ -102,18 +121,33 @@ struct AlbumDetailView: View {
             errorMessage = nil
         }
         var result: [Song] = []
-        if let mid = resolvedAlbumMid,
-           let official = try? await QQMusicAPI.shared.albumSongs(albumMid: mid, limit: 100),
-           !official.isEmpty {
-            result = official
+        var firstError: String?
+        if let mid = resolvedAlbumMid {
+            do {
+                let official = try await QQMusicAPI.shared.albumSongs(albumMid: mid, limit: 100)
+                if !official.isEmpty {
+                    result = official
+                }
+            } catch {
+                guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
+                firstError = error.localizedDescription
+            }
         }
         if result.isEmpty {
-            result = await searchFallbackSongs(
+            let fallbackOutcome = await searchFallbackSongs(
                 queries: [albumSearchQuery, album.name],
                 search: { query in
-                    (try? await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100)) ?? []
+                    do {
+                        return .success(try await QQMusicAPI.shared.searchSongs(keyword: query, limit: 100))
+                    } catch {
+                        return .failure(error)
+                    }
                 }
             )
+            result = fallbackOutcome.songs
+            if firstError == nil {
+                firstError = fallbackOutcome.errorMessage
+            }
         }
         guard !Task.isCancelled else { return }
         if !result.isEmpty {
@@ -125,7 +159,9 @@ struct AlbumDetailView: View {
                 tracks = result
                 errorMessage = nil
             } else if tracks.isEmpty {
-                errorMessage = "未找到专辑歌曲"
+                errorMessage = firstError ?? "未找到专辑歌曲"
+            } else if let firstError {
+                ToastCenter.shared.show(firstError)
             }
             isLoading = false
         }
@@ -136,20 +172,42 @@ struct AlbumDetailView: View {
         return artist.isEmpty ? album.name : "\(artist) \(album.name)"
     }
 
-    private func searchFallbackSongs(queries: [String], search: (String) async -> [Song]) async -> [Song] {
-        guard !normalizedArtist(album.artistName).isEmpty else { return [] }
+    private func searchFallbackSongs(
+        queries: [String],
+        search: (String) async -> Result<[Song], Error>
+    ) async -> (songs: [Song], errorMessage: String?) {
+        guard !normalizedArtist(album.artistName).isEmpty else { return ([], nil) }
         var tried = Set<String>()
+        var lastError: String?
         for query in queries {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, tried.insert(trimmed).inserted else { continue }
-            let songs = await search(trimmed)
-            let matches = songs.filter(albumSongMatches)
-            if !matches.isEmpty {
-                var seen = Set<String>()
-                return matches.filter { seen.insert($0.identityKey).inserted }
+            switch await search(trimmed) {
+            case .success(let songs):
+                let matches = songs.filter(albumSongMatches)
+                if !matches.isEmpty {
+                    var seen = Set<String>()
+                    return (matches.filter { seen.insert($0.identityKey).inserted }, nil)
+                }
+            case .failure(let error):
+                if (error as? URLError)?.code != .cancelled {
+                    lastError = error.localizedDescription
+                }
             }
         }
-        return []
+        return ([], lastError)
+    }
+
+    private static let parenRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"[（(].*?[）)]"#)
+
+    private static func stripParenthetical(_ value: String) -> String {
+        let base = value
+            .lowercased()
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+        guard let regex = parenRegex else { return base }
+        let range = NSRange(base.startIndex..., in: base)
+        return regex.stringByReplacingMatches(in: base, range: range, withTemplate: "")
     }
 
     private func albumSongMatches(_ song: Song) -> Bool {
@@ -158,11 +216,7 @@ struct AlbumDetailView: View {
     }
 
     private func normalizedArtist(_ value: String) -> String {
-        value
-            .lowercased()
-            .replacingOccurrences(of: "（", with: "(")
-            .replacingOccurrences(of: "）", with: ")")
-            .replacingOccurrences(of: #"[（(].*?[）)]"#, with: "", options: .regularExpression)
+        Self.stripParenthetical(value)
             .filter { !$0.isWhitespace && !$0.isPunctuation }
     }
 
@@ -189,11 +243,7 @@ struct AlbumDetailView: View {
 
     private func albumNamesMatch(_ lhs: String, _ rhs: String) -> Bool {
         func normalized(_ value: String) -> String {
-            value
-                .lowercased()
-                .replacingOccurrences(of: "（", with: "(")
-                .replacingOccurrences(of: "）", with: ")")
-                .replacingOccurrences(of: "[（(].*?[）)]", with: "", options: .regularExpression)
+            Self.stripParenthetical(value)
                 .filter { !$0.isWhitespace && $0 != "-" && $0 != "·" }
         }
         let a = normalized(lhs)

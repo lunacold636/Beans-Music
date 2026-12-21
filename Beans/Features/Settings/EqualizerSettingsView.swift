@@ -6,6 +6,7 @@ struct EqualizerSettingsView: View {
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @State private var newPresetName = ""
     @State private var showPresetNamePrompt = false
+    @State private var presetPendingDelete: BeansEqualizerCustomPreset?
 
     private var enabledBinding: Binding<Bool> {
         Binding(
@@ -69,6 +70,9 @@ struct EqualizerSettingsView: View {
                 Button("保存") {
                     if equalizer.saveCustomPreset(name: newPresetName) {
                         BeansHaptics.select()
+                        ToastCenter.shared.show("已保存预设")
+                    } else {
+                        ToastCenter.shared.show("预设名称不能为空")
                     }
                     newPresetName = ""
                 }
@@ -77,6 +81,25 @@ struct EqualizerSettingsView: View {
                 }
             } message: {
                 Text("保存当前频段和前级增益，之后可以一键恢复。")
+            }
+            .confirmationDialog(
+                "确定删除预设「\(presetPendingDelete?.name ?? "")」吗？",
+                isPresented: Binding(
+                    get: { presetPendingDelete != nil },
+                    set: { if !$0 { presetPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let target = presetPendingDelete {
+                        equalizer.deleteCustomPreset(target)
+                        BeansHaptics.tap()
+                    }
+                    presetPendingDelete = nil
+                }
+                Button("取消", role: .cancel) {
+                    presetPendingDelete = nil
+                }
             }
         }
     }
@@ -216,14 +239,16 @@ struct EqualizerSettingsView: View {
                             }
                             .buttonStyle(.plain)
                             Button {
-                                equalizer.deleteCustomPreset(preset)
+                                presetPendingDelete = preset
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Color.beansComment)
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: 44, height: 32)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("删除预设\(preset.name)")
                         }
                     }
                 }

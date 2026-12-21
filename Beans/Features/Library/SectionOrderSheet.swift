@@ -26,16 +26,11 @@ struct SectionOrderSheet: View {
             List {
                 Section("页面板块") {
                     ForEach(order, id: \.self) { name in
-                        HStack(spacing: 12) {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.beansComment.opacity(0.55))
-                            Text(name)
-                                .font(BeansFont.appFont(15))
-                                .foregroundStyle(Color.beansLabel)
-                        }
-                        .padding(.vertical, 4)
-                        .listRowBackground(Color.clear)
+                        Text(name)
+                            .font(BeansFont.appFont(15))
+                            .foregroundStyle(Color.beansLabel)
+                            .padding(.vertical, 4)
+                            .listRowBackground(Color.clear)
                     }
                     .onMove { from, to in
                         withAnimation(.default) {

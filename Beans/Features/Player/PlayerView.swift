@@ -333,10 +333,10 @@ struct PlayerSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     private let onDismiss: (() -> Void)?
 
-    @AppStorage("beans.playback.autoSkipOnFailure") private var autoSkipOnFailure = true
-    @AppStorage("beans.audio.mixothers.v1") private var mixesWithOthers = false
-    @AppStorage("beans.lyricTranslation") private var lyricTranslation = true
-    @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
+    @AppStorage(AppSettings.Key.autoSkipOnFailure) private var autoSkipOnFailure = true
+    @AppStorage(AppSettings.Key.mixesWithOthers) private var mixesWithOthers = false
+    @AppStorage(AppSettings.Key.lyricTranslation) private var lyricTranslation = true
+    @AppStorage(AppSettings.Key.lyricOffset) private var lyricOffset = 0.0
 
     private let rateOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 

@@ -35,8 +35,11 @@ struct QQLoginSheet: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 22))
                             .foregroundStyle(Color.beansComment)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(GlassPressButtonStyle(scale: 0.9))
+                    .accessibilityLabel("关闭")
                 }
                 .padding(.horizontal, 24)
 
@@ -262,12 +265,42 @@ private struct SecurityCaptchaSheet: View {
     let onDismissComplete: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = true
+    @State private var loadError: String?
+    @State private var reloadToken = 0
 
     var body: some View {
         NavigationStack {
             ZStack {
-                CaptchaWebView(url: url, isLoading: $isLoading)
-                if isLoading {
+                CaptchaWebView(
+                    url: url,
+                    isLoading: $isLoading,
+                    loadError: $loadError,
+                    reloadToken: reloadToken
+                )
+                if let loadError {
+                    VStack(spacing: 12) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(Color.beansComment)
+                        Text(loadError)
+                            .font(BeansFont.appFont(13))
+                            .foregroundStyle(Color.beansComment)
+                            .multilineTextAlignment(.center)
+                        Button("重试") {
+                            self.loadError = nil
+                            self.isLoading = true
+                            self.reloadToken += 1
+                        }
+                        .font(BeansFont.appFont(14, .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.beansAmber))
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(UIColor.systemBackground))
+                } else if isLoading {
                     ProgressView("正在加载安全验证…")
                         .padding(16)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -276,11 +309,17 @@ private struct SecurityCaptchaSheet: View {
             .navigationTitle("安全验证")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
                         onDismissComplete()
                         dismiss()
                     }
+                    .disabled(loadError != nil || isLoading)
                 }
             }
         }
@@ -290,9 +329,11 @@ private struct SecurityCaptchaSheet: View {
 private struct CaptchaWebView: UIViewRepresentable {
     let url: URL
     @Binding var isLoading: Bool
+    @Binding var loadError: String?
+    let reloadToken: Int
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLoading: $isLoading)
+        Coordinator(isLoading: $isLoading, loadError: $loadError)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -300,17 +341,34 @@ private struct CaptchaWebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        context.coordinator.lastReloadToken = reloadToken
         webView.load(URLRequest(url: url))
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.lastReloadToken = reloadToken
+            uiView.stopLoading()
+            uiView.load(URLRequest(url: url))
+        }
+    }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         @Binding var isLoading: Bool
+        @Binding var loadError: String?
+        var lastReloadToken = 0
 
-        init(isLoading: Binding<Bool>) {
+        init(isLoading: Binding<Bool>, loadError: Binding<String?>) {
             _isLoading = isLoading
+            _loadError = loadError
         }
 
         private static func isAllowedNavigationURL(_ url: URL) -> Bool {
@@ -337,16 +395,39 @@ private struct CaptchaWebView: UIViewRepresentable {
             decisionHandler(Self.isAllowedNavigationURL(targetURL) ? .allow : .cancel)
         }
 
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil,
+               let targetURL = navigationAction.request.url,
+               Self.isAllowedNavigationURL(targetURL) {
+                webView.load(URLRequest(url: targetURL))
+            }
+            return nil
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoading = false
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            isLoading = false
+            handleError(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleError(error)
+        }
+
+        private func handleError(_ error: Error) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                return
+            }
             isLoading = false
+            loadError = "安全验证页面加载失败：\(error.localizedDescription)"
         }
     }
 }

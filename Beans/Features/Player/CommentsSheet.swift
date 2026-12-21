@@ -166,18 +166,19 @@ struct CommentRow: View {
     var body: some View {
         let _ = theme.accent
         HStack(alignment: .top, spacing: 12) {
-            AsyncImage(url: comment.avatarURL) { phase in
-                if case .success(let image) = phase {
-                    image.resizable().scaledToFill()
+            Group {
+                if let url = comment.avatarURL {
+                    CoverImage(url: url, size: 36, cornerRadius: 18)
                 } else {
                     Image(systemName: "person.fill")
                         .font(.system(size: 14))
                         .foregroundStyle(Color.beansComment)
+                        .frame(width: 36, height: 36)
+                        .background(Color.beansGlassFill, in: Circle())
                 }
             }
             .frame(width: 36, height: 36)
             .clipShape(Circle())
-            .background(Color.beansGlassFill, in: Circle())
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {

@@ -41,8 +41,14 @@ extension QQMusicAPI {
                 "param": ["song_mid": mid],
             ],
         ]
-        guard let json = try? await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : ""),
-              let block = json["songinfo"] as? [String: Any],
+        let json: [String: Any]
+        do {
+            json = try await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "")
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { return 0 }
+            return 0
+        }
+        guard let block = json["songinfo"] as? [String: Any],
               let data = block["data"] as? [String: Any],
               let track = data["track_info"] as? [String: Any] else { return 0 }
         return Self.integerValue(track["id"])
@@ -52,6 +58,7 @@ extension QQMusicAPI {
     func createPlaylist(name: String) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
         guard qqAuth.hasCredentials else { return false }
+        try Task.checkCancellation()
         let payload: [String: Any] = [
             "comm": Self.writeComm(qqAuth: qqAuth),
             "req_1": [
@@ -60,18 +67,24 @@ extension QQMusicAPI {
                 "param": ["dirName": name],
             ],
         ]
-        if let json = try? await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent),
-           let req = json["req_1"] as? [String: Any],
-           Self.optionalInt(req["code"]) == 0,
-           let data = req["data"] as? [String: Any] {
-            let dirID = Self.optionalInt(data["dirId"]) ?? 0
-            let retCode = Self.optionalInt(data["retCode"])
-            if dirID > 0 || retCode == 0 {
-                BeansLogger.shared.log("QQ 云端新建歌单成功（musicu）：\(name) dirId=\(dirID)", level: .info)
-                return true
+        do {
+            let json = try await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent)
+            if let req = json["req_1"] as? [String: Any],
+               Self.optionalInt(req["code"]) == 0,
+               let data = req["data"] as? [String: Any] {
+                let dirID = Self.optionalInt(data["dirId"]) ?? 0
+                let retCode = Self.optionalInt(data["retCode"])
+                if retCode == 0 || (retCode == nil && dirID > 0) {
+                    BeansLogger.shared.log("QQ 云端新建歌单成功（musicu）：dirId=\(dirID)", level: .info)
+                    return true
+                }
             }
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            BeansLogger.shared.log("QQ 云端新建歌单 musicu 失败，尝试回退：\(error.localizedDescription)", level: .warn)
         }
 
+        try Task.checkCancellation()
         let gtk = qqAuth.gtk
         let json = try await postForm("https://c.y.qq.com/splcloud/fcgi-bin/create_playlist.fcg?g_tk=\(gtk)&format=json&inCharset=utf8&outCharset=utf-8", body: [
             "loginUin": qqAuth.rawUin,
@@ -94,19 +107,21 @@ extension QQMusicAPI {
         return code == 0
     }
 
-    /// 宽松提取接口 code（兼容 Int / String / "code":"0" 等形态）
+    /// 宽松提取接口 code（兼容 Int / NSNumber / String，过滤 CFBoolean）
     static func extractCode(_ json: [String: Any]) -> Int? {
-        if let n = json["code"] as? Int { return n }
-        if let s = json["code"] as? String, let n = Int(s) { return n }
-        if let n = json["ret"] as? Int { return n }
-        if let s = json["ret"] as? String, let n = Int(s) { return n }
-        return nil
+        optionalInt(json["code"]) ?? optionalInt(json["ret"])
+    }
+
+    static func isDefinitiveAuthError(code: Int?) -> Bool {
+        guard let code else { return false }
+        return code == 1000 || code == 1001 || code == 1004 || code == 20001 || code == 20002
     }
 
     /// 删除 QQ 云端自建歌单（需要真实 dirid；优先官方 musicu PlaylistBaseWrite.DelPlaylist，失败回退 JSON 版 fcg_fav_modsongdir）
     func deletePlaylist(dirid: Int) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
         guard qqAuth.hasCredentials, dirid > 0, dirid != 201 else { return false }
+        try Task.checkCancellation()
         let payload: [String: Any] = [
             "comm": Self.writeComm(qqAuth: qqAuth),
             "req_1": [
@@ -115,18 +130,24 @@ extension QQMusicAPI {
                 "param": ["dirId": dirid],
             ],
         ]
-        if let json = try? await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent),
-           let req = json["req_1"] as? [String: Any],
-           Self.optionalInt(req["code"]) == 0,
-           let data = req["data"] as? [String: Any] {
-            let deletedDirID = Self.optionalInt(data["dirId"]) ?? 0
-            let retCode = Self.optionalInt(data["retCode"])
-            if deletedDirID > 0 || retCode == 0 {
-                BeansLogger.shared.log("QQ 云端删除歌单成功（musicu）：dirid=\(dirid)", level: .info)
-                return true
+        do {
+            let json = try await musicu(payload, cookie: qqAuth.playlistCookieHeader, timeout: 15, userAgent: Self.androidWriteUserAgent)
+            if let req = json["req_1"] as? [String: Any],
+               Self.optionalInt(req["code"]) == 0,
+               let data = req["data"] as? [String: Any] {
+                let deletedDirID = Self.optionalInt(data["dirId"]) ?? 0
+                let retCode = Self.optionalInt(data["retCode"])
+                if retCode == 0 || (retCode == nil && deletedDirID > 0) {
+                    BeansLogger.shared.log("QQ 云端删除歌单成功（musicu）：dirid=\(dirid)", level: .info)
+                    return true
+                }
             }
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            BeansLogger.shared.log("QQ 云端删除歌单 musicu 失败，尝试回退：dirid=\(dirid) error=\(error.localizedDescription)", level: .warn)
         }
 
+        try Task.checkCancellation()
         let gtk = qqAuth.gtk
         let json = try await postForm("https://c.y.qq.com/splcloud/fcgi-bin/fcg_fav_modsongdir.fcg?g_tk=\(gtk)&format=json&inCharset=utf8&outCharset=utf-8", body: [
             "loginUin": qqAuth.rawUin,
@@ -154,11 +175,17 @@ extension QQMusicAPI {
     func setPlaylistCollected(dissid: Int, collected: Bool) async throws -> Bool {
         let qqAuth = QQMusicAuth.shared
         guard qqAuth.hasCredentials, dissid > 0 else { return false }
+        try Task.checkCancellation()
         var euin = qqAuth.encryptUin
         if euin.isEmpty {
-            _ = try? await favoriteSongs(limit: 1)
+            do {
+                _ = try await favoriteSongs(limit: 1)
+            } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            }
             euin = qqAuth.encryptUin
         }
+        try Task.checkCancellation()
         let targetUin = !euin.isEmpty ? euin : qqAuth.playlistUin
         let payload: [String: Any] = [
             "comm": Self.writeComm(qqAuth: qqAuth),
@@ -199,11 +226,13 @@ extension QQMusicAPI {
         guard qqAuth.hasCredentials, dirid > 0, !songs.isEmpty else { return false }
         var songInfos: [[String: Any]] = []
         for song in songs {
+            try Task.checkCancellation()
             let sid = await resolveNumericSongID(for: song, qqAuth: qqAuth)
             if sid > 0 {
                 songInfos.append(["songId": sid, "songType": 0])
             }
         }
+        try Task.checkCancellation()
         guard !songInfos.isEmpty else {
             BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲失败：未能解析歌曲数字 ID dirid=\(dirid)", level: .warn)
             return false
@@ -224,6 +253,7 @@ extension QQMusicAPI {
         ]
         var lastError: Error?
         for attempt in attempts {
+            try Task.checkCancellation()
             let payload: [String: Any] = [
                 "comm": attempt.comm,
                 "req_1": reqBody,
@@ -241,6 +271,7 @@ extension QQMusicAPI {
                 let msg = data?["msg"] as? String ?? ""
                 BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲失败（\(attempt.label)）dirid=\(dirid) code=\(reqCode.map(String.init) ?? "nil") retCode=\(retCode.map(String.init) ?? "nil") msg=\(msg)", level: .warn)
             } catch {
+                if Self.isCancellationError(error) || Task.isCancelled { throw error }
                 lastError = error
                 BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲异常（\(attempt.label)）dirid=\(dirid) error=\(error.localizedDescription)", level: .warn)
             }
@@ -253,7 +284,7 @@ extension QQMusicAPI {
     /// QQ“我的喜欢”歌曲列表。limit <= 0 表示持续分页直到接口没有更多歌曲。
     func favoriteSongs(limit: Int = 0) async throws -> [Song] {
         let qqAuth = QQMusicAuth.shared
-        let pageSize = 300
+        let pageSize = limit > 0 ? min(limit, 300) : 300
         let targetLimit = limit > 0 ? limit : Int.max
         let identities = qqAuth.playlistIdentityCandidates.map(Self.maskedIdentity).joined(separator: ",")
         BeansLogger.shared.log("QQ 我的喜欢加载开始 limit=\(limit <= 0 ? "无上限" : String(limit)) loggedIn=\(qqAuth.hasCredentials) identities=[\(identities)] playlistUin=\(Self.maskedIdentity(qqAuth.playlistUin)) gtk=已计算", level: .info)
@@ -595,7 +626,8 @@ extension QQMusicAPI {
         var lastError: Error?
 
         // QQ/微信登录都尝试旧接口；部分微信态账号必须显式带 wxuin 才会返回歌单。
-        for legacyUin in legacyUins {
+        var createdAuthFailures = 0
+        createdLoop: for legacyUin in legacyUins {
             try Task.checkCancellation()
             guard let createdURL = Self.buildURL(
                 "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss",
@@ -616,8 +648,17 @@ extension QQMusicAPI {
                     lastError = error
                     continue
                 }
+                let code = Self.optionalInt(created["code"])
+                if Self.isDefinitiveAuthError(code: code) {
+                    createdAuthFailures += 1
+                    if createdAuthFailures >= max(2, cookieCandidates.count) {
+                        BeansLogger.shared.log("QQ 创建歌单接口返回鉴权错误（code=\(code ?? -1)），终止后续重试", level: .warn)
+                        break createdLoop
+                    }
+                    continue
+                }
                 let data = created["data"] as? [String: Any] ?? created
-                if Self.optionalInt(created["code"]) == 0,
+                if code == 0,
                    (data["disslist"] != nil || created["disslist"] != nil) {
                     hadSuccessfulResponse = true
                 }
@@ -633,7 +674,8 @@ extension QQMusicAPI {
             if createdLoaded { break }
         }
 
-        for legacyUin in legacyUins {
+        var collectedAuthFailures = 0
+        collectedLoop: for legacyUin in legacyUins {
             try Task.checkCancellation()
             guard let collectURL = Self.buildURL(
                 "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg",
@@ -652,8 +694,17 @@ extension QQMusicAPI {
                     lastError = error
                     continue
                 }
+                let code = Self.optionalInt(collected["code"])
+                if Self.isDefinitiveAuthError(code: code) {
+                    collectedAuthFailures += 1
+                    if collectedAuthFailures >= max(2, cookieCandidates.count) {
+                        BeansLogger.shared.log("QQ 收藏歌单接口返回鉴权错误（code=\(code ?? -1)），终止后续重试", level: .warn)
+                        break collectedLoop
+                    }
+                    continue
+                }
                 let data = collected["data"] as? [String: Any] ?? collected
-                if Self.optionalInt(collected["code"]) == 0,
+                if code == 0,
                    (data["cdlist"] != nil || collected["cdlist"] != nil) {
                     hadSuccessfulResponse = true
                 }
@@ -678,7 +729,8 @@ extension QQMusicAPI {
             if loaded { continue }
             let kindForOrder: QQPlaylistKind = order == 2 ? .collected : (order == 3 ? .liked : .created)
             var foundForOrder = false
-            for officialUin in officialUins {
+            var orderAuthFailures = 0
+            orderLoop: for officialUin in officialUins {
                 try Task.checkCancellation()
                 let numericUin = Int(officialUin) ?? 0
                 let payload: [String: Any] = [
@@ -713,6 +765,15 @@ extension QQMusicAPI {
                     let topCode = Self.optionalInt(json["code"]) ?? 0
                     let req = json["req_1"] as? [String: Any]
                     let reqCode = Self.optionalInt(req?["code"])
+                    let effectiveCode = (topCode != 0) ? topCode : reqCode
+                    if Self.isDefinitiveAuthError(code: effectiveCode) {
+                        orderAuthFailures += 1
+                        if orderAuthFailures >= max(2, cookieCandidates.count) {
+                            BeansLogger.shared.log("QQ GetUserPlaylist 返回鉴权错误（order=\(order) code=\(effectiveCode ?? -1)），终止后续重试", level: .warn)
+                            break orderLoop
+                        }
+                        continue
+                    }
                     if topCode == 0, reqCode == nil || reqCode == 0, req?["data"] is [String: Any] {
                         hadSuccessfulResponse = true
                     }
@@ -723,7 +784,13 @@ extension QQMusicAPI {
                         break
                     }
                 }
-                if foundForOrder && order != 3 { break }
+                if order == 3 {
+                    let hasLiked = seen.contains(Self.qqLikedPlaylistID) ||
+                        playlists.contains(where: { $0.name == "我的喜欢" || $0.name == "我喜欢" })
+                    if hasLiked { break }
+                } else if foundForOrder {
+                    break
+                }
             }
         }
 
@@ -752,7 +819,7 @@ extension QQMusicAPI {
                 at: 0
             )
         }
-        BeansLogger.shared.log("QQ 歌单列表加载结束 count=\(playlists.count) likedPresent=\(playlists.contains { $0.id == Self.qqLikedPlaylistID }) names=\(playlists.map(\.name).joined(separator: " | "))", level: playlists.isEmpty ? .error : .info)
+        BeansLogger.shared.log("QQ 歌单列表加载结束 count=\(playlists.count) likedPresent=\(playlists.contains { $0.id == Self.qqLikedPlaylistID })", level: playlists.isEmpty ? .error : .info)
 
         playlists.sort { lhs, rhs in
             if lhs.qqKind.sortRank != rhs.qqKind.sortRank {
@@ -989,8 +1056,8 @@ extension QQMusicAPI {
             BeansLogger.shared.log("QQ 官网热门歌单未找到 INITIAL_DATA，尝试正则兜底", level: .warn)
         }
 
-        let pattern = #""imgurl"\s*:\s*"([^"]+)".*?"dissname"\s*:\s*"([^"]*)".*?"listennum"\s*:\s*([0-9]+).*?"dissid"\s*:\s*([0-9]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
+        let pattern = #""imgurl"\s*:\s*"([^"]+)"[^{}]*?"dissname"\s*:\s*"([^"]*)"[^{}]*?"listennum"\s*:\s*([0-9]+)[^{}]*?"dissid"\s*:\s*([0-9]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             throw BeansAPIError.decoding("QQ 官网热门歌单解析器初始化失败")
         }
         let range = NSRange(html.startIndex..<html.endIndex, in: html)
@@ -1014,6 +1081,7 @@ extension QQMusicAPI {
         }
         BeansLogger.shared.log("QQ 官网热门歌单加载完成 count=\(playlists.count) elapsed=\(Self.elapsed(startedAt))", level: playlists.isEmpty ? .warn : .info)
         if !playlists.isEmpty { return await enrichHotPlaylistCovers(playlists) }
+        try Task.checkCancellation()
         return try await recommendPlaylistsFallback(limit: limit)
     }
 
@@ -1022,7 +1090,11 @@ extension QQMusicAPI {
         let ids = playlists.map(\.id).map(String.init).joined(separator: ",")
         guard !ids.isEmpty else { return playlists }
         let url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=\(ids)&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
-        guard let json = try? await get(url, referer: "https://y.qq.com/") else {
+        let json: [String: Any]
+        do {
+            json = try await get(url, referer: "https://y.qq.com/")
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { return playlists }
             BeansLogger.shared.log("QQ 热门歌单封面补全请求失败，保留 SSR 封面", level: .warn)
             return playlists
         }
@@ -1047,6 +1119,7 @@ extension QQMusicAPI {
 
     /// QQ 推荐歌单 musicu 兜底接口
     func recommendPlaylistsFallback(limit: Int = 12) async throws -> [Playlist] {
+        let safeLimit = max(1, limit)
         let payload: [String: Any] = [
             "comm": ["ct": 24, "cv": 0],
             "req_1": [
@@ -1059,11 +1132,12 @@ extension QQMusicAPI {
         let list = nestedArray(json, path: ["req_1", "data", "v_playlist"])
         var playlists: [Playlist] = []
         for item in list {
-            guard let id = item["tid"] as? Int ?? (item["id"] as? Int) else { continue }
+            guard let id = Self.optionalInt(item["tid"]) ?? Self.optionalInt(item["id"]), id > 0 else { continue }
             let name = item["title"] as? String ?? ""
             let pic = Self.normalizedQQImageURL(item["cover"]) ?? Self.normalizedQQImageURL(item["pic_url"])
-            let songNum = item["songnum"] as? Int ?? 0
+            let songNum = Self.optionalInt(item["songnum"]) ?? 0
             playlists.append(Playlist(id: id, name: name, coverURL: pic, trackCount: songNum, source: .qq))
+            if playlists.count >= safeLimit { break }
         }
         return playlists
     }
@@ -1074,100 +1148,27 @@ extension QQMusicAPI {
     }
 
     func playlistSongs(listID: Int, preferredCookie: String?, limit: Int) async throws -> [Song] {
-        let targetLimit = limit > 0 ? limit : Int.max
-        let requestNum = limit > 0 ? limit : 300
-        BeansLogger.shared.log("QQ 歌单歌曲加载开始 listID=\(listID) limit=\(limit > 0 ? String(limit) : "无上限") preferredCookie=\(preferredCookie == nil ? "无" : "有")", level: .info)
-        if listID == Self.qqLikedPlaylistID {
-            return try await favoriteSongs(limit: limit)
-        }
-        let qqAuth = QQMusicAuth.shared
-        let cookie = preferredCookie ?? (qqAuth.hasCredentials ? qqAuth.playlistCookieHeader : "")
-        let loginUins = (qqAuth.hasCredentials ? qqAuth.playlistIdentityCandidates : ["0"])
-            .reduce(into: [String]()) { result, value in
-                if !result.contains(value) { result.append(value) }
-            }
-        var hadSuccessfulResponse = false
-        var lastError: Error?
-        for loginUin in loginUins {
-            try Task.checkCancellation()
-            guard let detailURL = Self.buildURL(
-                "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg",
-                queryItems: [
-                    ("type", "1"), ("json", "1"), ("utf8", "1"), ("onlysong", "0"), ("new_format", "1"),
-                    ("disstid", String(listID)), ("loginUin", loginUin), ("hostUin", "0"), ("format", "json"),
-                    ("inCharset", "utf8"), ("outCharset", "utf-8"), ("notice", "0"),
-                    ("platform", "yqq.json"), ("needNewCode", "0"),
-                ]
-            ) else { continue }
-            let detailJson: [String: Any]
-            do {
-                detailJson = try await get(detailURL, referer: "https://y.qq.com/n/yqq/playlist", cookie: cookie)
-            } catch {
-                if Self.isCancellationError(error) || Task.isCancelled { throw error }
-                lastError = error
-                continue
-            }
-            if Self.optionalInt(detailJson["code"]) == 0,
-               let cdlist = detailJson["cdlist"] as? [[String: Any]],
-               let songlist = cdlist.first?["songlist"] as? [[String: Any]] {
-                hadSuccessfulResponse = true
-                if !songlist.isEmpty {
-                    let songs = songlist.prefix(targetLimit).compactMap { item -> Song? in
-                        let raw = (item["track_info"] as? [String: Any]) ?? item
-                        return song(from: raw)
-                    }
-                    if !songs.isEmpty { return songs }
-                }
-            }
-        }
-        // 兜底：musicu GetPlaylistDetail
-        for loginUin in loginUins {
-            try Task.checkCancellation()
-            let payload: [String: Any] = [
-                "comm": ["ct": 24, "cv": 0, "uin": Int(loginUin) ?? 0, "g_tk": qqAuth.gtk, "platform": "yqq"],
-                "req_1": [
-                    "module": "music.playlist.PlayListDataServer",
-                    "method": "GetPlaylistDetail",
-                    "param": ["id": listID, "uin": Int(loginUin) ?? 0, "song_begin": 0, "song_num": requestNum]
-                ]
-            ]
-            let json: [String: Any]
-            do {
-                json = try await musicu(payload, cookie: cookie)
-            } catch {
-                if Self.isCancellationError(error) || Task.isCancelled { throw error }
-                lastError = error
-                continue
-            }
-            let req = json["req_1"] as? [String: Any]
-            let reqCode = Self.optionalInt(req?["code"])
-            if Self.optionalInt(json["code"]) == 0, reqCode == 0, req?["data"] is [String: Any] {
-                hadSuccessfulResponse = true
-            }
-            let list = nestedArray(json, path: ["req_1", "data", "songlist"])
-            let songs = list.prefix(targetLimit).compactMap { item -> Song? in
-                let raw = (item["track_info"] as? [String: Any]) ?? item
-                return song(from: raw)
-            }
-            if !songs.isEmpty { return songs }
-        }
-        try Task.checkCancellation()
-        if !hadSuccessfulResponse {
-            throw lastError ?? BeansAPIError.network
-        }
-        return []
+        try await fetchPlaylistSongs(listID: listID, preferredCookie: preferredCookie, limit: limit, paginate: false)
     }
 
     /// 加载 QQ 普通歌单的全部歌曲。单次优先不截断返回完整列表；若接口按 300 首分页，
     /// 则沿用第一页命中的通道与身份按 song_begin 持续翻页，直到不足一页或无新歌曲。
     func playlistSongsUnlimited(listID: Int) async throws -> [Song] {
-        if listID == Self.qqLikedPlaylistID {
-            return try await favoriteSongs(limit: 0)
-        }
+        try await fetchPlaylistSongs(listID: listID, preferredCookie: nil, limit: 0, paginate: true)
+    }
 
+    private func fetchPlaylistSongs(listID: Int, preferredCookie: String?, limit: Int, paginate: Bool) async throws -> [Song] {
+        if listID == Self.qqLikedPlaylistID {
+            return try await favoriteSongs(limit: paginate ? 0 : limit)
+        }
+        let targetLimit = (!paginate && limit > 0) ? limit : Int.max
         let pageSize = 300
+        let requestNum = (!paginate && limit > 0) ? min(limit, pageSize) : pageSize
+        if !paginate {
+            BeansLogger.shared.log("QQ 歌单歌曲加载开始 listID=\(listID) limit=\(limit > 0 ? String(limit) : "无上限") preferredCookie=\(preferredCookie == nil ? "无" : "有")", level: .info)
+        }
         let qqAuth = QQMusicAuth.shared
-        let cookie = qqAuth.hasCredentials ? qqAuth.playlistCookieHeader : ""
+        let cookie = preferredCookie ?? (qqAuth.hasCredentials ? qqAuth.playlistCookieHeader : "")
         let loginUins = (qqAuth.hasCredentials ? qqAuth.playlistIdentityCandidates : ["0"])
             .reduce(into: [String]()) { result, value in
                 if !result.contains(value) { result.append(value) }
@@ -1207,7 +1208,7 @@ extension QQMusicAPI {
                 if !songlist.isEmpty {
                     firstRawCount = songlist.count
                     matchedUin = loginUin
-                    let parsed = songlist.compactMap { item -> Song? in
+                    let parsed = songlist.prefix(targetLimit).compactMap { item -> Song? in
                         let raw = (item["track_info"] as? [String: Any]) ?? item
                         return song(from: raw)
                     }
@@ -1219,6 +1220,7 @@ extension QQMusicAPI {
             }
         }
 
+        // 兜底：musicu GetPlaylistDetail
         if songs.isEmpty {
             for loginUin in loginUins {
                 try Task.checkCancellation()
@@ -1227,7 +1229,7 @@ extension QQMusicAPI {
                     "req_1": [
                         "module": "music.playlist.PlayListDataServer",
                         "method": "GetPlaylistDetail",
-                        "param": ["id": listID, "uin": Int(loginUin) ?? 0, "song_begin": 0, "song_num": pageSize]
+                        "param": ["id": listID, "uin": Int(loginUin) ?? 0, "song_begin": 0, "song_num": requestNum]
                     ]
                 ]
                 let json: [String: Any]
@@ -1239,16 +1241,18 @@ extension QQMusicAPI {
                     continue
                 }
                 let req = json["req_1"] as? [String: Any]
+                let topCode = Self.optionalInt(json["code"])
                 let reqCode = Self.optionalInt(req?["code"])
-                if Self.optionalInt(json["code"]) == 0, reqCode == 0, req?["data"] is [String: Any] {
-                    hadSuccessfulResponse = true
+                guard (topCode == nil || topCode == 0), reqCode == 0, req?["data"] is [String: Any] else {
+                    continue
                 }
+                hadSuccessfulResponse = true
                 let list = nestedArray(json, path: ["req_1", "data", "songlist"])
                 guard !list.isEmpty else { continue }
                 firstRawCount = list.count
                 matchedUin = loginUin
                 usedMusicu = true
-                let parsed = list.compactMap { item -> Song? in
+                let parsed = list.prefix(targetLimit).compactMap { item -> Song? in
                     let raw = (item["track_info"] as? [String: Any]) ?? item
                     return song(from: raw)
                 }
@@ -1264,9 +1268,9 @@ extension QQMusicAPI {
             throw lastError ?? BeansAPIError.network
         }
 
-        // 若单次已返回超过 pageSize（例如 legacy 一次性返回全量）或不足一页，则无需翻页；
+        // 若不需要分页，或单次已返回超过 pageSize / 不足一页，则无需翻页；
         // 仅当刚好返回一整页（firstRawCount == pageSize）时继续按 raw 偏移分页。
-        guard firstRawCount == pageSize else { return songs }
+        guard paginate, firstRawCount == pageSize else { return songs }
 
         var begin = firstRawCount
         while true {

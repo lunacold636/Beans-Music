@@ -10,6 +10,7 @@ struct LogViewerSheet: View {
 
     @State private var filter: BeansLogLevel? = nil
     @State private var shareFile: ShareFileItem?
+    @State private var exportedTempURL: URL?
 
     var body: some View {
         let _ = theme.accent
@@ -48,6 +49,10 @@ struct LogViewerSheet: View {
                                 Task {
                                     let url = await BeansLogger.shared.exportLogURLAsync(filter: currentFilter)
                                     await MainActor.run {
+                                        if let old = exportedTempURL, old != url {
+                                            try? FileManager.default.removeItem(at: old)
+                                        }
+                                        exportedTempURL = url
                                         shareFile = ShareFileItem(url: url)
                                     }
                                 }
@@ -58,6 +63,7 @@ struct LogViewerSheet: View {
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel("导出或复制日志")
                 }
             }
         }
@@ -66,7 +72,12 @@ struct LogViewerSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .sheet(item: $shareFile) { item in
+        .sheet(item: $shareFile, onDismiss: {
+            if let url = exportedTempURL {
+                try? FileManager.default.removeItem(at: url)
+                exportedTempURL = nil
+            }
+        }) { item in
             ShareSheet(items: [item.url])
         }
     }

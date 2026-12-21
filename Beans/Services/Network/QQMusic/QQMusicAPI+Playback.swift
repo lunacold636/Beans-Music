@@ -19,27 +19,14 @@ extension QQMusicAPI {
         let attemptedBRs: [String]
     }
 
-    /// 通过 vkey 获取 QQ 音乐播放地址（对齐 wp_MusicApi：GET + data JSON + filename + CDN 分发）。
+    /// 通过 vkey 获取 QQ 音乐播放地址（对齐 wp_MusicApi：POST JSON body + filename + CDN 分发）。
     /// 优先请求当前官方音质；会员歌曲在目标档位不可用时，继续尝试兼容档位。
     func songURL(
         songmid: String,
         mediaMid: String? = nil,
         quality: BeansAudioQuality = .current
     ) async throws -> String? {
-        let qqAuth = QQMusicAuth.shared
-        let uin = qqAuth.hasCredentials ? qqAuth.uin : "0"
-        let loginKey = qqAuth.hasCredentials ? qqAuth.loginKey : ""
-        let guid = Self.deviceGuid
-        let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
-        let preferredBR = Self.qqBR(for: quality)
-        let fallbackBRs = Self.downwardBRChain(startingAt: preferredBR)
-        // 独家 VIP 曲库并不保证所有档位都存在；仅向下兼容降级，不反向升档。
-        for br in fallbackBRs {
-            if let url = try await vkeyURL(songmid: songmid, mediaMid: resolvedMediaMid, br: br, uin: uin, loginKey: loginKey, guid: guid, qqAuth: qqAuth) {
-                return url
-            }
-        }
-        return nil
+        try await songURLResult(songmid: songmid, mediaMid: mediaMid, quality: quality)?.url
     }
 
     /// 返回 QQ 实际命中的 BR，供播放器在 AVPlayer 真正失败时继续向下切换。
@@ -53,10 +40,12 @@ extension QQMusicAPI {
         let loginKey = qqAuth.hasCredentials ? qqAuth.loginKey : ""
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
+        try Task.checkCancellation()
         let preferredBR = Self.qqBR(for: quality)
         let fallbackBRs = Self.downwardBRChain(startingAt: preferredBR)
         var attemptedBRs: [String] = []
         for br in fallbackBRs {
+            try Task.checkCancellation()
             attemptedBRs.append(br)
             if let url = try await vkeyURL(
                 songmid: songmid,
@@ -99,8 +88,17 @@ extension QQMusicAPI {
                 "param": ["song_mid": songmid],
             ],
         ]
-        guard let json = try? await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : ""),
-              let block = json["songinfo"] as? [String: Any],
+        let json: [String: Any]
+        do {
+            json = try await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "")
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                return songmid
+            }
+            BeansLogger.shared.log("QQ 歌曲详情拉取失败，回退 songmid：\(error.localizedDescription)", level: .debug)
+            return songmid
+        }
+        guard let block = json["songinfo"] as? [String: Any],
               let data = block["data"] as? [String: Any],
               let track = data["track_info"] as? [String: Any],
               let file = track["file"] as? [String: Any],
@@ -151,6 +149,7 @@ extension QQMusicAPI {
             if Self.isCancellationError(error) || Task.isCancelled { throw error }
         }
 
+        try Task.checkCancellation()
         let param: [String: Any] = [
             "filename": filenames,
             "guid": guid,
@@ -181,19 +180,17 @@ extension QQMusicAPI {
                 "param": param,
             ],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let dataString = String(data: data, encoding: .utf8),
-              var comps = URLComponents(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else { return nil }
-        comps.queryItems = [
-            URLQueryItem(name: "format", value: "json"),
-            URLQueryItem(name: "data", value: dataString),
-        ]
-        guard let url = comps.url else { return nil }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg?format=json") else { return nil }
         var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0", forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
         request.setValue(qqAuth.hasCredentials ? qqAuth.cookieHeader : "uin=0; qqmusic_fromtag=66", forHTTPHeaderField: "Cookie")
+        request.httpBody = body
         let (responseData, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let json = parseJSON(responseData),
@@ -222,7 +219,8 @@ extension QQMusicAPI {
             module: "music.vkey.GetVkey",
             method: "UrlGetVkey",
             param: param,
-            timeout: 12
+            timeout: 12,
+            throwOnBusinessError: true
         )
         return try await resolvePlayableVkeyURL(from: reqData, br: br, qqAuth: qqAuth)
     }
@@ -237,8 +235,9 @@ extension QQMusicAPI {
         }
         let sips = reqData["sip"] as? [String] ?? []
         let cdnBases = Array(Self.qqCDNBases(from: sips).prefix(3))
+        let probeDeadline = Date().addingTimeInterval(8.0)
         var indeterminateCandidate: String?
-        for info in playableInfos.prefix(2) {
+        outerLoop: for info in playableInfos.prefix(2) {
             guard let purl = info["purl"] as? String, !purl.isEmpty else { continue }
             let candidateURLs: [String]
             let lowerPurl = purl.lowercased()
@@ -259,6 +258,11 @@ extension QQMusicAPI {
             }
             for candidate in candidateURLs {
                 try Task.checkCancellation()
+                if Date() >= probeDeadline {
+                    BeansLogger.shared.log("QQ CDN 预探测超出总时间预算，停止继续探测：音质=\(br)", level: .debug)
+                    indeterminateCandidate = indeterminateCandidate ?? candidate
+                    break outerLoop
+                }
                 guard let url = URL(string: candidate) else { continue }
                 switch try await probeAudioURL(url, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "") {
                 case .playable:
@@ -352,15 +356,35 @@ extension QQMusicAPI {
         return .playable
     }
 
-    /// 固定设备 GUID（持久化）：vkey 与 guid 强相关，随机 guid 会导致播放地址失效
+    /// 固定 9 位数字设备 GUID（Keychain 持久化，旧版 UserDefaults 自动迁移）。
+    /// 与 `BeansDeviceIdentity.guid`（32 位 hex，用于 Android comm 设备指纹）职责分离：
+    /// Web `vkey.GetVkeyServer` 及既有服务端会话绑定依赖 9 位纯数字格式，不可直接替换为 32 位 hex。
     static var deviceGuid: String {
-        let key = "beans.qqmusic.guid.v1"
-        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
-            return saved
+        if let cached = vkeyGuidLock.withLock({ cachedVkeyGuid }) {
+            return cached
         }
-        let guid = String(format: "%09d", Int.random(in: 100000000...999999999))
-        UserDefaults.standard.set(guid, forKey: key)
-        return guid
+        let service = "com.beans.qqmusic.device"
+        let account = "vkey.guid.v1"
+        let legacyKey = "beans.qqmusic.guid.v1"
+        let resolved: String
+        if let stored = BeansDeviceIdentity.readKeychainString(service: service, account: account),
+           !stored.isEmpty {
+            resolved = stored
+        } else if let legacy = UserDefaults.standard.string(forKey: legacyKey), !legacy.isEmpty {
+            if BeansDeviceIdentity.writeKeychainString(legacy, service: service, account: account) {
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+            }
+            resolved = legacy
+        } else {
+            let generated = String(format: "%09d", Int.random(in: 100000000...999999999))
+            _ = BeansDeviceIdentity.writeKeychainString(generated, service: service, account: account)
+            resolved = generated
+        }
+        return vkeyGuidLock.withLock {
+            if let existing = cachedVkeyGuid { return existing }
+            cachedVkeyGuid = resolved
+            return resolved
+        }
     }
 
     static func qqBR(for quality: BeansAudioQuality) -> String {
@@ -402,9 +426,10 @@ extension QQMusicAPI {
         for raw in sips + fallbacks {
             var base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !base.isEmpty else { continue }
-            if base.hasPrefix("http://") {
+            let lower = base.lowercased()
+            if lower.hasPrefix("http://") {
                 base = "https://" + String(base.dropFirst("http://".count))
-            } else if !base.hasPrefix("https://") {
+            } else if !lower.hasPrefix("https://") {
                 base = "https://" + base
             }
             if !base.hasSuffix("/") {
@@ -442,17 +467,22 @@ extension QQMusicAPI {
                 ],
             ],
         ]
-        if let json = try? await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader),
-           let req = json["req"] as? [String: Any],
-           let data = req["data"] as? [String: Any],
-           let rawLyric = Self.decodeLyricPayload(data["lyric"] as? String),
-           !rawLyric.isEmpty {
-            let decodedTrans = Self.decodeLyricPayload(data["trans"] as? String)
-            let trans = (decodedTrans?.isEmpty == false) ? decodedTrans : nil
-            lyricCache.setObject(CachedLyricEntry(lyric: rawLyric, translation: trans), forKey: cacheKey)
-            return (rawLyric, trans)
+        do {
+            let json = try await musicu(payload, cookie: QQMusicAuth.shared.cookieHeader)
+            if let req = json["req"] as? [String: Any],
+               let data = req["data"] as? [String: Any],
+               let rawLyric = Self.decodeLyricPayload(data["lyric"] as? String),
+               !rawLyric.isEmpty {
+                let decodedTrans = Self.decodeLyricPayload(data["trans"] as? String)
+                let trans = (decodedTrans?.isEmpty == false) ? decodedTrans : nil
+                lyricCache.setObject(CachedLyricEntry(lyric: rawLyric, translation: trans), forKey: cacheKey)
+                return (rawLyric, trans)
+            }
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
         }
 
+        try Task.checkCancellation()
         var lyricComponents = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
         lyricComponents?.queryItems = [
             URLQueryItem(name: "songmid", value: songmid),
@@ -471,7 +501,7 @@ extension QQMusicAPI {
         return (lyric, trans)
     }
 
-    static let numericEntityRegex = try? NSRegularExpression(pattern: #"&#(x?[0-9a-fA-F]+);"#)
+    static let htmlEntityRegex = try? NSRegularExpression(pattern: #"&(?:#(x?[0-9a-fA-F]+)|(apos|quot|lt|gt|nbsp|amp));"#)
 
     static func decodeLyricPayload(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -490,32 +520,45 @@ extension QQMusicAPI {
         return decodeHTMLEntities(decoded).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 单遍解码数字与命名 HTML 实体，避免 `&amp;lt;` 等双重反转义。
     static func decodeHTMLEntities(_ text: String) -> String {
-        var result = text
-        if let regex = numericEntityRegex {
-            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
-            for match in matches.reversed() {
-                guard let fullRange = Range(match.range, in: result),
-                      let codeRange = Range(match.range(at: 1), in: result) else { continue }
-                let token = String(result[codeRange])
-                let scalarValue: UInt32?
-                if token.hasPrefix("x") || token.hasPrefix("X") {
-                    scalarValue = UInt32(token.dropFirst(), radix: 16)
-                } else {
-                    scalarValue = UInt32(token, radix: 10)
-                }
+        guard let regex = htmlEntityRegex, text.contains("&") else { return text }
+        let nsRange = NSRange(text.startIndex..., in: text)
+        let matches = regex.matches(in: text, range: nsRange)
+        guard !matches.isEmpty else { return text }
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        for match in matches {
+            guard let fullRange = Range(match.range, in: text) else { continue }
+            output.append(contentsOf: text[cursor..<fullRange.lowerBound])
+            if let numRange = Range(match.range(at: 1), in: text) {
+                let token = String(text[numRange])
+                let scalarValue: UInt32? = (token.hasPrefix("x") || token.hasPrefix("X"))
+                    ? UInt32(token.dropFirst(), radix: 16)
+                    : UInt32(token, radix: 10)
                 if let scalarValue, let scalar = UnicodeScalar(scalarValue) {
-                    result.replaceSubrange(fullRange, with: String(Character(scalar)))
+                    output.append(Character(scalar))
+                } else {
+                    output.append(contentsOf: text[fullRange])
                 }
+            } else if let nameRange = Range(match.range(at: 2), in: text) {
+                switch text[nameRange] {
+                case "apos": output.append("'")
+                case "quot": output.append("\"")
+                case "lt": output.append("<")
+                case "gt": output.append(">")
+                case "nbsp": output.append(" ")
+                case "amp": output.append("&")
+                default: output.append(contentsOf: text[fullRange])
+                }
+            } else {
+                output.append(contentsOf: text[fullRange])
             }
+            cursor = fullRange.upperBound
         }
-        return result
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
+        output.append(contentsOf: text[cursor...])
+        return output
     }
 
     /// QQ 音乐歌词（LRC 文本，兼容旧调用）

@@ -4,6 +4,7 @@ import SwiftUI
 struct SearchHistorySection: View {
     @ObservedObject var store = SearchHistoryStore.shared
     let onSelect: (String) -> Void
+    @State private var confirmClear = false
 
     var body: some View {
         if store.history.isEmpty {
@@ -17,8 +18,7 @@ struct SearchHistorySection: View {
                     Spacer()
                     Button {
                         BeansHaptics.tap()
-                        store.clear()
-                        ToastCenter.shared.show("已清空搜索历史")
+                        confirmClear = true
                     } label: {
                         Label("清空", systemImage: "trash")
                             .font(BeansFont.appFont(12, .medium))
@@ -31,6 +31,14 @@ struct SearchHistorySection: View {
                         historyChip(word)
                     }
                 }
+            }
+            .confirmationDialog("确定清空全部搜索历史吗？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清空历史", role: .destructive) {
+                    store.clear()
+                    BeansHaptics.success()
+                    ToastCenter.shared.show("已清空搜索历史")
+                }
+                Button("取消", role: .cancel) {}
             }
         }
     }
@@ -64,10 +72,14 @@ struct SearchHistorySection: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Color.beansComment.opacity(0.8))
-                    .frame(width: 16, height: 16)
+                    .frame(width: 20, height: 20)
                     .background(Circle().fill(Color.beansGlassFill))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .frame(width: 24, height: 28)
             .buttonStyle(.plain)
+            .accessibilityLabel("删除搜索记录\(word)")
         }
     }
 }

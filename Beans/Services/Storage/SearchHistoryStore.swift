@@ -8,7 +8,7 @@ final class SearchHistoryStore: ObservableObject {
     @Published private(set) var history: [String] = []
 
     private let defaults = UserDefaults.standard
-    private let key = "beans.search.history.v1"
+    private let key = AppSettings.Key.searchHistory
     private let maxCount = 20
 
     private static let invisibleCharacters = CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{2006}")
