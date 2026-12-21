@@ -12,6 +12,7 @@
 		0810D54157C2EBC6F12487FD /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5F367A6A85D9F143C621E1 /* SearchView.swift */; };
 		125706CC420A2375DB72B562 /* SyncedPlaylistOrderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8528A7E4AEFF90543D2A2133 /* SyncedPlaylistOrderSheet.swift */; };
 		1756DCF9D99E9B4847B71061 /* SongCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D786B18E94EB9C6A8B78E39 /* SongCell.swift */; };
+		B01F3FE8AC87CDCE5F220135 /* SigningInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0267F3882CC19EF1499B6B33 /* SigningInfo.swift */; };
 		18B9BED2D2E8778950EBBA38 /* PlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 839C9F1F0E76698CA55C2A2B /* PlayerManager.swift */; };
 		19608C629B8E1A6E2113A0FE /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5F8DA5725DEEDCF970C2F5 /* PlayerView.swift */; };
 		1E99853916C71F00E20BCE40 /* QQMusicAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8009B2B065C91C98ED29E2 /* QQMusicAPI.swift */; };
@@ -85,6 +86,7 @@
 		8528A7E4AEFF90543D2A2133 /* SyncedPlaylistOrderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncedPlaylistOrderSheet.swift; sourceTree = "<group>"; };
 		8B797DC40DBC23A13A936FF0 /* ArtistHomeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistHomeSheet.swift; sourceTree = "<group>"; };
 		8D786B18E94EB9C6A8B78E39 /* SongCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongCell.swift; sourceTree = "<group>"; };
+		0267F3882CC19EF1499B6B33 /* SigningInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SigningInfo.swift; sourceTree = "<group>"; };
 		8D9168E585261B71DF582B49 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		8F181DFECB9F1C393D84B86B /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
 		98011B6987004B8594431EC3 /* DiscoverCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoverCache.swift; sourceTree = "<group>"; };
@@ -177,6 +179,7 @@
 				CD0D375C30554EEAC2292773 /* SectionOrderStore.swift */,
 				9CF522B6BA0C34CE370E7C23 /* SleepTimerSheet.swift */,
 				8D786B18E94EB9C6A8B78E39 /* SongCell.swift */,
+				0267F3882CC19EF1499B6B33 /* SigningInfo.swift */,
 				402A153296D135970B1CFA9D /* SyncedPlaylistCache.swift */,
 				8528A7E4AEFF90543D2A2133 /* SyncedPlaylistOrderSheet.swift */,
 				F139A0146FDE03B8CB621A06 /* SyncedPlaylistOrderStore.swift */,
@@ -306,6 +309,7 @@
 				FD0945153375DCD4CBB93DC9 /* SectionOrderStore.swift in Sources */,
 				99DE5DE9615C70E505D8C8D0 /* SleepTimerSheet.swift in Sources */,
 				1756DCF9D99E9B4847B71061 /* SongCell.swift in Sources */,
+				B01F3FE8AC87CDCE5F220135 /* SigningInfo.swift in Sources */,
 				298F8E1440E78C4B3426D6C6 /* SyncedPlaylistCache.swift in Sources */,
 				125706CC420A2375DB72B562 /* SyncedPlaylistOrderSheet.swift in Sources */,
 				F3FFBB134A247D2B2082A0F4 /* SyncedPlaylistOrderStore.swift in Sources */,
@@ -451,7 +455,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = GB56DKDM95;
 				INFOPLIST_FILE = Beans/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
@@ -459,7 +463,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.luyanjia.app;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "Beans/Beans-Bridging-Header.h";
@@ -472,7 +476,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = GB56DKDM95;
 				INFOPLIST_FILE = Beans/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
@@ -480,7 +484,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.luyanjia.app;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "Beans/Beans-Bridging-Header.h";

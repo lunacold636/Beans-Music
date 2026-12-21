@@ -345,7 +345,65 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .beansCardShadow(radius: 8, y: 3)
+
+            signingExpiryRow
         }
+    }
+
+    /// 签名到期时间：方便判断何时需要重新签名（Xcode ⌘R / 侧载包读取 embedded.mobileprovision）
+    private var signingExpiryRow: some View {
+        let expiry = SigningInfo.expiry
+        return Button {
+            BeansHaptics.tap()
+            guard let expiry else {
+                ToastCenter.shared.show("当前构建无法读取签名到期时间")
+                return
+            }
+            let text = "签名到期：\(Self.signingExpiryFormatter.string(from: expiry.date))（剩 \(expiry.remainingDays) 天）"
+            UIPasteboard.general.string = text
+            ToastCenter.shared.show("已复制：\(text)")
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(signingExpiryColor(expiry))
+                    .frame(width: 28)
+                Text("签名到期")
+                    .font(BeansFont.appFont(15))
+                    .foregroundStyle(Color.beansLabel)
+                Spacer()
+                Text(signingExpiryText(expiry))
+                    .font(BeansFont.appFont(13, .medium))
+                    .foregroundStyle(signingExpiryColor(expiry))
+            }
+            .padding(16)
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .beansCardShadow(radius: 8, y: 3)
+    }
+
+    private static let signingExpiryFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private func signingExpiryText(_ expiry: SigningInfo.Expiry?) -> String {
+        guard let expiry else { return "无法读取" }
+        let day = Self.signingExpiryFormatter.string(from: expiry.date)
+        if expiry.isExpired { return "已过期（\(day)）" }
+        return "\(day) · 剩 \(expiry.remainingDays) 天"
+    }
+
+    private func signingExpiryColor(_ expiry: SigningInfo.Expiry?) -> Color {
+        guard let expiry else { return Color.beansComment }
+        if expiry.isExpired { return .red }
+        if expiry.isExpiringSoon { return .orange }
+        return Color.beansComment
     }
 }
 
