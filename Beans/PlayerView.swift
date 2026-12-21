@@ -16,25 +16,12 @@ struct PlayerView: View {
     @State private var showComments = false
     @State private var shareFile: ShareFileItem?
     @State private var sharedFileURL: URL?
-    @State private var showAddToLocalPlaylist = false
     @State private var showPlayerSettings = false
     @State private var showArtistHome = false
     @State private var pickedArtistName = ""
     @State private var showArtistPicker = false
     @State private var selectedAlbum: Album?
     @State private var favoriteInFlight = false
-
-    @AppStorage("beans.playerLayoutMode") private var layoutMode = false
-    @ObservedObject private var appleLayout = AppleMusicLayoutStore.shared
-    @State private var appleLayoutPart: AppleMusicLayoutPart = .cover
-    @AppStorage("beans.appleMusic.showVolume") private var appleShowVolume = false
-    @AppStorage("beans.appleMusic.primaryHex") private var applePrimaryHex = ""
-    @AppStorage("beans.appleMusic.secondaryHex") private var appleSecondaryHex = ""
-    @AppStorage("beans.appleMusic.accentHex") private var appleAccentHex = ""
-    @AppStorage("beans.appleMusic.volumeHex") private var appleVolumeHex = ""
-    @AppStorage("beans.appleMusic.syncWallpaper") private var appleSyncWallpaper = false
-    @AppStorage("beans.appleMusic.wallpaperBlur") private var appleWallpaperBlur = 14.0
-    @AppStorage("beans.appleMusic.showLyricPreview") private var appleShowLyricPreview = true
 
     private var song: Song? { player.currentSong }
 
@@ -96,9 +83,6 @@ struct PlayerView: View {
                         onSleepTimer: {
                             showSleepTimer = true
                         },
-                        onAddToLocalPlaylist: {
-                            showAddToLocalPlaylist = true
-                        },
                         onDownloadQuality: { quality in
                             Task { await downloadCurrent(quality) }
                         },
@@ -117,16 +101,6 @@ struct PlayerView: View {
                             openPlayerSettings()
                         }
                     )
-
-                    if layoutMode {
-                        appleMusicLayoutToolbar
-                            .contentShape(Rectangle())
-                            .frame(maxWidth: .infinity)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                            .padding(.top, 54)
-                            .transition(.opacity)
-                            .zIndex(60)
-                    }
                 }
             }
         }
@@ -169,11 +143,6 @@ struct PlayerView: View {
         .sheet(item: $shareFile, onDismiss: cleanupSharedFile) { item in
             ShareSheet(items: [item.url])
         }
-        .sheet(isPresented: $showAddToLocalPlaylist) {
-            if let song {
-                AddToLocalPlaylistSheet(song: song)
-            }
-        }
         .sheet(isPresented: $showArtistHome) {
             if !pickedArtistName.isEmpty {
                 ArtistHomeSheet(artistName: pickedArtistName, artistSource: .qq)
@@ -197,222 +166,6 @@ struct PlayerView: View {
         }
         .overlay(alignment: .bottom) {
             ToastView(center: ToastCenter.shared)
-        }
-    }
-
-    // MARK: - 实时布局工具栏
-
-    private var appleMusicLayoutToolbar: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("Apple Music 实时布局")
-                    .font(BeansFont.appFont(15, .bold))
-                Spacer()
-                Button {
-                    BeansHaptics.select()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { layoutMode = false }
-                } label: {
-                    Text("完成")
-                        .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(Color.beansAmber)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 7)
-                        .background { BeansSurface(shape: Capsule()) }
-                }
-                .buttonStyle(.plain)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(AppleMusicLayoutPart.allCases) { part in
-                        appleLayoutChip(part.rawValue, isSelected: appleLayoutPart == part) {
-                            appleLayoutPart = part
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 10) {
-                    appleMusicLayoutSliders
-                    appleMusicAppearanceControls
-                    HStack(spacing: 10) {
-                        Button {
-                            resetAppleMusicCurrentLayoutPart()
-                            BeansHaptics.success()
-                        } label: {
-                            Label("恢复当前", systemImage: "arrow.counterclockwise")
-                                .font(BeansFont.appFont(13, .medium))
-                                .foregroundStyle(Color.beansAmber)
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        Button {
-                            resetAppleMusicSettings()
-                            BeansHaptics.success()
-                        } label: {
-                            Label("恢复全部", systemImage: "arrow.counterclockwise.circle")
-                                .font(BeansFont.appFont(13, .medium))
-                                .foregroundStyle(Color.beansAmber)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Text("X / Y / 大小和外观会立即同步到当前播放页")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .frame(maxHeight: 430)
-        }
-        .padding(14)
-        .background {
-            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-        .padding(.horizontal, 12)
-    }
-
-    private func appleLayoutChip(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            BeansHaptics.select()
-            action()
-        } label: {
-            Text(LocalizedStringKey(title))
-                .font(BeansFont.appFont(12, .semibold))
-                .foregroundStyle(isSelected ? Color.white : palette.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background {
-                    Capsule().fill(isSelected ? Color.beansAmber : Color.beansGlassFill)
-                }
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var appleMusicLayoutSliders: some View {
-        VStack(spacing: 6) {
-            layoutSlider("X", value: appleMusicEntryBinding.x, range: -180...180)
-            layoutSlider("Y", value: appleMusicEntryBinding.y, range: -240...240)
-            layoutSlider("大小", value: appleMusicEntryBinding.scale, range: 0.3...1.5, step: 0.05, format: "%.2f")
-        }
-    }
-
-    private var appleMusicEntryBinding: Binding<PlayerLayoutEntry> {
-        Binding(
-            get: { appleLayout.entry(for: appleLayoutPart) },
-            set: { appleLayout.set($0, for: appleLayoutPart) }
-        )
-    }
-
-    private func resetAppleMusicCurrentLayoutPart() {
-        appleLayout.reset(appleLayoutPart)
-    }
-
-    private var applePrimaryColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                if applePrimaryHex.hasPrefix("#"), let color = Color(hex: applePrimaryHex) { return color }
-                return .white
-            },
-            set: { applePrimaryHex = "#" + UIColor($0).hexString }
-        )
-    }
-
-    private var appleSecondaryColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                if appleSecondaryHex.hasPrefix("#"), let color = Color(hex: appleSecondaryHex) { return color }
-                return Color.beansComment
-            },
-            set: { appleSecondaryHex = "#" + UIColor($0).hexString }
-        )
-    }
-
-    private var appleAccentColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                if appleAccentHex.hasPrefix("#"), let color = Color(hex: appleAccentHex) { return color }
-                return Color(red: 1.0, green: 0.28, blue: 0.36)
-            },
-            set: { appleAccentHex = "#" + UIColor($0).hexString }
-        )
-    }
-
-    private var appleVolumeColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                if appleVolumeHex.hasPrefix("#"), let color = Color(hex: appleVolumeHex) { return color }
-                return applePrimaryColorBinding.wrappedValue
-            },
-            set: { appleVolumeHex = "#" + UIColor($0).hexString }
-        )
-    }
-
-    private var appleMusicAppearanceControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("播放页外观")
-                .font(BeansFont.appFont(12, .semibold))
-                .foregroundStyle(Color.beansLabel)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Toggle("显示音量条", isOn: $appleShowVolume)
-                .font(BeansFont.appFont(12))
-                .tint(Color.beansAmber)
-            Toggle("同步主页壁纸", isOn: $appleSyncWallpaper)
-                .font(BeansFont.appFont(12))
-                .tint(Color.beansAmber)
-            if appleSyncWallpaper {
-                HStack(spacing: 8) {
-                    Text("壁纸模糊")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(palette.secondary)
-                        .frame(width: 58, alignment: .leading)
-                    Slider(value: $appleWallpaperBlur, in: 0...32, step: 1)
-                        .tint(Color.beansAmber)
-                    Text("\(Int(appleWallpaperBlur))")
-                        .font(BeansFont.appFont(11, .semibold, .monospaced))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(width: 28, alignment: .trailing)
-                }
-            }
-            ColorPicker("主图标与当前歌词", selection: applePrimaryColorBinding, supportsOpacity: false)
-                .font(BeansFont.appFont(12))
-            ColorPicker("次级文字与时间", selection: appleSecondaryColorBinding, supportsOpacity: false)
-                .font(BeansFont.appFont(12))
-            ColorPicker("高亮颜色", selection: appleAccentColorBinding, supportsOpacity: false)
-                .font(BeansFont.appFont(12))
-            ColorPicker("音量条颜色", selection: appleVolumeColorBinding, supportsOpacity: false)
-                .font(BeansFont.appFont(12))
-        }
-        .padding(10)
-        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func resetAppleMusicSettings() {
-        appleLayout.resetAll()
-        applePrimaryHex = ""
-        appleSecondaryHex = ""
-        appleAccentHex = ""
-        appleVolumeHex = ""
-        appleShowVolume = false
-        appleShowLyricPreview = true
-        appleSyncWallpaper = false
-        appleWallpaperBlur = 14
-    }
-
-    private func layoutSlider(_ title: String, value: Binding<CGFloat>, range: ClosedRange<CGFloat>, step: CGFloat = 1, format: String = "%.0f") -> some View {
-        HStack(spacing: 10) {
-            Text(LocalizedStringKey(title))
-                .font(BeansFont.appFont(12, .medium))
-                .foregroundStyle(palette.secondary)
-                .frame(width: 56, alignment: .leading)
-            Slider(value: value, in: range, step: step)
-                .tint(Color.beansAmber)
-                .transaction { transaction in transaction.animation = nil }
-            Text(String(format: format, value.wrappedValue))
-                .font(BeansFont.appFont(11, .regular, .monospaced))
-                .foregroundStyle(palette.secondary)
-                .frame(width: 34, alignment: .trailing)
         }
     }
 
@@ -538,7 +291,7 @@ private struct ArtistPickerSheet: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 ScrollView {
                     VStack(spacing: 10) {
                         ForEach(artists, id: \.self) { name in
@@ -596,12 +349,7 @@ struct PlayerSettingsSheet: View {
     @AppStorage("beans.playback.autoSkipOnFailure") private var autoSkipOnFailure = true
     @AppStorage("beans.audio.mixothers.v1") private var mixesWithOthers = false
     @AppStorage("beans.lyricTranslation") private var lyricTranslation = true
-    @AppStorage("beans.appleMusic.showLyricPreview") private var showLyricPreview = true
     @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("beans.appleMusic.showVolume") private var showVolume = false
-    @AppStorage("beans.appleMusic.syncWallpaper") private var syncWallpaper = false
-    @AppStorage("beans.appleMusic.wallpaperBlur") private var wallpaperBlur = 14.0
-    @AppStorage("beans.playerLayoutMode") private var layoutMode = false
 
     private let rateOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
@@ -626,12 +374,11 @@ struct PlayerSettingsSheet: View {
         let _ = theme.accent
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 ScrollView {
                     VStack(spacing: 16) {
                         playbackCard
                         lyricsCard
-                        appearanceCard
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -725,10 +472,6 @@ struct PlayerSettingsSheet: View {
                 .font(BeansFont.appFont(15))
                 .tint(Color.beansAmber)
 
-            Toggle("封面页显示歌词预览", isOn: $showLyricPreview)
-                .font(BeansFont.appFont(15))
-                .tint(Color.beansAmber)
-
             Divider().overlay(Color.beansComment.opacity(0.15))
 
             VStack(alignment: .leading, spacing: 8) {
@@ -756,59 +499,6 @@ struct PlayerSettingsSheet: View {
                     .font(BeansFont.appFont(11))
                     .foregroundStyle(Color.beansComment)
             }
-        }
-        .padding(16)
-        .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous)) }
-    }
-
-    private var appearanceCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("播放页外观")
-                .font(BeansFont.appFont(13, .semibold))
-                .foregroundStyle(Color.beansComment)
-
-            Toggle("显示音量条", isOn: $showVolume)
-                .font(BeansFont.appFont(15))
-                .tint(Color.beansAmber)
-
-            Toggle("同步主页壁纸背景", isOn: $syncWallpaper)
-                .font(BeansFont.appFont(15))
-                .tint(Color.beansAmber)
-
-            if syncWallpaper {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("背景模糊度")
-                            .font(BeansFont.appFont(14))
-                            .foregroundStyle(Color.beansLabel)
-                        Spacer()
-                        Text("\(Int(wallpaperBlur))")
-                            .font(BeansFont.appFont(12, .semibold, .monospaced))
-                            .foregroundStyle(Color.beansAmber)
-                    }
-                    Slider(value: $wallpaperBlur, in: 0...32, step: 1)
-                        .tint(Color.beansAmber)
-                }
-            }
-
-            Divider().overlay(Color.beansComment.opacity(0.15))
-
-            Button {
-                BeansHaptics.select()
-                layoutMode = true
-                closeSheet()
-            } label: {
-                HStack {
-                    Label("实时调整播放页布局与配色", systemImage: "slider.horizontal.below.rectangle")
-                        .font(BeansFont.appFont(15, .medium))
-                        .foregroundStyle(Color.beansAmber)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                }
-            }
-            .buttonStyle(.plain)
         }
         .padding(16)
         .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous)) }

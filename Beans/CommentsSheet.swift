@@ -26,7 +26,7 @@ struct CommentsSheet: View {
     var body: some View {
         let _ = theme.accent
         ZStack {
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+            GlassBackdrop()
             BeansNavigationStack {
                 Group {
                     if loading {

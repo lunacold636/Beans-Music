@@ -18,9 +18,7 @@ struct SongCell: View {
     var playbackIndex: Int?
     var onTap: (() -> Void)?
 
-    @State private var showAddToPlaylist = false
     @State private var shareFile: ShareFileItem?
-    @State private var appeared = false
 
     private var isCurrent: Bool {
         player.currentSong?.identityKey == song.identityKey
@@ -73,8 +71,6 @@ struct SongCell: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-        .scaleEffect(isCurrent ? 1.012 : 1)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isCurrent)
         .onTapGesture {
             onTap?()
         }
@@ -83,11 +79,6 @@ struct SongCell: View {
                 player.playNext(song)
             } label: {
                 Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-            Button {
-                showAddToPlaylist = true
-            } label: {
-                Label("添加到歌单", systemImage: "text.badge.plus")
             }
             if downloadFeatureUnlocked {
                 Button {
@@ -109,10 +100,6 @@ struct SongCell: View {
                     Label("立即播放", systemImage: "play.fill")
                 }
             }
-        }
-        .sheet(isPresented: $showAddToPlaylist) {
-            AddToLocalPlaylistSheet(song: song)
-                .environmentObject(theme)
         }
         .sheet(item: $shareFile) { item in
             ShareSheet(items: [item.url])
@@ -148,16 +135,11 @@ struct SongCell: View {
         if glassRow || (isNativeClean && !suppressNativeCleanRowGlass) {
                 rowContent
                     .padding(.horizontal, 10)
-                    .background {
-                                            BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
+                    // 列表行用平面矩形底色（不带圆角蒙版），避免每行一个圆角遮罩层导致长列表滚动掉帧。
+                    .background(Color(UIColor.secondarySystemBackground))
             } else {
                 rowContent
             }
         }
-        .opacity(appeared ? 1 : 0)
-        .offset(y: appeared ? 0 : 8)
-        .animation(.easeOut(duration: 0.28), value: appeared)
-        .onAppear { appeared = true }
     }
 }

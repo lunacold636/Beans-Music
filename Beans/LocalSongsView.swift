@@ -5,14 +5,10 @@ struct LocalSongsView: View {
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var theme: ThemeStore
     @ObservedObject private var downloads = DownloadedSongsStore.shared
-    @ObservedObject private var localStore = LocalLibraryStore.shared
 
     @State private var searchText = ""
     @State private var exportItem: ShareFileItem?
     @State private var exportTempURL: URL?
-    @State private var showCreatePlaylist = false
-    @State private var newPlaylistName = ""
-    @State private var selectedLocalPlaylist: LocalPlaylist?
     @State private var showClearAllConfirm = false
 
     private var filteredItems: [DownloadedSong] {
@@ -32,7 +28,7 @@ struct LocalSongsView: View {
     var body: some View {
         let _ = theme.accent
         ZStack {
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+            GlassBackdrop()
             List {
                 headerCard
                     .listRowBackground(Color.clear)
@@ -95,72 +91,6 @@ struct LocalSongsView: View {
                         .textCase(nil)
                     }
                 }
-
-                if !localStore.playlists.isEmpty {
-                    Section {
-                        ForEach(localStore.playlists) { playlist in
-                            Button {
-                                selectedLocalPlaylist = playlist
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(Color.beansAmber.opacity(0.16))
-                                            .frame(width: 46, height: 46)
-                                        Image(systemName: "music.note.list")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(Color.beansAmber)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playlist.name)
-                                            .font(BeansFont.appFont(15, .medium))
-                                            .foregroundStyle(Color.beansLabel)
-                                            .lineLimit(1)
-                                        Text(beansLocalSongCountText(playlist.songs.count))
-                                            .font(BeansFont.appFont(12))
-                                            .foregroundStyle(Color.beansComment)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)) }
-                            }
-                            .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    localStore.deletePlaylist(id: playlist.id)
-                                    ToastCenter.shared.show("已删除本地歌单")
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                            .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                        }
-                    } header: {
-                        HStack {
-                            Text("本地歌单 · \(localStore.playlists.count) 个")
-                                .font(BeansFont.appFont(13, .semibold))
-                                .foregroundStyle(Color.beansComment)
-                            Spacer()
-                            Button {
-                                newPlaylistName = ""
-                                showCreatePlaylist = true
-                            } label: {
-                                Label("新建", systemImage: "plus")
-                                    .font(BeansFont.appFont(12, .semibold))
-                                    .foregroundStyle(Color.beansAmber)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .textCase(nil)
-                    }
-                }
             }
             .beansScrollContentBackgroundHidden()
             .listStyle(.plain)
@@ -170,12 +100,6 @@ struct LocalSongsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button {
-                        newPlaylistName = ""
-                        showCreatePlaylist = true
-                    } label: {
-                        Label("新建本地歌单", systemImage: "folder.badge.plus")
-                    }
                     if !downloads.items.isEmpty {
                         Button(role: .destructive) {
                             showClearAllConfirm = true
@@ -189,16 +113,6 @@ struct LocalSongsView: View {
                 }
             }
         }
-        .alert("新建本地歌单", isPresented: $showCreatePlaylist) {
-            TextField("歌单名称", text: $newPlaylistName)
-            Button("创建") {
-                let trimmed = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
-                localStore.createPlaylist(name: trimmed)
-                ToastCenter.shared.show("已创建本地歌单「\(trimmed)」")
-            }
-            Button("取消", role: .cancel) {}
-        }
         .confirmationDialog(
             "确定清空全部 \(downloads.items.count) 首已下载歌曲吗？将删除本机离线文件。",
             isPresented: $showClearAllConfirm,
@@ -209,11 +123,6 @@ struct LocalSongsView: View {
                 ToastCenter.shared.show("已清空全部本地歌曲")
             }
             Button("取消", role: .cancel) {}
-        }
-        .sheet(item: $selectedLocalPlaylist) { playlist in
-            LocalPlaylistDetailSheet(playlistID: playlist.id)
-                .environmentObject(player)
-                .environmentObject(theme)
         }
         .sheet(item: $exportItem, onDismiss: cleanupExportTempFile) { item in
             ShareSheet(items: [item.url])

@@ -7,10 +7,6 @@ func beansSongCountText(_ count: Int) -> String {
     beansLocalized("\(count) 首", "\(count) songs")
 }
 
-func beansLocalSongCountText(_ count: Int) -> String {
-    beansLocalized("\(count) 首 · 本机", "\(count) songs · On device")
-}
-
 func beansTimeString(_ seconds: Double) -> String {
     let total = max(0, Int(seconds))
     return String(format: "%d:%02d", total / 60, total % 60)
@@ -71,32 +67,12 @@ struct GlassPressButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - 背景氛围（液态玻璃需要有可采样的动态内容）
+// MARK: - 背景氛围
 
 struct GlassBackdrop: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
-    /// 自定义背景色（nil 使用默认氛围渐变）
-    var customColor: Color? = nil
-    /// 主页模式：即使“同步到全部页面”关闭，也始终显示壁纸/背景色（仅发现页传 true）
-    var homeMode: Bool = false
-    /// 详情页使用原生氛围背景，不跟随全局壁纸同步
-    var ignoreCustomBackground: Bool = false
-    /// 主页壁纸额外模糊半径
-    var wallpaperBlur: CGFloat = 0
-
-    /// 当前页面是否启用自定义背景：同步开启时全部页面生效，关闭时仅主页生效
-    private var showCustomBackground: Bool {
-        !ignoreCustomBackground && (theme.backgroundSyncAll || homeMode)
-    }
-
-    /// 背景图上叠加的可读性遮罩：浅色模式几乎不压暗，深色模式适度压暗
-    private var wallpaperOverlay: [Color] {
-        colorScheme == .dark
-            ? [.black.opacity(0.35), .black.opacity(0.55)]
-            : [.black.opacity(0.08), .black.opacity(0.18)]
-    }
 
     private var uiStyle: BeansUIStyle {
         uiStyleRaw == "outline" ? .clear : (BeansUIStyle(rawValue: uiStyleRaw) ?? .liquid)
@@ -104,23 +80,11 @@ struct GlassBackdrop: View {
 
     var body: some View {
         let _ = theme.accent
-        let activeBackgroundColor = theme.customBackground(for: colorScheme) ?? customColor
-        let activeBackgroundImage = theme.customBackgroundImage(for: colorScheme)
         ZStack {
-            if uiStyle == .nativeClean, !showCustomBackground || (activeBackgroundImage == nil && activeBackgroundColor == nil) {
+            if uiStyle == .nativeClean {
                 Color(UIColor.systemBackground)
-            } else if let image = activeBackgroundImage, showCustomBackground {
-                WallpaperImage(image: image, blurRadius: wallpaperBlur)
-                LinearGradient(colors: wallpaperOverlay, startPoint: .top, endPoint: .bottom)
-            } else if showCustomBackground, let activeBackgroundColor {
-                LinearGradient(
-                    colors: [activeBackgroundColor.opacity(0.9), activeBackgroundColor.opacity(0.55)],
-                    startPoint: .top, endPoint: .bottom
-                )
             } else {
                 LinearGradient.beansBackdrop
-            }
-            if uiStyle != .nativeClean {
                 Circle()
                     .fill(Color.beansAmber.opacity(0.14))
                     .frame(width: 340, height: 340)
@@ -138,31 +102,6 @@ struct GlassBackdrop: View {
 }
 
 
-// MARK: - 背景墙纸（上传图片：固定全屏布局，不影响其他 UI 尺寸；小图轻度柔化避免像素感）
-
-struct WallpaperImage: View {
-    let image: UIImage
-    var blurRadius: CGFloat = 0
-
-    /// 小于约 700x700 视为小图：放大时轻度模糊柔化，避免满屏马赛克
-    private static func isSmall(_ image: UIImage) -> Bool {
-        image.size.width * image.size.height < 480_000
-    }
-
-    var body: some View {
-        // 用 GeometryReader 明确采用父容器尺寸渲染，图片尺寸/比例与 UI 布局完全隔离
-        GeometryReader { geo in
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
-                .blur(radius: max(Self.isSmall(image) ? 5 : 0, blurRadius))
-        }
-        .ignoresSafeArea()
-    }
-}
-
 // MARK: - 全局容器（跟随全局 UI 样式）
 
 struct BeansGlass<S: Shape>: View {
@@ -176,7 +115,7 @@ struct BeansGlass<S: Shape>: View {
     }
 
     private var isLiquid: Bool {
-        forceLiquid || uiStyle == .liquid || uiStyle == .nativeClean
+        forceLiquid || uiStyle == .liquid
     }
 
     var body: some View {
@@ -188,12 +127,11 @@ struct BeansGlass<S: Shape>: View {
             case .clear, .liquid:
                 shape
                     .fill(.ultraThinMaterial)
-            case .compact:
+            case .compact, .nativeClean:
+                // Apple 简洁 / 紧凑风格：不透明平面底色。避免每个卡片/行一个 .ultraThinMaterial
+                // 实时模糊，在长列表（歌单/搜索/音乐库）滚动时造成大量离屏合成掉帧；同时保证文字清晰不透底。
                 shape
-                    .fill(Color.beansGlassFill.opacity(0.74))
-            case .nativeClean:
-                shape
-                    .fill(Color.beansGlassFill.opacity(0.62))
+                    .fill(Color(UIColor.secondarySystemBackground))
             }
         }
     }
@@ -414,49 +352,9 @@ extension View {
         if #available(iOS 16, *) { self.scrollContentBackground(.hidden) } else { self }
     }
 
-    /// 在歌单、排行榜等详情页底部保留可用的迷你播放器。
-    func beansDetailMiniPlayer() -> some View {
-        modifier(BeansDetailMiniPlayerModifier())
-    }
 }
 
-private struct BeansDetailMiniPlayerModifier: ViewModifier {
-    @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
-    @ObservedObject private var favorites = FavoritesStore.shared
-    @State private var showPlayer = false
 
-    func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if player.currentSong != nil {
-                    MiniPlayerView(
-                        showPlayer: $showPlayer,
-                        presentation: .dock
-                    )
-                    .environmentObject(player.clock)
-                    .environmentObject(theme)
-                    .environmentObject(favorites)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .fullScreenCover(isPresented: $showPlayer) {
-                // 详情页使用与主页相同的播放页容器，确保顶部下拉手势可以关闭播放器。
-                BeansNowPlayingPresentation(
-                    isPresented: $showPlayer,
-                    usesSystemInteractiveDismissal: false
-                ) {
-                    PlayerView(isPresented: $showPlayer)
-                        .environmentObject(player)
-                        .environmentObject(player.clock)
-                        .environmentObject(theme)
-                        .environmentObject(favorites)
-                }
-            }
-    }
-}
 
 // MARK: - 封面图
 
@@ -504,9 +402,11 @@ private enum RemoteCoverCache {
                     }
                     return nil
                 }
-                if let image = UIImage(data: data) {
-                    memory.setObject(image, forKey: url as NSURL)
-                    return image
+                if let raw = UIImage(data: data) {
+                    // 在后台线程解码成位图，避免主线程滚动绘制时才解码导致掉帧（尤其长列表多张封面）。
+                    let decodedImage = RemoteCoverCache.decoded(raw)
+                    memory.setObject(decodedImage, forKey: url as NSURL)
+                    return decodedImage
                 }
                 return nil
             } catch {
@@ -521,6 +421,15 @@ private enum RemoteCoverCache {
             }
         }
         return nil
+    }
+
+    /// 在后台线程把图片强制解码成位图（绘制到 1px 画布触发解码），主线程绘制时不再解码。
+    static func decoded(_ image: UIImage) -> UIImage {
+        // 优先用系统预解码（iOS15+），失败则原样返回，绝不返回空/损坏图。
+        if let prepared = image.preparingForDisplay() {
+            return prepared
+        }
+        return image
     }
 }
 
@@ -538,28 +447,23 @@ struct CoverImage: View {
     // 图片加载完成与否都不会改变任何布局尺寸（根治"封面加载后错乱"）。
     var body: some View {
         let displayImage = loadedImage ?? RemoteCoverCache.cachedImage(for: url)
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Color.beansGlassFill)
+        // 用单个 clipShape 实现圆角，避免多层蒙版在长列表滚动时造成大量离屏合成。
+        Color.beansGlassFill
             .frame(width: size, height: size)
             .overlay {
-                Group {
-                    if let displayImage {
-                        Image(uiImage: displayImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipped()
-                    } else if url == nil || !isLoading {
+                if let displayImage {
+                    Image(uiImage: displayImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                } else if url == nil || !isLoading {
+                    placeholderIcon
+                } else {
+                    ZStack {
                         placeholderIcon
-                    } else {
-                        ZStack {
-                            placeholderIcon
-                            ProgressView().tint(Color.beansAmber)
-                        }
+                        ProgressView().tint(Color.beansAmber)
                     }
                 }
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .task(id: url) {
@@ -832,26 +736,19 @@ struct QRCodeView: View {
 
 struct NowPlayingIndicator: View {
     @EnvironmentObject private var theme: ThemeStore
-    @State private var animating = false
 
+    // 静态「正在播放」标识：长列表里不做持续动画，避免占用渲染管线拖慢滚动。
     var body: some View {
         let _ = theme.accent
         HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<3, id: \.self) { index in
+                let heights: [CGFloat] = [14, 8, 11]
                 Capsule()
                     .fill(Color.beansAmber)
-                    .frame(width: 3, height: animating ? 14 : 5)
-                    .animation(
-                        .easeInOut(duration: 0.35)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.12),
-                        value: animating
-                    )
+                    .frame(width: 3, height: heights[index])
             }
         }
         .frame(height: 16)
-        .onAppear { animating = true }
-        .onDisappear { animating = false }
     }
 }
 

@@ -9,7 +9,7 @@ struct QueueView: View {
         let _ = theme.accent
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 if player.queue.isEmpty {
                     EmptyStateView(icon: "music.note.list", text: "播放队列为空")
                 } else {

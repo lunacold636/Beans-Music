@@ -7,7 +7,7 @@ struct HistoryView: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 if player.history.isEmpty {
                     EmptyStateView(icon: "clock.arrow.circlepath", text: "暂无播放历史")
                 } else {

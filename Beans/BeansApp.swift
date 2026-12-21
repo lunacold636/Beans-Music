@@ -20,13 +20,11 @@ struct BeansApp: App {
             "beans.uiStyle": BeansUIStyle.nativeClean.rawValue,
             AccentTheme.key: BeansAccent.emerald.rawValue,
             "beans.accent.custom": "#32D76D",
-            "beans.background.syncAll": true,
             "beans.coverPlayerStyle": BeansCoverPlayerStyle.appleMusic.rawValue,
             "beans.appleMusic.showVolume": false,
             "beans.homeHideUsername": true,
             "beans.homeHeaderHideSort": true,
             "beans.homeHeaderHideRefresh": true,
-            "beans.homeWallpaperBlur": 0.0,
             "beans.haptics.enabled": true,
             "beans.playback.autoResumeLast": false,
             "beans.playback.autoSkipOnFailure": true,
@@ -49,7 +47,6 @@ struct BeansApp: App {
                 player.restorePersistedPlayMode()
                 player.resumePersistedPlaybackIfEnabled()
                 FontManager.reinstallIfNeeded()
-                theme.restoreWallpapersIfNeeded()
                 await QQMusicAuth.shared.refreshTokenIfNeeded()
             }
             .onChange(of: scenePhase) { phase in

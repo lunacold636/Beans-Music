@@ -1254,6 +1254,198 @@ final class QQMusicAuth: ObservableObject {
         return found
     }
 
+    struct AccountDetailInfo {
+        var uin: String
+        var nickname: String
+        var avatarURL: String?
+        var vipBadge: String?
+        var vipLevel: Int?
+        var vipExpireText: String?
+        var loginMethod: String
+        var hasAutoRefresh: Bool
+        var lastRefreshedAt: Date?
+        var tokenExpiresAt: Date?
+        var likedSongsCount: Int?
+        var createdPlaylistsCount: Int?
+        var followingCount: Int?
+        var followersCount: Int?
+    }
+
+    /// 拉取已登录账号的详细资料（头像、会员详情、主页计数、本地续期状态），任何子接口失败均静默降级。
+    @MainActor
+    func fetchAccountDetail() async -> AccountDetailInfo {
+        let meta = loadRefreshMetaFromKeychain()
+        let snap = cookiesSnapshot
+        let loginMethod: String = {
+            if let type = meta?.loginType {
+                switch type {
+                case 1: return "微信登录"
+                case 2: return "QQ 登录"
+                case 3: return "手机号登录"
+                default: break
+                }
+            }
+            if !(snap["wxuin"] ?? "").isEmpty || !(snap["wxopenid"] ?? "").isEmpty {
+                return "微信登录"
+            }
+            return "Cookie 登录"
+        }()
+
+        let hasAutoRefresh = meta.map { !$0.refreshToken.isEmpty || !$0.refreshKey.isEmpty } ?? false
+        let lastRefreshedAt = meta.flatMap { $0.lastRefreshedAt > 0 ? Date(timeIntervalSince1970: $0.lastRefreshedAt) : nil }
+        let tokenExpiresAt: Date? = meta.flatMap { m in
+            if m.musickeyCreateTime > 0, m.keyExpiresIn > 0 {
+                return Date(timeIntervalSince1970: TimeInterval(m.musickeyCreateTime + m.keyExpiresIn))
+            }
+            if m.expiredAt > 0 {
+                return Date(timeIntervalSince1970: TimeInterval(m.expiredAt))
+            }
+            return nil
+        }
+
+        var detail = AccountDetailInfo(
+            uin: uin,
+            nickname: nickname,
+            avatarURL: nil,
+            vipBadge: vipBadge,
+            vipLevel: nil,
+            vipExpireText: nil,
+            loginMethod: loginMethod,
+            hasAutoRefresh: hasAutoRefresh,
+            lastRefreshedAt: lastRefreshedAt,
+            tokenExpiresAt: tokenExpiresAt,
+            likedSongsCount: nil,
+            createdPlaylistsCount: nil,
+            followingCount: nil,
+            followersCount: nil
+        )
+
+        guard isLoggedIn, !uin.isEmpty, uin != "0" else { return detail }
+
+        async let vipTask: [String: Any]? = {
+            let payload: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0, "uin": self.uin],
+                "req_0": [
+                    "module": "music.member.getVipInfo",
+                    "method": "get_vip_info",
+                    "param": ["uin": self.uin]
+                ]
+            ]
+            return try? await self.musicu(payload)
+        }()
+
+        async let profileTask: [String: Any]? = {
+            let urlString = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&userid=\(self.uin)&reqfrom=1&g_tk=5381&loginUin=\(self.uin)&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+            guard let url = URL(string: urlString) else { return nil }
+            var request = URLRequest(url: url)
+            request.setValue(Self.ua, forHTTPHeaderField: "User-Agent")
+            request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            request.setValue(self.cookieHeader, forHTTPHeaderField: "Cookie")
+            guard let (data, response) = try? await self.session.data(for: request),
+                  let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }()
+
+        if let vipJSON = await vipTask {
+            if let badge = Self.parseVIPBadge(vipJSON) {
+                detail.vipBadge = badge
+                if badge != vipBadge {
+                    vipBadge = badge
+                    defaults.set(badge, forKey: vipKey)
+                }
+            }
+            let vipInfo = Self.extractVIPDetailFields(vipJSON)
+            detail.vipLevel = vipInfo.level
+            detail.vipExpireText = vipInfo.expireText
+        }
+
+        if let profileJSON = await profileTask {
+            let code = profileJSON["code"] as? Int ?? -1
+            if code == 0 || code == 1000 {
+                if let nick = Self.extractNickname(profileJSON), !nick.isEmpty {
+                    detail.nickname = nick
+                    if nick != nickname {
+                        nickname = nick
+                        defaults.set(nick, forKey: nickKey)
+                    }
+                }
+                let parsed = Self.extractProfileHomepageFields(profileJSON)
+                detail.avatarURL = parsed.avatarURL
+                detail.likedSongsCount = parsed.likedSongs
+                detail.createdPlaylistsCount = parsed.createdPlaylists
+                detail.followingCount = parsed.following
+                detail.followersCount = parsed.followers
+            }
+        }
+
+        return detail
+    }
+
+    private static func extractVIPDetailFields(_ json: [String: Any]) -> (level: Int?, expireText: String?) {
+        let root: Any = (json["req_0"] as? [String: Any])?["data"]
+            ?? json["data"]
+            ?? json
+        var bestLevel: Int?
+        var expireText: String?
+
+        func walk(_ value: Any, depth: Int) {
+            guard depth <= 3 else { return }
+            if let dict = value as? [String: Any] {
+                for (k, v) in dict {
+                    let lower = k.lowercased()
+                    if lower == "viplevel" || lower == "vip_level" || lower == "svip_level" || lower == "sviplevel" {
+                        if let n = v as? Int, n > 0 { bestLevel = max(bestLevel ?? 0, n) }
+                        else if let s = v as? String, let n = Int(s), n > 0 { bestLevel = max(bestLevel ?? 0, n) }
+                    } else if expireText == nil,
+                              lower == "svip_endtime" || lower == "vip_endtime" || lower == "due_date" || lower == "endtime" {
+                        if let s = v as? String, !s.isEmpty, s != "0", !s.hasPrefix("1970") {
+                            expireText = s
+                        }
+                    }
+                    walk(v, depth: depth + 1)
+                }
+            } else if let arr = value as? [Any] {
+                for item in arr { walk(item, depth: depth + 1) }
+            }
+        }
+        walk(root, depth: 0)
+        return (bestLevel, expireText)
+    }
+
+    private static func extractProfileHomepageFields(_ json: [String: Any]) -> (avatarURL: String?, likedSongs: Int?, createdPlaylists: Int?, following: Int?, followers: Int?) {
+        guard let data = json["data"] as? [String: Any] else {
+            return (nil, nil, nil, nil, nil)
+        }
+        let creator = data["creator"] as? [String: Any]
+        let mymusic = data["mymusic"] as? [String: Any]
+        let myInfo = mymusic?["info"] as? [String: Any]
+
+        let rawAvatar = (creator?["headpic"] as? String)
+            ?? (myInfo?["headpic"] as? String)
+            ?? (creator?["headurl"] as? String)
+        let avatarURL: String? = rawAvatar.flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return trimmed.hasPrefix("http://") ? "https://" + trimmed.dropFirst(7) : trimmed
+        }
+
+        let nums = creator?["nums"] as? [String: Any]
+        let following = (nums?["follownum"] as? Int) ?? (nums?["follow_num"] as? Int)
+        let followers = (nums?["fansnum"] as? Int) ?? (nums?["fans_num"] as? Int)
+
+        var likedSongs: Int?
+        var createdPlaylists: Int?
+        if let list = data["mymusic"] as? [[String: Any]] {
+            if let first = list.first, let n = first["num0"] as? Int { likedSongs = n }
+            if list.count > 1, let n = list[1]["num0"] as? Int { createdPlaylists = n }
+        } else if let myDict = mymusic {
+            if let n = myDict["num0"] as? Int { likedSongs = n }
+            if let n = myDict["num1"] as? Int { createdPlaylists = n }
+        }
+
+        return (avatarURL, likedSongs, createdPlaylists, following, followers)
+    }
+
     /// musicu.fcg 统一 POST（携带当前登录 Cookie）
     private func musicu(_ payload: [String: Any]) async throws -> [String: Any] {
         guard let body = try? JSONSerialization.data(withJSONObject: payload),

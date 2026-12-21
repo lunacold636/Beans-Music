@@ -77,6 +77,8 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private var player: AVPlayer?
     private var timeObserver: Any?
+    /// 播放进度观察专用后台队列：避免周期性主线程工作打断列表滚动。
+    private static let timeObserverQueue = DispatchQueue(label: "com.beans.player.timeObserver", qos: .utility)
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
@@ -805,7 +807,9 @@ final class PlayerManager: NSObject, ObservableObject {
             bumpPlayCount(song)
             lastCountedSongID = song.identityKey
         }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self] time in
+        // 播放进度观察移到后台队列：避免每 0.2s 在主线程读取 AVPlayer 属性/写状态，
+        // 从而不再周期性打断列表滚动与惯性减速（播放时才出现的“棘轮”卡顿根因）。
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: Self.timeObserverQueue) { [weak self] time in
             guard let self, let player = self.player else { return }
             if time.seconds.isFinite {
                 if abs(time.seconds - self.lastPublishedProgress) >= 0.18 {
@@ -813,7 +817,10 @@ final class PlayerManager: NSObject, ObservableObject {
                     self.progress = time.seconds
                     if abs(time.seconds - self.lastPersistedProgress) >= 2.0 {
                         self.lastPersistedProgress = time.seconds
-                        self.savePersistedProgressOnly()
+                        // 读取 queue/currentIndex 需要在主线程，低频（0.5Hz）回调即可。
+                        DispatchQueue.main.async { [weak self] in
+                            self?.savePersistedProgressOnly()
+                        }
                     }
                 }
             }
@@ -825,7 +832,12 @@ final class PlayerManager: NSObject, ObservableObject {
             }
             let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             if waiting != self.isBuffering {
-                self.isBuffering = waiting
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.isBuffering != waiting {
+                        self.isBuffering = waiting
+                    }
+                }
             }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in

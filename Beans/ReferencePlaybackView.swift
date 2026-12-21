@@ -30,7 +30,6 @@ struct ReferencePlaybackView: View {
     let onQueue: () -> Void
     let onComments: () -> Void
     let onSleepTimer: () -> Void
-    let onAddToLocalPlaylist: () -> Void
     let onDownloadQuality: (DownloadQuality) -> Void
     let onDeleteDownloaded: (DownloadedSong) -> Void
     let onViewArtist: () -> Void
@@ -38,15 +37,7 @@ struct ReferencePlaybackView: View {
     let onPlayerSettings: () -> Void
 
     @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("beans.appleMusic.showVolume") private var showVolumeControl = false
-    @AppStorage("beans.appleMusic.primaryHex") private var primaryHex = ""
-    @AppStorage("beans.appleMusic.secondaryHex") private var secondaryHex = ""
-    @AppStorage("beans.appleMusic.accentHex") private var accentHex = ""
-    @AppStorage("beans.appleMusic.volumeHex") private var volumeHex = ""
-    @AppStorage("beans.appleMusic.syncWallpaper") private var syncWallpaper = false
-    @AppStorage("beans.appleMusic.wallpaperBlur") private var wallpaperBlur = 14.0
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
-    @AppStorage("beans.appleMusic.showLyricPreview") private var showLyricPreview = true
     private let downloadFeatureUnlocked = true
 
     private func layoutEntry(_ part: AppleMusicLayoutPart) -> PlayerLayoutEntry {
@@ -177,11 +168,6 @@ struct ReferencePlaybackView: View {
                 Label("查看专辑", systemImage: "opticaldisc")
             }
             Button {
-                onAddToLocalPlaylist()
-            } label: {
-                Label("添加到歌单", systemImage: "text.badge.plus")
-            }
-            Button {
                 onSleepTimer()
             } label: {
                 Label("定时关闭", systemImage: "moon.zzz")
@@ -203,25 +189,9 @@ struct ReferencePlaybackView: View {
             Color(uiColor: .systemBackground)
                 .ignoresSafeArea()
 
-            if syncWallpaper, let image = theme.customBackgroundImage(for: colorScheme) {
-                WallpaperImage(image: image)
-                    .blur(radius: CGFloat(wallpaperBlur))
-                    .scaleEffect(wallpaperBlur > 0 ? 1.08 : 1)
-                    .overlay(Color.black.opacity(colorScheme == .dark ? 0.44 : 0.16))
-                    .ignoresSafeArea()
-            } else if syncWallpaper, let color = theme.customBackground(for: colorScheme) {
-                LinearGradient(
-                    colors: [color.opacity(0.92), color.opacity(0.58), colorScheme == .dark ? .black.opacity(0.88) : .white.opacity(0.70)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .blur(radius: CGFloat(wallpaperBlur * 0.35))
+            CoverBlurBackground(url: song?.coverURL, scheme: colorScheme)
+                .overlay(Color.black.opacity(colorScheme == .dark ? 0.48 : 0.14))
                 .ignoresSafeArea()
-            } else {
-                CoverBlurBackground(url: song?.coverURL, scheme: colorScheme)
-                    .overlay(Color.black.opacity(colorScheme == .dark ? 0.48 : 0.14))
-                    .ignoresSafeArea()
-            }
         }
     }
 
@@ -248,20 +218,6 @@ struct ReferencePlaybackView: View {
                 guard !lyrics.isEmpty else { return }
                 BeansHaptics.tap()
                 showLyrics = true
-            }
-
-            if showLyricPreview, !lyrics.isEmpty {
-                ReferenceLiveLyricsPreview(
-                    lyrics: lyrics,
-                    lyricOffset: lyricOffset,
-                    primary: primaryColor,
-                    secondary: secondaryColor
-                ) {
-                    BeansHaptics.tap()
-                    showLyrics = true
-                }
-                .padding(.top, 16)
-                .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.previewLyric)))
             }
 
             Spacer(minLength: 14)
@@ -353,7 +309,6 @@ struct ReferencePlaybackView: View {
                     Button("查看歌手", action: onViewArtist)
                     Button("查看专辑", action: onViewAlbum)
                     Button("定时关闭", action: onSleepTimer)
-                    Button("添加到歌单", action: onAddToLocalPlaylist)
                     Button("播放器设置", action: onPlayerSettings)
                 } label: {
                     Image(systemName: "ellipsis")
@@ -370,13 +325,6 @@ struct ReferencePlaybackView: View {
         VStack(spacing: 16) {
             ReferenceScrubber()
                 .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.progress)))
-
-            if showVolumeControl {
-                ReferenceVolumeControl(accent: volumeColor, secondary: secondaryColor)
-                    .frame(maxWidth: 440)
-                    .modifier(AppleMusicLayoutTransform(entry: layoutEntry(.volume)))
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
 
             // 底部 5 键单排布局：播放模式 / 上一曲 / 播放暂停 / 下一曲 / 播放列表
             HStack(spacing: 0) {
@@ -577,62 +525,17 @@ struct ReferencePlaybackView: View {
     }
 
     private var primaryColor: Color {
-        if primaryHex.hasPrefix("#"), let color = Color(hex: primaryHex) { return color }
-        return .white
+        .white
     }
 
     private var secondaryColor: Color {
-        if secondaryHex.hasPrefix("#"), let color = Color(hex: secondaryHex) { return color }
-        return .white.opacity(0.58)
+        .white.opacity(0.58)
     }
 
     private var accentColor: Color {
-        if accentHex.hasPrefix("#"), let color = Color(hex: accentHex) { return color }
-        return Color(red: 1.0, green: 0.28, blue: 0.36)
-    }
-
-    private var volumeColor: Color {
-        if volumeHex.hasPrefix("#"), let color = Color(hex: volumeHex) { return color }
-        return primaryColor
+        Color(red: 1.0, green: 0.28, blue: 0.36)
     }
 }
-
-/// 封面页底部 2 行实时歌词预览（仅该叶子视图订阅 PlaybackClock，避免封面与背景以 5Hz 重绘）
-private struct ReferenceLiveLyricsPreview: View {
-    @EnvironmentObject private var clock: PlaybackClock
-    let lyrics: [LyricLine]
-    let lyricOffset: Double
-    let primary: Color
-    let secondary: Color
-    let onTap: () -> Void
-
-    private var previewLines: [LyricLine] {
-        guard !lyrics.isEmpty else { return [] }
-        let progress = LyricTiming.effectiveProgress(clock.progress, userOffset: lyricOffset)
-        var low = 0
-        var high = lyrics.count - 1
-        var answer = 0
-        while low <= high {
-            let mid = (low + high) / 2
-            if lyrics[mid].time <= progress {
-                answer = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        let start = max(answer - 1, 0)
-        let end = min(start + 2, lyrics.count)
-        return Array(lyrics[start..<end])
-    }
-
-    var body: some View {
-        if !previewLines.isEmpty {
-            MiniLyricsPreview(lines: previewLines, primary: primary, secondary: secondary, action: onTap)
-        }
-    }
-}
-
 /// 全屏歌词页叶子视图（独立订阅 PlaybackClock，避免切回封面页时继续触发父视图重绘）
 private struct ReferenceLyricsPageView: View {
     @EnvironmentObject private var player: PlayerManager
@@ -952,64 +855,6 @@ private struct ReferenceScrubber: View {
         }
         .frame(maxWidth: 420)
         .animation(.spring(response: 0.24, dampingFraction: 0.82), value: scrubbing)
-    }
-}
-
-private struct ReferenceVolumeControl: View {
-    let accent: Color
-    let secondary: Color
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(secondary.opacity(0.84))
-            ReferenceSystemVolumeView(accent: accent, secondary: secondary)
-                .frame(height: 32)
-            Image(systemName: "speaker.wave.2.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(secondary.opacity(0.84))
-        }
-        .frame(height: 34)
-    }
-}
-
-private struct ReferenceSystemVolumeView: UIViewRepresentable {
-    let accent: Color
-    let secondary: Color
-
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
-        styleVolumeSlider(in: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {
-        styleVolumeSlider(in: uiView)
-    }
-
-    private func styleVolumeSlider(in view: MPVolumeView) {
-        let applyStyle = {
-            let sliders = allSubviews(in: view).compactMap { $0 as? UISlider }
-            sliders.forEach { slider in
-                slider.minimumTrackTintColor = UIColor(accent.opacity(0.88))
-                slider.maximumTrackTintColor = UIColor(secondary.opacity(0.32))
-                slider.thumbTintColor = UIColor(accent)
-            }
-        }
-
-        // MPVolumeView creates its internal slider during layout, so apply the tint once more after it settles.
-        applyStyle()
-        DispatchQueue.main.async {
-            applyStyle()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                applyStyle()
-            }
-        }
-    }
-
-    private func allSubviews(in view: UIView) -> [UIView] {
-        view.subviews + view.subviews.flatMap { allSubviews(in: $0) }
     }
 }
 

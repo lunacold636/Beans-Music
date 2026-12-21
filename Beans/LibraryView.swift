@@ -80,7 +80,7 @@ struct LibraryView: View {
         let _ = theme.accent
         BeansNavigationStackWithPath(path: $navigationPath) {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 TabBarAppearanceConfigurator()
                 if #unavailable(iOS 16.0) {
                     NavigationLink(

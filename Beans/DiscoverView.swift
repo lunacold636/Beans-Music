@@ -55,7 +55,6 @@ struct DiscoverView: View {
     @AppStorage("beans.pauseHomeRendering") private var homeRenderingPaused = false
     @AppStorage("beans.homeHeaderHideSort") private var homeHeaderHideSort = true
     @AppStorage("beans.homeHeaderHideRefresh") private var homeHeaderHideRefresh = true
-    @AppStorage("beans.homeWallpaperBlur") private var homeWallpaperBlur = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
 
@@ -70,7 +69,7 @@ struct DiscoverView: View {
         let _ = theme.accent
         BeansNavigationStackWithPath(path: $navigationPath) {
             ZStack {
-                GlassBackdrop(customColor: theme.customBackground, homeMode: true, wallpaperBlur: CGFloat(homeWallpaperBlur))
+                GlassBackdrop()
                 TabBarAppearanceConfigurator()
                 if #unavailable(iOS 16.0) {
                     NavigationLink(
@@ -732,8 +731,9 @@ struct QQTopListDetailView: View {
 
     var body: some View {
         let _ = theme.accent
+        let tracksForDisplay = filteredTracks
         ZStack {
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+            GlassBackdrop()
             Group {
                 if loading {
                     LoadingStateView()
@@ -746,23 +746,23 @@ struct QQTopListDetailView: View {
                         Section {
                             HStack(spacing: 12) {
                                 GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
-                                    guard !filteredTracks.isEmpty else { return }
+                                    guard !tracksForDisplay.isEmpty else { return }
                                     BeansHaptics.tap()
-                                    player.play(songs: filteredTracks, startAt: 0)
+                                    player.play(songs: tracksForDisplay, startAt: 0)
                                 }
                                 GlassButton(title: "随机播放", systemName: "shuffle") {
-                                    guard !filteredTracks.isEmpty else { return }
+                                    guard !tracksForDisplay.isEmpty else { return }
                                     BeansHaptics.tap()
-                                    player.play(songs: filteredTracks, startAt: Int.random(in: 0..<filteredTracks.count))
+                                    player.play(songs: tracksForDisplay, startAt: Int.random(in: 0..<tracksForDisplay.count))
                                 }
                             }
                             .listRowBackground(Color.clear)
                             .padding(.vertical, 8)
                         }
                         Section {
-                            ForEach(Array(filteredTracks.enumerated()), id: \.element.identityKey) { index, song in
-                                SongCell(song: song, glassRow: true, playbackContext: filteredTracks, playbackIndex: index) {
-                                    player.play(songs: filteredTracks, startAt: index)
+                            ForEach(Array(tracksForDisplay.enumerated()), id: \.element.identityKey) { index, song in
+                                SongCell(song: song, glassRow: true, playbackContext: tracksForDisplay, playbackIndex: index) {
+                                    player.play(songs: tracksForDisplay, startAt: index)
                                 }
                                 .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                 .listRowBackground(Color.clear)
@@ -831,8 +831,9 @@ struct DailySongsSheet: View {
 
     var body: some View {
         let _ = theme.accent
+        let songsForDisplay = filteredSongs
         ZStack {
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+            GlassBackdrop()
             Group {
                 if songs.isEmpty {
                     EmptyStateView(icon: "sparkles", text: "今日推荐加载中，下拉刷新试试")
@@ -841,24 +842,24 @@ struct DailySongsSheet: View {
                         Section {
                             HStack(spacing: 12) {
                                 GlassButton(title: "播放全部", systemName: "play.fill", prominent: true) {
-                                    guard !filteredSongs.isEmpty else { return }
+                                    guard !songsForDisplay.isEmpty else { return }
                                     BeansHaptics.tap()
-                                    player.play(songs: filteredSongs, startAt: 0)
+                                    player.play(songs: songsForDisplay, startAt: 0)
                                 }
                                 GlassButton(title: "随机播放", systemName: "shuffle") {
-                                    guard !filteredSongs.isEmpty else { return }
+                                    guard !songsForDisplay.isEmpty else { return }
                                     BeansHaptics.tap()
-                                    player.play(songs: filteredSongs, startAt: Int.random(in: 0..<filteredSongs.count))
+                                    player.play(songs: songsForDisplay, startAt: Int.random(in: 0..<songsForDisplay.count))
                                 }
                             }
                             .listRowBackground(Color.clear)
                             .padding(.vertical, 8)
                         }
                         Section {
-                            ForEach(Array(filteredSongs.enumerated()), id: \.element.identityKey) { index, song in
-                                SongCell(song: song, glassRow: true, playbackContext: filteredSongs, playbackIndex: index) {
+                            ForEach(Array(songsForDisplay.enumerated()), id: \.element.identityKey) { index, song in
+                                SongCell(song: song, glassRow: true, playbackContext: songsForDisplay, playbackIndex: index) {
                                     BeansHaptics.tap()
-                                    player.play(songs: filteredSongs, startAt: index)
+                                    player.play(songs: songsForDisplay, startAt: index)
                                 }
                                 .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                 .listRowBackground(Color.clear)

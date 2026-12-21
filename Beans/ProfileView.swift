@@ -14,19 +14,11 @@ struct SettingsView: View {
     @ObservedObject private var qqAuth = QQMusicAuth.shared
 
     @State private var showQQLogin = false
-    @State private var confirmQQLogout = false
+    @State private var showQQAccountDetail = false
     @State private var showPlaybackSettings = false
     /// 更新日志
-    @State private var showChangelog = false
-    @State private var backupDoc: BackupDocument?
-    @State private var showExportBackup = false
-    @State private var showRestorePicker = false
-    @State private var pendingRestore: [String: Any]?
-    @State private var showRestoreConfirm = false
+    @State private var showBackupSettings = false
     @State private var showEqualizer = false
-    @State private var backupExpanded = false
-    @State private var backupIncludeAccounts = false
-    @State private var backupMessage: String?
     /// 日志
     @State private var showLogViewer = false
 
@@ -37,7 +29,7 @@ struct SettingsView: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         qqAccountSection
@@ -64,35 +56,15 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(themeMode.colorScheme)
-        .sheet(isPresented: $showChangelog) {
-            ChangelogListView()
-                .environmentObject(theme)
-        }
-        .fileExporter(
-            isPresented: $showExportBackup,
-            document: backupDoc,
-            contentType: .json,
-            defaultFilename: "Beans设置备份-\(Self.backupDateString())"
-        ) { result in
-            switch result {
-            case .success:
-                backupMessage = "配置备份已导出"
-                ToastCenter.shared.show("配置备份已导出")
-            case .failure(let error):
-                backupMessage = "导出失败：\(error.localizedDescription)"
-                ToastCenter.shared.show("导出失败")
-            }
-        }
         .sheet(isPresented: $showQQLogin) {
             QQLoginSheet()
                 .environmentObject(theme)
         }
-        .confirmationDialog("确定退出 QQ 音乐登录吗？", isPresented: $confirmQQLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) {
-                qqAuth.logout()
-                ToastCenter.shared.show("已退出 QQ 音乐登录")
+        .sheet(isPresented: $showQQAccountDetail) {
+            QQAccountDetailSheet {
+                showQQLogin = true
             }
-            Button("取消", role: .cancel) {}
+            .environmentObject(theme)
         }
         .sheet(isPresented: $showLogViewer) {
             LogViewerSheet(importedText: nil)
@@ -106,17 +78,9 @@ struct SettingsView: View {
             PlaybackSettingsSheet()
                 .environmentObject(theme)
         }
-        .fullScreenCover(isPresented: $showRestorePicker) {
-            BackupDocumentPicker { url in
-                handleBackupImport(url)
-            }
-            .ignoresSafeArea()
-        }
-        .confirmationDialog("导入备份将覆盖当前部分设置，是否继续？", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
-            Button("恢复", role: .destructive) {
-                applyRestore(pendingRestore)
-            }
-            Button("取消", role: .cancel) {}
+        .sheet(isPresented: $showBackupSettings) {
+            BackupSettingsSheet()
+                .environmentObject(theme)
         }
         .onAppear {
             homeRenderingPaused = true
@@ -167,27 +131,9 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 6)
                 if qqAuth.isLoggedIn {
-                    Menu {
-                        Button {
-                            BeansHaptics.tap()
-                            showQQLogin = true
-                        } label: {
-                            Label("更新 Cookie", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        Button(role: .destructive) {
-                            BeansHaptics.tap()
-                            confirmQQLogout = true
-                        } label: {
-                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                        }
-                    } label: {
-                        Text("管理")
-                            .font(BeansFont.appFont(13, .medium))
-                            .foregroundStyle(Color.beansAmber)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background { BeansSurface(shape: Capsule()) }
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.beansComment.opacity(0.6))
                 } else {
                     Button {
                         BeansHaptics.tap()
@@ -207,7 +153,11 @@ struct SettingsView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 BeansHaptics.tap()
-                showQQLogin = true
+                if qqAuth.isLoggedIn {
+                    showQQAccountDetail = true
+                } else {
+                    showQQLogin = true
+                }
             }
             .background {
                 BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -290,349 +240,37 @@ struct SettingsView: View {
         .buttonStyle(GlassPressButtonStyle(scale: 0.98))
     }
 
-    /// 更新日志入口
-    private var changelogSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                BeansHaptics.tap()
-                showChangelog = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Color.beansAmber)
-                        .frame(width: 28)
-                    Text("更新日志")
+    private var backupSection: some View {
+        Button {
+            BeansHaptics.select()
+            showBackupSettings = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "externaldrive.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.beansAmber)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("备份与恢复")
                         .font(BeansFont.appFont(15))
                         .foregroundStyle(Color.beansLabel)
-                    Spacer()
-                    Text("v\(ChangelogStore.currentVersion)")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.beansComment.opacity(0.6))
-                }
-                .padding(16)
-                .background {
-                                    BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
-            }
-            .buttonStyle(.plain)
-            .beansCardShadow(radius: 8, y: 3)
-        }
-    }
-    private var backupSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                BeansHaptics.select()
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    backupExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "externaldrive.fill")
-                        .foregroundStyle(Color.beansAmber)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("备份与恢复")
-                            .font(BeansFont.appFont(15))
-                            .foregroundStyle(Color.beansLabel)
-                    }
-                    Spacer()
-                    Image(systemName: backupExpanded ? "chevron.up" : "chevron.down")
+                    Text("导出配置或从备份文件恢复")
+                        .font(BeansFont.appFont(11))
                         .foregroundStyle(Color.beansComment)
                 }
-                .padding(14)
-                .background {
-                    BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.beansComment.opacity(0.6))
             }
-            .buttonStyle(.plain)
-
-            if backupExpanded {
-            VStack(spacing: 10) {
-                Toggle("备份登录信息", isOn: $backupIncludeAccounts)
-                    .tint(Color.beansAmber)
-                    .font(BeansFont.appFont(13))
-                Divider().opacity(0.35)
-                Text("默认不带账号登录信息；开启后会将登录凭证（含续期密钥）明文写入备份文件，请妥善保管勿分享他人")
-                    .font(BeansFont.appFont(11))
-                    .foregroundStyle(Color.beansComment)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
             .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            HStack(spacing: 10) {
-                backupActionButton(icon: "square.and.arrow.up", title: "导出备份") {
-                    BeansHaptics.tap()
-                    exportBackup(includeAccounts: backupIncludeAccounts, includeWallpapers: false)
-                }
-                backupActionButton(icon: "square.and.arrow.down", title: "导入恢复") {
-                    BeansHaptics.tap()
-                    showRestorePicker = true
-                }
-            }
-            if let backupMessage {
-                Text(backupMessage)
-                    .font(BeansFont.appFont(11))
-                    .foregroundStyle(Color.beansComment)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            }
+            .contentShape(Rectangle())
         }
-    }
-
-    private func backupActionButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                Text(LocalizedStringKey(title))
-            }
-            .font(BeansFont.appFont(14, .semibold))
-            .foregroundStyle(Color.beansLabel)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.95))
-    }
-
-    private static func isAccountBackupKey(_ key: String) -> Bool {
-        key == "beans.user"
-            || key.hasPrefix("beans.netease.")
-            || key.hasPrefix("beans.qqmusic.")
-            || key.hasPrefix("beans.kugou.")
-    }
-
-    private static func isPrivacyBackupKey(_ key: String) -> Bool {
-        key.hasPrefix("beans.search.")
-            || key.hasPrefix("beans.log")
-            || key.hasPrefix("beans.crash")
-            || key == "beans.thirdPartyAPIKeys"
-            || key == "beans.launchInProgress"
-            || key == "beans.wallpapers.deleted"
-    }
-
-    private static func isWallpaperBackupKey(_ key: String) -> Bool {
-        key == "beans.background.image"
-            || key == "beans.background.image.light"
-            || key == "beans.background.image.dark"
-            || key == "beans.background.custom"
-            || key == "beans.background.custom.light"
-            || key == "beans.background.custom.dark"
-            || key == "beans.wallpapers.list"
-            || key == "beans.wallpapers.data"
-            || key == "beans.lyricBackground.image"
-            || key == "beans.lyricBackground.data"
-    }
-
-    private static func isSystemBackupKey(_ key: String) -> Bool {
-        key.hasPrefix("Apple")
-            || key.hasPrefix("NS")
-            || key.hasPrefix("com.apple.")
-            || key == "AddingEmojiKeybordHandled"
-    }
-
-    private static func isBackupCandidateKey(_ key: String) -> Bool {
-        key.hasPrefix("beans.") && !isSystemBackupKey(key)
-    }
-
-    private static func isExcludedBackupKey(_ key: String, includeAccounts: Bool = false, includeWallpapers: Bool = true) -> Bool {
-        (!includeAccounts && isAccountBackupKey(key))
-            || (!includeWallpapers && isWallpaperBackupKey(key))
-            || isPrivacyBackupKey(key)
-            || key == "beans.backup.meta"
-            || key == "beans.font.restore"
-    }
-
-    /// 导出：收集本 App 设置，排除账号、搜索记录和日志，交给系统原生导出面板
-    private func exportBackup(includeAccounts: Bool, includeWallpapers: Bool) {
-        let defaults = UserDefaults.standard
-        var payload: [String: Any] = [:]
-        if includeWallpapers {
-            theme.refreshWallpaperBackupForExport()
-            LyricBackgroundStore.refreshForExport()
-        }
-        for (key, value) in defaults.dictionaryRepresentation() {
-            guard Self.isBackupCandidateKey(key) else { continue }
-            guard !Self.isExcludedBackupKey(key, includeAccounts: includeAccounts, includeWallpapers: includeWallpapers) else { continue }
-            // 超大原始 Data 直接跳过（壁纸 base64 已以字符串形式存于 beans.wallpapers.data，不受影响）
-            if let data = value as? Data, data.count > 2 * 1024 * 1024 { continue }
-            let safe = backupJSONSafe(value)
-            // 逐个校验可序列化，异常类型直接跳过，避免整份备份生成失败
-            guard JSONSerialization.isValidJSONObject([key: safe]) else { continue }
-            payload[key] = safe
-        }
-        // 账号 Cookie 与续期凭证存在 Keychain 中，开启「备份登录信息」时显式写入备份载荷
-        if includeAccounts {
-            let cookies = QQMusicAuth.shared.backupCookiesSnapshot
-            if !cookies.isEmpty {
-                payload["beans.qqmusic.cookie.v1"] = cookies
-            }
-            if let meta = QQMusicAuth.shared.loadRefreshMetaFromKeychain(),
-               let metaData = try? JSONEncoder().encode(meta),
-               let metaObj = try? JSONSerialization.jsonObject(with: metaData) {
-                payload["beans.qqmusic.refresh.v1"] = metaObj
-            }
-        }
-        // 字体文件（Documents/Fonts）随备份一起导出
-        if let font = FontManager.exportFontData() {
-            payload["beans.font.restore"] = [
-                "name": font.name,
-                "data": font.data.base64EncodedString(),
-            ] as [String: Any]
-        }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        payload["beans.backup.meta"] = [
-            "app": "Beans Music",
-            "created": ISO8601DateFormatter().string(from: Date()),
-            "version": version,
-            "includedAccounts": includeAccounts,
-            "includedWallpapers": includeWallpapers,
-            "excluded": [
-                includeAccounts ? nil : "account",
-                includeWallpapers ? nil : "wallpapers",
-                "search history",
-                "logs",
-            ].compactMap { $0 }.joined(separator: ", "),
-        ] as [String: Any]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else {
-            backupMessage = "备份生成失败：存在无法序列化的设置项"
-            ToastCenter.shared.show("备份生成失败")
-            return
-        }
-        backupDoc = BackupDocument(data: data)
-        backupMessage = nil
-        BeansLogger.shared.log("导出配置备份（\(payload.count) 项，账号=\(includeAccounts ? "包含" : "排除") 壁纸=\(includeWallpapers ? "包含" : "排除")）", level: .info)
-        showExportBackup = true
-    }
-
-    private static func backupDateString() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
-    }
-
-    /// 读取用户选择的备份文件并解析，弹确认后恢复
-    private func handleBackupImport(_ url: URL) {
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            ToastCenter.shared.show("备份文件解析失败")
-            return
-        }
-        pendingRestore = json
-        showRestoreConfirm = true
-    }
-
-    /// 恢复：把 JSON 备份中除账号、搜索记录和日志外的本 App 设置写回 UserDefaults
-    private func applyRestore(_ json: [String: Any]?) {
-        guard let json else { return }
-        let defaults = UserDefaults.standard
-        var count = 0
-        for (key, value) in json {
-            guard Self.isBackupCandidateKey(key) else { continue }
-            guard !Self.isExcludedBackupKey(key, includeAccounts: true, includeWallpapers: true) else { continue }
-            guard let restored = backupPlistSafe(value) else { continue }
-            defaults.set(restored, forKey: key)
-            count += 1
-        }
-        // 兼容旧备份：旧版本只有一套背景，恢复后让浅色和深色都继承它。
-        if json["beans.background.custom.light"] == nil,
-           json["beans.background.custom.dark"] == nil,
-           let legacy = json["beans.background.custom"] as? String {
-            defaults.set(legacy, forKey: "beans.background.custom.light")
-            defaults.set(legacy, forKey: "beans.background.custom.dark")
-        }
-        if json["beans.background.image.light"] == nil,
-           json["beans.background.image.dark"] == nil,
-           let legacy = json["beans.background.image"] as? String {
-            defaults.set(legacy, forKey: "beans.background.image.light")
-            defaults.set(legacy, forKey: "beans.background.image.dark")
-        }
-        theme.reloadBackgroundSettings()
-        defaults.removeObject(forKey: "beans.wallpapers.deleted")
-        // 恢复壁纸：写回 beans.wallpapers.* 后重建文件（沙盒路径变化也能恢复）
-        theme.reloadWallpapersFromBackup()
-        // 恢复歌词背景图片：路径变化时按备份的 base64 重建文件
-        LyricBackgroundStore.restoreFromBackup()
-        // 恢复登录 Cookie 与续期元数据（写入 Keychain 并立即激活登录态）
-        if let rawCookies = json["beans.qqmusic.cookie.v1"] as? [String: Any] {
-            let cookies = rawCookies.reduce(into: [String: String]()) { result, pair in
-                if let val = pair.value as? String, !val.isEmpty {
-                    result[pair.key] = val
-                }
-            }
-            var restoredMeta: QQMusicAuth.RefreshCredentialMeta?
-            if let rawMeta = json["beans.qqmusic.refresh.v1"],
-               JSONSerialization.isValidJSONObject(rawMeta),
-               let metaData = try? JSONSerialization.data(withJSONObject: rawMeta) {
-                restoredMeta = try? JSONDecoder().decode(QQMusicAuth.RefreshCredentialMeta.self, from: metaData)
-            }
-            if !cookies.isEmpty {
-                let nick = json["beans.qqmusic.nickname.v1"] as? String
-                QQMusicAuth.shared.importCookies(cookies, nickname: nick, refreshMeta: restoredMeta)
-                defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
-                defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
-                count += 1
-            }
-        }
-        // 恢复字体文件
-        if let fontPayload = json["beans.font.restore"] as? [String: Any],
-           let name = fontPayload["name"] as? String,
-           let b64 = fontPayload["data"] as? String,
-           let fontData = Data(base64Encoded: b64) {
-            if FontManager.restoreFont(name: name, data: fontData) {
-                count += 1
-            }
-        }
-        BeansLogger.shared.log("恢复配置备份：\(count) 项设置", level: .info)
-        if count > 0 {
-            BeansHaptics.success()
-            backupMessage = "已恢复 \(count) 项设置，部分设置需重启应用后完全生效"
-            ToastCenter.shared.show("已恢复 \(count) 项设置")
-        } else {
-            backupMessage = "备份中未找到可恢复的设置"
-        }
-    }
-
-    /// 任意 UserDefaults 值 → JSON 可序列化（Data 转 base64、Date 转时间戳）
-    private func backupJSONSafe(_ value: Any) -> Any {
-        if let data = value as? Data {
-            return ["__beansData__": data.base64EncodedString()]
-        }
-        if let date = value as? Date { return date.timeIntervalSince1970 }
-        if let dict = value as? [String: Any] { return dict.mapValues { backupJSONSafe($0) } }
-        if let array = value as? [Any] { return array.map { backupJSONSafe($0) } }
-        if let dict = value as? [String: String] { return dict }
-        if let array = value as? [String] { return array }
-        return value
-    }
-
-    /// JSON 值 → UserDefaults 可存类型（只保留 plist 兼容类型）
-    private func backupPlistSafe(_ value: Any) -> Any? {
-        if let dict = value as? [String: Any], dict.count == 1,
-           let b64 = dict["__beansData__"] as? String,
-           let data = Data(base64Encoded: b64) {
-            return data
-        }
-        if value is String || value is NSNumber { return value }
-        if let array = value as? [Any] {
-            let mapped = array.compactMap { backupPlistSafe($0) }
-            return mapped.count == array.count ? mapped : nil
-        }
-        if let dict = value as? [String: Any] {
-            var result: [String: Any] = [:]
-            for (k, v) in dict {
-                guard let mv = backupPlistSafe(v) else { return nil }
-                result[k] = mv
-            }
-            return result
-        }
-        return nil
+        .buttonStyle(GlassPressButtonStyle(scale: 0.98))
     }
 
     /// 日志：查看 / 清空（导出入口放在日志查看器右上角）
@@ -709,69 +347,6 @@ struct SettingsView: View {
             .beansCardShadow(radius: 8, y: 3)
         }
     }
-
-    private var footerNote: some View {
-        VStack(spacing: 6) {
-            Text("Beans Music · 仅供学习交流，纯 AI 实现此应用")
-                .font(BeansFont.appFont(11))
-                .foregroundStyle(Color.beansComment.opacity(0.7))
-            Text("纯粹 QQ 音乐客户端")
-                .font(BeansFont.appFont(11))
-                .foregroundStyle(Color.beansComment.opacity(0.7))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 4)
-    }
-
-    /// 壁纸格子：点击应用到所选外观；使用中的壁纸显示主题色边框+勾选；右上角删除
-    private func wallpaperCell(path: String, appearance: BeansWallpaperAppearance) -> some View {
-        let isActive = path == theme.backgroundImagePath(for: appearance.colorScheme)
-        return ZStack(alignment: .topTrailing) {
-            Button {
-                BeansHaptics.tap()
-                theme.applyWallpaper(at: path, for: appearance.colorScheme)
-            } label: {
-                Group {
-                    if let img = BeansImageFileCache.image(at: path) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color.beansGlassFill
-                    }
-                }
-                .frame(height: 108)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(alignment: .bottomTrailing) {
-                    if isActive {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(Color.beansAmber)
-                            .background { BeansSurface(shape: Circle()) }
-                            .padding(5)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                BeansHaptics.medium()
-                theme.deleteWallpaper(at: path)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.beansComment)
-                    .frame(width: 28, height: 28)
-                    .background { BeansSurface(shape: Circle()) }
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .padding(6)
-            }
-            .buttonStyle(.plain)
-            .zIndex(2)
-        }
-    }
 }
 
 // MARK: - 均衡器
@@ -793,7 +368,7 @@ struct PlaybackSettingsSheet: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 ScrollView {
                     VStack(spacing: 14) {
                         VStack(spacing: 14) {
@@ -1017,6 +592,653 @@ struct PlaybackSettingsSheet: View {
     }
 }
 
+struct BackupSettingsSheet: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var backupIncludeAccounts = false
+    @State private var backupDoc: BackupDocument?
+    @State private var showExportBackup = false
+    @State private var showRestorePicker = false
+    @State private var pendingRestore: [String: Any]?
+    @State private var showRestoreConfirm = false
+    @State private var backupMessage: String?
+
+    var body: some View {
+        BeansNavigationStack {
+            ZStack {
+                GlassBackdrop()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(spacing: 10) {
+                            Toggle("备份登录信息", isOn: $backupIncludeAccounts)
+                                .tint(Color.beansAmber)
+                                .font(BeansFont.appFont(14))
+                            Divider().opacity(0.35)
+                            Text("默认不带账号登录信息；开启后会将登录凭证（含续期密钥）明文写入备份文件，请妥善保管勿分享他人")
+                                .font(BeansFont.appFont(11))
+                                .foregroundStyle(Color.beansComment)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(16)
+                        .background {
+                            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+
+                        HStack(spacing: 10) {
+                            backupActionButton(icon: "square.and.arrow.up", title: "导出备份") {
+                                BeansHaptics.tap()
+                                exportBackup(includeAccounts: backupIncludeAccounts, includeWallpapers: false)
+                            }
+                            backupActionButton(icon: "square.and.arrow.down", title: "导入恢复") {
+                                BeansHaptics.tap()
+                                showRestorePicker = true
+                            }
+                        }
+
+                        if let backupMessage {
+                            Text(backupMessage)
+                                .font(BeansFont.appFont(12))
+                                .foregroundStyle(Color.beansComment)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .beansScrollIndicatorsHidden()
+            }
+            .navigationTitle("备份与恢复")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .fileExporter(
+            isPresented: $showExportBackup,
+            document: backupDoc,
+            contentType: .json,
+            defaultFilename: "Beans设置备份-\(Self.backupDateString())"
+        ) { result in
+            switch result {
+            case .success:
+                backupMessage = "配置备份已导出"
+                ToastCenter.shared.show("配置备份已导出")
+            case .failure(let error):
+                backupMessage = "导出失败：\(error.localizedDescription)"
+                ToastCenter.shared.show("导出失败")
+            }
+        }
+        .fullScreenCover(isPresented: $showRestorePicker) {
+            BackupDocumentPicker { url in
+                handleBackupImport(url)
+            }
+            .ignoresSafeArea()
+        }
+        .confirmationDialog("导入备份将覆盖当前部分设置，是否继续？", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
+            Button("恢复", role: .destructive) {
+                applyRestore(pendingRestore)
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func backupActionButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(LocalizedStringKey(title))
+            }
+            .font(BeansFont.appFont(14, .semibold))
+            .foregroundStyle(Color.beansLabel)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+        .buttonStyle(GlassPressButtonStyle(scale: 0.95))
+    }
+
+    private static func isAccountBackupKey(_ key: String) -> Bool {
+        key == "beans.user"
+            || key.hasPrefix("beans.netease.")
+            || key.hasPrefix("beans.qqmusic.")
+            || key.hasPrefix("beans.kugou.")
+    }
+
+    private static func isPrivacyBackupKey(_ key: String) -> Bool {
+        key.hasPrefix("beans.search.")
+            || key.hasPrefix("beans.log")
+            || key.hasPrefix("beans.crash")
+            || key == "beans.thirdPartyAPIKeys"
+            || key == "beans.launchInProgress"
+            || key == "beans.wallpapers.deleted"
+    }
+
+    private static func isWallpaperBackupKey(_ key: String) -> Bool {
+        key == "beans.background.image"
+            || key == "beans.background.image.light"
+            || key == "beans.background.image.dark"
+            || key == "beans.background.custom"
+            || key == "beans.background.custom.light"
+            || key == "beans.background.custom.dark"
+            || key == "beans.wallpapers.list"
+            || key == "beans.wallpapers.data"
+            || key == "beans.lyricBackground.image"
+            || key == "beans.lyricBackground.data"
+    }
+
+    private static func isSystemBackupKey(_ key: String) -> Bool {
+        key.hasPrefix("Apple")
+            || key.hasPrefix("NS")
+            || key.hasPrefix("com.apple.")
+            || key == "AddingEmojiKeybordHandled"
+    }
+
+    private static func isBackupCandidateKey(_ key: String) -> Bool {
+        key.hasPrefix("beans.") && !isSystemBackupKey(key)
+    }
+
+    private static func isExcludedBackupKey(_ key: String, includeAccounts: Bool = false, includeWallpapers: Bool = true) -> Bool {
+        (!includeAccounts && isAccountBackupKey(key))
+            || (!includeWallpapers && isWallpaperBackupKey(key))
+            || isPrivacyBackupKey(key)
+            || key == "beans.backup.meta"
+            || key == "beans.font.restore"
+    }
+
+    /// 导出：收集本 App 设置，排除账号、搜索记录和日志，交给系统原生导出面板
+    private func exportBackup(includeAccounts: Bool, includeWallpapers: Bool) {
+        let defaults = UserDefaults.standard
+        var payload: [String: Any] = [:]
+        if includeWallpapers {
+            LyricBackgroundStore.refreshForExport()
+        }
+        for (key, value) in defaults.dictionaryRepresentation() {
+            guard Self.isBackupCandidateKey(key) else { continue }
+            guard !Self.isExcludedBackupKey(key, includeAccounts: includeAccounts, includeWallpapers: includeWallpapers) else { continue }
+            if let data = value as? Data, data.count > 2 * 1024 * 1024 { continue }
+            let safe = backupJSONSafe(value)
+            guard JSONSerialization.isValidJSONObject([key: safe]) else { continue }
+            payload[key] = safe
+        }
+        if includeAccounts {
+            let cookies = QQMusicAuth.shared.backupCookiesSnapshot
+            if !cookies.isEmpty {
+                payload["beans.qqmusic.cookie.v1"] = cookies
+            }
+            if let meta = QQMusicAuth.shared.loadRefreshMetaFromKeychain(),
+               let metaData = try? JSONEncoder().encode(meta),
+               let metaObj = try? JSONSerialization.jsonObject(with: metaData) {
+                payload["beans.qqmusic.refresh.v1"] = metaObj
+            }
+        }
+        if let font = FontManager.exportFontData() {
+            payload["beans.font.restore"] = [
+                "name": font.name,
+                "data": font.data.base64EncodedString(),
+            ] as [String: Any]
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        payload["beans.backup.meta"] = [
+            "app": "Beans Music",
+            "created": ISO8601DateFormatter().string(from: Date()),
+            "version": version,
+            "includedAccounts": includeAccounts,
+            "includedWallpapers": includeWallpapers,
+            "excluded": [
+                includeAccounts ? nil : "account",
+                includeWallpapers ? nil : "wallpapers",
+                "search history",
+                "logs",
+            ].compactMap { $0 }.joined(separator: ", "),
+        ] as [String: Any]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else {
+            backupMessage = "备份生成失败：存在无法序列化的设置项"
+            ToastCenter.shared.show("备份生成失败")
+            return
+        }
+        backupDoc = BackupDocument(data: data)
+        backupMessage = nil
+        BeansLogger.shared.log("导出配置备份（\(payload.count) 项，账号=\(includeAccounts ? "包含" : "排除") 壁纸=\(includeWallpapers ? "包含" : "排除")）", level: .info)
+        showExportBackup = true
+    }
+
+    private static func backupDateString() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
+    /// 读取用户选择的备份文件并解析，弹确认后恢复
+    private func handleBackupImport(_ url: URL) {
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            ToastCenter.shared.show("备份文件解析失败")
+            return
+        }
+        pendingRestore = json
+        showRestoreConfirm = true
+    }
+
+    /// 恢复：把 JSON 备份中除账号、搜索记录和日志外的本 App 设置写回 UserDefaults
+    private func applyRestore(_ json: [String: Any]?) {
+        guard let json else { return }
+        let defaults = UserDefaults.standard
+        var count = 0
+        for (key, value) in json {
+            guard Self.isBackupCandidateKey(key) else { continue }
+            guard !Self.isExcludedBackupKey(key, includeAccounts: true, includeWallpapers: true) else { continue }
+            guard let restored = backupPlistSafe(value) else { continue }
+            defaults.set(restored, forKey: key)
+            count += 1
+        }
+        if json["beans.background.custom.light"] == nil,
+           json["beans.background.custom.dark"] == nil,
+           let legacy = json["beans.background.custom"] as? String {
+            defaults.set(legacy, forKey: "beans.background.custom.light")
+            defaults.set(legacy, forKey: "beans.background.custom.dark")
+        }
+        if json["beans.background.image.light"] == nil,
+           json["beans.background.image.dark"] == nil,
+           let legacy = json["beans.background.image"] as? String {
+            defaults.set(legacy, forKey: "beans.background.image.light")
+            defaults.set(legacy, forKey: "beans.background.image.dark")
+        }
+        LyricBackgroundStore.restoreFromBackup()
+        if let rawCookies = json["beans.qqmusic.cookie.v1"] as? [String: Any] {
+            let cookies = rawCookies.reduce(into: [String: String]()) { result, pair in
+                if let val = pair.value as? String, !val.isEmpty {
+                    result[pair.key] = val
+                }
+            }
+            var restoredMeta: QQMusicAuth.RefreshCredentialMeta?
+            if let rawMeta = json["beans.qqmusic.refresh.v1"],
+               JSONSerialization.isValidJSONObject(rawMeta),
+               let metaData = try? JSONSerialization.data(withJSONObject: rawMeta) {
+                restoredMeta = try? JSONDecoder().decode(QQMusicAuth.RefreshCredentialMeta.self, from: metaData)
+            }
+            if !cookies.isEmpty {
+                let nick = json["beans.qqmusic.nickname.v1"] as? String
+                QQMusicAuth.shared.importCookies(cookies, nickname: nick, refreshMeta: restoredMeta)
+                defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
+                defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
+                count += 1
+            }
+        }
+        if let fontPayload = json["beans.font.restore"] as? [String: Any],
+           let name = fontPayload["name"] as? String,
+           let b64 = fontPayload["data"] as? String,
+           let fontData = Data(base64Encoded: b64) {
+            if FontManager.restoreFont(name: name, data: fontData) {
+                count += 1
+            }
+        }
+        BeansLogger.shared.log("恢复配置备份：\(count) 项设置", level: .info)
+        if count > 0 {
+            BeansHaptics.success()
+            backupMessage = "已恢复 \(count) 项设置，部分设置需重启应用后完全生效"
+            ToastCenter.shared.show("已恢复 \(count) 项设置")
+        } else {
+            backupMessage = "备份中未找到可恢复的设置"
+        }
+    }
+
+    private func backupJSONSafe(_ value: Any) -> Any {
+        if let data = value as? Data {
+            return ["__beansData__": data.base64EncodedString()]
+        }
+        if let date = value as? Date { return date.timeIntervalSince1970 }
+        if let dict = value as? [String: Any] { return dict.mapValues { backupJSONSafe($0) } }
+        if let array = value as? [Any] { return array.map { backupJSONSafe($0) } }
+        if let dict = value as? [String: String] { return dict }
+        if let array = value as? [String] { return array }
+        return value
+    }
+
+    private func backupPlistSafe(_ value: Any) -> Any? {
+        if let dict = value as? [String: Any], dict.count == 1,
+           let b64 = dict["__beansData__"] as? String,
+           let data = Data(base64Encoded: b64) {
+            return data
+        }
+        if value is String || value is NSNumber { return value }
+        if let array = value as? [Any] {
+            let mapped = array.compactMap { backupPlistSafe($0) }
+            return mapped.count == array.count ? mapped : nil
+        }
+        if let dict = value as? [String: Any] {
+            var result: [String: Any] = [:]
+            for (k, v) in dict {
+                guard let mv = backupPlistSafe(v) else { return nil }
+                result[k] = mv
+            }
+            return result
+        }
+        return nil
+    }
+}
+
+struct QQAccountDetailSheet: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
+
+    let onSwitchAccount: () -> Void
+
+    @State private var detail: QQMusicAuth.AccountDetailInfo?
+    @State private var isLoading = true
+    @State private var isRefreshingToken = false
+    @State private var confirmLogout = false
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        BeansNavigationStack {
+            ZStack {
+                GlassBackdrop()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        headerCard
+                        membershipCard
+                        statsCardIfAvailable
+                        credentialCard
+                        actionsCard
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .beansScrollIndicatorsHidden()
+            }
+            .navigationTitle("QQ 音乐账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task {
+            await loadDetail()
+        }
+        .confirmationDialog("确定退出 QQ 音乐登录吗？", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                qqAuth.logout()
+                ToastCenter.shared.show("已退出 QQ 音乐登录")
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var headerCard: some View {
+        HStack(spacing: 14) {
+            Group {
+                if let urlString = detail?.avatarURL, let url = URL(string: urlString) {
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            avatarPlaceholder
+                        }
+                    }
+                } else {
+                    avatarPlaceholder
+                }
+            }
+            .frame(width: 56, height: 56)
+            .clipShape(Circle())
+            .overlay {
+                Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text((detail?.nickname.isEmpty == false ? detail?.nickname : nil) ?? (qqAuth.nickname.isEmpty ? "QQ 音乐用户" : qqAuth.nickname))
+                        .font(BeansFont.appFont(17, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                        .lineLimit(1)
+                    if let badge = detail?.vipBadge ?? qqAuth.vipBadge {
+                        VIPBadgeView(text: badge)
+                    }
+                }
+
+                let currentUin = detail?.uin ?? qqAuth.uin
+                if !currentUin.isEmpty && currentUin != "0" {
+                    Text("账号 ID：\(currentUin)")
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                }
+
+                if let method = detail?.loginMethod {
+                    Text(method)
+                        .font(BeansFont.appFont(11, .medium))
+                        .foregroundStyle(Color.beansAmber)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background {
+                            Capsule().fill(Color.beansAmber.opacity(0.14))
+                        }
+                }
+            }
+
+            Spacer()
+            if isLoading {
+                ProgressView()
+                    .tint(Color.beansAmber)
+            }
+        }
+        .padding(16)
+        .background {
+            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private var avatarPlaceholder: some View {
+        ZStack {
+            Circle().fill(Color.beansAmber.opacity(0.16))
+            Image(systemName: "person.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(Color.beansAmber)
+        }
+    }
+
+    private var membershipCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("会员状态")
+                .font(BeansFont.appFont(13, .semibold))
+                .foregroundStyle(Color.beansComment)
+
+            detailRow(
+                title: "当前等级",
+                value: {
+                    let badge = detail?.vipBadge ?? qqAuth.vipBadge
+                    if let badge {
+                        if let level = detail?.vipLevel {
+                            return "\(badge) · Lv.\(level)"
+                        }
+                        return badge
+                    }
+                    return "普通用户"
+                }()
+            )
+
+            if let expire = detail?.vipExpireText {
+                Divider().opacity(0.3)
+                detailRow(title: "会员到期", value: expire)
+            }
+        }
+        .padding(16)
+        .background {
+            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var statsCardIfAvailable: some View {
+        if let d = detail,
+           d.likedSongsCount != nil || d.createdPlaylistsCount != nil || d.followingCount != nil || d.followersCount != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("主页统计")
+                    .font(BeansFont.appFont(13, .semibold))
+                    .foregroundStyle(Color.beansComment)
+
+                HStack(spacing: 0) {
+                    if let liked = d.likedSongsCount {
+                        statItem(title: "我喜欢", value: "\(liked)")
+                    }
+                    if let playlists = d.createdPlaylistsCount {
+                        statItem(title: "歌单", value: "\(playlists)")
+                    }
+                    if let following = d.followingCount {
+                        statItem(title: "关注", value: "\(following)")
+                    }
+                    if let followers = d.followersCount {
+                        statItem(title: "粉丝", value: "\(followers)")
+                    }
+                }
+            }
+            .padding(16)
+            .background {
+                BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+    }
+
+    private func statItem(title: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(BeansFont.appFont(16, .semibold))
+                .foregroundStyle(Color.beansLabel)
+            Text(title)
+                .font(BeansFont.appFont(11))
+                .foregroundStyle(Color.beansComment)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var credentialCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("登录凭证与续期")
+                .font(BeansFont.appFont(13, .semibold))
+                .foregroundStyle(Color.beansComment)
+
+            detailRow(
+                title: "自动续期",
+                value: (detail?.hasAutoRefresh ?? false) ? "已开启" : "仅 Cookie（需手动更新）"
+            )
+
+            if let refreshedAt = detail?.lastRefreshedAt {
+                Divider().opacity(0.3)
+                detailRow(title: "上次刷新", value: Self.dateFormatter.string(from: refreshedAt))
+            }
+
+            if let expiresAt = detail?.tokenExpiresAt {
+                Divider().opacity(0.3)
+                detailRow(title: "凭证有效期至", value: Self.dateFormatter.string(from: expiresAt))
+            }
+
+            Divider().opacity(0.3)
+            Button {
+                BeansHaptics.tap()
+                Task { await refreshAccountNow() }
+            } label: {
+                HStack {
+                    Image(systemName: "arrow.clockwise")
+                    Text(isRefreshingToken ? "正在刷新..." : "立即刷新资料与续期")
+                }
+                .font(BeansFont.appFont(13, .medium))
+                .foregroundStyle(Color.beansAmber)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+            .disabled(isRefreshingToken)
+        }
+        .padding(16)
+        .background {
+            BeansGlass(shape: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private var actionsCard: some View {
+        VStack(spacing: 10) {
+            Button {
+                BeansHaptics.tap()
+                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    onSwitchAccount()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Text("更换账号 / 更新 Cookie")
+                }
+                .font(BeansFont.appFont(14, .semibold))
+                .foregroundStyle(Color.beansLabel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background {
+                    BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+            }
+            .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+
+            Button(role: .destructive) {
+                BeansHaptics.tap()
+                confirmLogout = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                    Text("退出登录")
+                }
+                .font(BeansFont.appFont(14, .semibold))
+                .foregroundStyle(Color.red)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background {
+                    BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+            }
+            .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+        }
+    }
+
+    private func detailRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .font(BeansFont.appFont(13))
+                .foregroundStyle(Color.beansComment)
+            Spacer()
+            Text(value)
+                .font(BeansFont.appFont(13, .medium))
+                .foregroundStyle(Color.beansLabel)
+        }
+    }
+
+    private func loadDetail() async {
+        isLoading = true
+        detail = await qqAuth.fetchAccountDetail()
+        isLoading = false
+    }
+
+    private func refreshAccountNow() async {
+        isRefreshingToken = true
+        _ = await qqAuth.refreshTokenIfNeeded(force: true)
+        detail = await qqAuth.fetchAccountDetail()
+        isRefreshingToken = false
+        BeansHaptics.success()
+        ToastCenter.shared.show("账号信息已刷新")
+    }
+}
+
 struct EqualizerSettingsView: View {
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
@@ -1048,7 +1270,7 @@ struct EqualizerSettingsView: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         EqualizerResponseView(
@@ -1440,44 +1662,6 @@ private struct EqualizerResponseView: View {
     private func yPosition(_ value: Double, height: CGFloat) -> CGFloat {
         let normalized = (value + 12) / 24
         return height * CGFloat(1 - normalized)
-    }
-}
-
-// MARK: - 壁纸照片选择器（PHPicker 封装：iOS 14+ 兼容，支持多选图片）
-
-struct WallpaperPhotoPicker: UIViewControllerRepresentable {
-    let onPicked: (Data) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIViewController(context: Context) -> PHPickerViewController {
-        var config = PHPickerConfiguration()
-        config.filter = .images
-        config.selectionLimit = 0 // 0 = 多选
-        let picker = PHPickerViewController(configuration: config)
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let parent: WallpaperPhotoPicker
-        init(_ parent: WallpaperPhotoPicker) { self.parent = parent }
-        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            picker.dismiss(animated: true)
-            for result in results {
-                let provider = result.itemProvider
-                if provider.canLoadObject(ofClass: UIImage.self) {
-                    provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                        guard let data, !data.isEmpty else { return }
-                        DispatchQueue.main.async {
-                            self.parent.onPicked(data)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

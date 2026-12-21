@@ -24,7 +24,7 @@ struct LogViewerSheet: View {
         let _ = theme.accent
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 VStack(spacing: 0) {
                     if let importedText {
                         ScrollView {

@@ -201,7 +201,8 @@ final class AppleMusicLayoutStore: ObservableObject {
     }
 
     func entry(for part: AppleMusicLayoutPart) -> PlayerLayoutEntry {
-        entries[part.rawValue] ?? Self.defaultEntry(for: part)
+        // 布局已固定死为默认值，不再读取历史自定义存档。
+        Self.defaultEntry(for: part)
     }
 
     func set(_ entry: PlayerLayoutEntry, for part: AppleMusicLayoutPart) {

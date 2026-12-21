@@ -48,7 +48,7 @@ struct SyncedPlaylistOrderSheet: View {
             .listStyle(.plain)
             .beansScrollContentBackgroundHidden()
             .background {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

@@ -37,15 +37,6 @@ struct RootView: View {
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage("beans.tabLabelsVisible") private var tabLabelsVisible = true
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
-    @State private var showWhatsNew = false
-    @State private var updateInfo: UpdateChecker.ReleaseInfo?
-    @State private var showUpdateAlert = false
-    @ObservedObject private var ipaDownloader = IPADownloader.shared
-    @State private var showUpdateDownloadOverlay = false
-    @State private var updateShareFile: ShareFileItem?
-    @State private var updateShareFileURL: URL?
-    @State private var updateDownloadError = ""
-    @State private var showUpdateDownloadError = false
     private var themeMode: BeansThemeMode {
         BeansThemeMode(rawValue: themeModeRaw) ?? .system
     }
@@ -112,111 +103,13 @@ struct RootView: View {
             // 启动已完成：标记本次启动正常（供下次启动检测闪退）
             CrashReporter.shared.markLaunchCompleted()
         }
-        .overlay {
-            if showUpdateAlert, let info = updateInfo {
-                UpdatePromptOverlay(
-                    info: info,
-                    onOpen: {
-                        showUpdateAlert = false
-                        if let assetURL = info.assetURL {
-                            startUpdateDownload(info: info, assetURL: assetURL)
-                        } else {
-                            UIApplication.shared.open(info.htmlURL)
-                        }
-                    },
-                    onRemindLater: {
-                        UpdateChecker.suppress(version: info.version)
-                        showUpdateAlert = false
-                    },
-                    onDismiss: {
-                        showUpdateAlert = false
-                    }
-                )
-                .transition(.opacity)
-                .zIndex(20)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            guard player.isPlaying, player.currentSong != nil, !showPlayer else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                showPlayer = true
             }
-        }
-        .overlay {
-            if showUpdateDownloadOverlay {
-                updateDownloadProgressOverlay
-                    .zIndex(21)
-            }
-        }
-        .sheet(item: $updateShareFile, onDismiss: cleanupUpdateShareFile) { item in
-            ShareSheet(items: [item.url])
-        }
-        .alert("更新下载失败", isPresented: $showUpdateDownloadError) {
-            Button("好", role: .cancel) {}
-            Button("打开 GitHub") {
-                UIApplication.shared.open(UpdateChecker.releasePageURL)
-            }
-        } message: {
-            Text(updateDownloadError)
-        }
-    }
-
-    private func startUpdateDownload(info: UpdateChecker.ReleaseInfo, assetURL: URL) {
-        showUpdateDownloadOverlay = true
-        Task {
-            do {
-                let url = try await ipaDownloader.download(assetURL: assetURL, version: info.version)
-                await MainActor.run {
-                    showUpdateDownloadOverlay = false
-                    updateShareFileURL = url
-                    updateShareFile = ShareFileItem(url: url)
-                }
-            } catch {
-                await MainActor.run {
-                    showUpdateDownloadOverlay = false
-                    updateDownloadError = error.localizedDescription
-                    showUpdateDownloadError = true
-                }
-            }
-        }
-    }
-
-    private func cleanupUpdateShareFile() {
-        guard let url = updateShareFileURL else { return }
-        try? FileManager.default.removeItem(at: url)
-        updateShareFile = nil
-        updateShareFileURL = nil
-    }
-
-    private var updateDownloadProgressOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Color.beansHighlight)
-                    Text("正在下载最新版 IPA")
-                        .font(BeansFont.appFont(15, .semibold))
-                        .foregroundStyle(Color.beansLabel)
-                }
-                if ipaDownloader.progress >= 0 {
-                    ProgressView(value: ipaDownloader.progress)
-                        .progressViewStyle(.linear)
-                        .tint(Color.beansAmber)
-                    Text("\(Int(ipaDownloader.progress * 100))%")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                } else {
-                    ProgressView()
-                        .tint(Color.beansAmber)
-                    Text("正在获取更新…")
-                        .font(BeansFont.appFont(12))
-                        .foregroundStyle(Color.beansComment)
-                }
-            }
-            .padding(22)
-            .frame(maxWidth: 300)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            }
-            .beansCardShadow(radius: 12, y: 6)
-            .padding(32)
         }
     }
 
@@ -228,7 +121,6 @@ struct RootView: View {
                     presentation: .dock,
                     transitionNamespace: nowPlayingTransition
                 )
-                .environmentObject(player.clock)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -396,7 +288,6 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
                     transitionNamespace: transitionNamespace
                 )
                     .padding(.horizontal, 12)
-                    .environmentObject(clock)
                     .environment(\.colorScheme, colorScheme)
             }
         } else {
@@ -486,106 +377,6 @@ private struct VisualEffectBlur: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
         uiView.effect = UIBlurEffect(style: style)
-    }
-}
-
-private struct UpdatePromptOverlay: View {
-    let info: UpdateChecker.ReleaseInfo
-    let onOpen: () -> Void
-    let onRemindLater: () -> Void
-    let onDismiss: () -> Void
-
-    private var details: String {
-        let body = info.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return body.isEmpty ? "本次更新暂无详细说明。" : body
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.38)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onDismiss)
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("发现新版本")
-                            .font(BeansFont.appFont(20, .bold))
-                            .foregroundStyle(Color.beansLabel)
-                        Text("Beans Music \(info.version)")
-                            .font(BeansFont.appFont(13, .semibold))
-                            .foregroundStyle(Color.beansAmber)
-                    }
-                    Spacer(minLength: 8)
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color.beansComment)
-                            .frame(width: 30, height: 30)
-                            .background(Color.beansGlassFill, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭")
-                }
-
-                Divider()
-                    .overlay(Color.beansComment.opacity(0.16))
-                    .padding(.vertical, 14)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("更新内容")
-                            .font(BeansFont.appFont(14, .semibold))
-                            .foregroundStyle(Color.beansLabel)
-                        Text(details)
-                            .font(BeansFont.appFont(13))
-                            .foregroundStyle(Color.beansComment)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let imageURL = info.notesImageURL {
-                            AsyncImage(url: imageURL) { phase in
-                                if let image = phase.image {
-                                    image.resizable().scaledToFit()
-                                } else if phase.error == nil {
-                                    ProgressView().frame(maxWidth: .infinity, minHeight: 70)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 260)
-
-                VStack(spacing: 10) {
-                    Button(action: onOpen) {
-                        Text("立即更新")
-                            .font(BeansFont.appFont(14, .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Capsule().fill(Color.beansAmber))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button("以后再说", action: onRemindLater)
-                        .font(BeansFont.appFont(13, .semibold))
-                        .foregroundStyle(Color.beansComment)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                        .buttonStyle(.plain)
-                }
-                .padding(.top, 18)
-            }
-            .padding(20)
-            .frame(maxWidth: 360)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            }
-            .beansCardShadow(radius: 16, y: 8)
-            .padding(.horizontal, 24)
-        }
     }
 }
 

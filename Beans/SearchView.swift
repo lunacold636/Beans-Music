@@ -75,7 +75,6 @@ struct SearchView: View {
 
     @State private var searching = false
     @State private var errorMessage: String?
-    @State private var showAddToPlaylist: Song?
     @State private var selectedArtist: Artist?
     @State private var selectedAlbum: Album?
     @ObservedObject private var historyStore = SearchHistoryStore.shared
@@ -91,7 +90,7 @@ struct SearchView: View {
     var body: some View {
         let _ = theme.accent
         ZStack(alignment: .top) {
-            GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+            GlassBackdrop()
             TabBarAppearanceConfigurator()
             VStack(spacing: 0) {
                 headerTitle
@@ -134,10 +133,6 @@ struct SearchView: View {
             if needsLoad {
                 Task { await startSearch(trimmed) }
             }
-        }
-        .sheet(item: $showAddToPlaylist) { song in
-            AddToLocalPlaylistSheet(song: song)
-                .environmentObject(theme)
         }
         .sheet(item: $selectedArtist) { artist in
             ArtistHomeSheet(artist: artist)
@@ -787,7 +782,7 @@ struct AlbumDetailView: View {
     var body: some View {
         BeansNavigationStack {
             ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+                GlassBackdrop()
                 if isLoading {
                     LoadingStateView()
                 } else if let errorMessage {

@@ -10,14 +10,10 @@ struct MiniPlayerView: View {
 
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var clock: PlaybackClock
     @Binding var showPlayer: Bool
     var presentation: Presentation = .dock
     var transitionNamespace: Namespace.ID?
-    @State private var miniLyrics: [LyricLine] = []
-    @State private var swipeOffset: CGFloat = 0
     @State private var suppressTapAfterSwipe = false
-    @AppStorage("beans.lyricOffset") private var lyricOffset = 0.0
     @AppStorage("beans.uiStyle") private var uiStyleRaw = BeansUIStyle.nativeClean.rawValue
     @AppStorage("beans.showSongVIPBadge") private var showSongVIPBadge = true
 
@@ -25,23 +21,6 @@ struct MiniPlayerView: View {
     private var controlSize: CGFloat { 36 }
     private var containerRadius: CGFloat { 18 }
     private var verticalPadding: CGFloat { 6 }
-
-    private var currentLyricLine: LyricLine? {
-        guard !miniLyrics.isEmpty else { return nil }
-        var low = 0
-        var high = miniLyrics.count - 1
-        var answer: LyricLine?
-        while low <= high {
-            let mid = (low + high) / 2
-            if miniLyrics[mid].time <= LyricTiming.effectiveProgress(clock.progress, userOffset: lyricOffset) {
-                answer = miniLyrics[mid]
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return answer
-    }
 
     var body: some View {
         let _ = theme.accent
@@ -61,6 +40,7 @@ struct MiniPlayerView: View {
                             .font(BeansFont.appFont(14, .semibold))
                             .foregroundStyle(Color.beansLabel)
                             .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         if showSongVIPBadge, player.currentSong?.isVIP == true {
                             Text("VIP")
                                 .font(BeansFont.appFont(8, .bold))
@@ -70,13 +50,11 @@ struct MiniPlayerView: View {
                                 .background(Capsule().fill(Color(red: 0.93, green: 0.25, blue: 0.22)))
                         }
                     }
-                    Text(currentLyricLine?.text ?? player.currentSong?.artists ?? "")
-                        .font(BeansFont.appFont(11.5))
-                        .foregroundStyle(Color.beansComment)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .animation(.easeInOut(duration: 0.25), value: currentLyricLine?.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    MiniPlayerSubtitle(text: player.currentSong?.artists ?? "")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 4)
             }
             .contentShape(Rectangle())
@@ -85,6 +63,25 @@ struct MiniPlayerView: View {
                 BeansHaptics.tap()
                 showPlayer = true
             }
+            .gesture(
+                DragGesture(minimumDistance: 18)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        // 只在明显横向滑动时切歌；拖动过程不移动/重绘胶囊，杜绝文案滞后与压封面。
+                        guard abs(dx) > 40, abs(dx) > abs(dy) * 1.3 else { return }
+                        suppressTapAfterSwipe = true
+                        BeansHaptics.medium()
+                        if dx < 0 {
+                            player.next()
+                        } else {
+                            player.previous()
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            suppressTapAfterSwipe = false
+                        }
+                    }
+            )
 
             Button {
                 BeansHaptics.tap()
@@ -101,13 +98,17 @@ struct MiniPlayerView: View {
         .padding(.trailing, 8)
         .padding(.vertical, verticalPadding)
         .frame(minHeight: 54)
-        .offset(x: swipeOffset)
         .background {
             if presentation.showsCardSurface {
                 BeansGlass(
                     shape: RoundedRectangle(cornerRadius: containerRadius, style: .continuous),
                     forceLiquid: false
                 )
+                .overlay {
+                    // 半透明底色兜底：避免胶囊过于通透导致下方文字透上来、影响可读性。
+                    RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
+                        .fill(Color(UIColor.systemBackground).opacity(0.55))
+                }
                 .overlay {
                     LinearGradient(
                         colors: [.white.opacity(0.25), .clear, .white.opacity(0.05)],
@@ -133,50 +134,8 @@ struct MiniPlayerView: View {
         .shadow(color: presentation.showsCardSurface ? .black.opacity(0.16) : .clear, radius: 12, y: 6)
         .scaleEffect(showPlayer ? 0.985 : 1)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showPlayer)
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 14)
-                .onChanged { value in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    suppressTapAfterSwipe = true
-                    swipeOffset = max(-36, min(36, value.translation.width * 0.35))
-                }
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                        swipeOffset = 0
-                    }
-                    if abs(dx) > 36, abs(dx) > abs(dy) * 1.15 {
-                        suppressTapAfterSwipe = true
-                        BeansHaptics.medium()
-                        if dx < 0 {
-                            player.next()
-                        } else {
-                            player.previous()
-                        }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        suppressTapAfterSwipe = false
-                    }
-                }
-        )
         .transitionSource(in: transitionNamespace)
         .padding(.horizontal, presentation.showsCardSurface ? 12 : 0)
-        .task(id: player.currentSong?.identityKey) {
-            await loadMiniLyrics()
-        }
-    }
-
-    private func loadMiniLyrics() async {
-        miniLyrics = []
-        guard let song = player.currentSong else { return }
-        let identity = song.identityKey
-        var raw: String?
-        if let mid = song.qqMid {
-            raw = try? await QQMusicAPI.shared.lyric(songmid: mid)
-        }
-        guard player.currentSong?.identityKey == identity, let raw else { return }
-        miniLyrics = LyricParser.parse(raw)
     }
 }
 
@@ -194,3 +153,20 @@ private extension View {
         }
     }
 }
+
+/// 迷你播放器第二行文案：固定显示歌手名。
+/// 不做随播放进度刷新的实时歌词，避免播放期间底部安全区被定时器刷新、打断列表滚动惯性。
+private struct MiniPlayerSubtitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(BeansFont.appFont(11.5))
+            .foregroundStyle(Color.beansComment)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 15)
+    }
+}
+

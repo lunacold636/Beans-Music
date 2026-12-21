@@ -48,8 +48,10 @@ struct PlaylistView: View {
 
     var body: some View {
         let _ = theme.accent
-        ZStack {
-                GlassBackdrop(customColor: theme.backgroundSyncAll ? theme.customBackground : nil)
+        // 只在 body 求值时计算一次展示列表，避免每行重复 filter/sort（大歌单卡顿根因）。
+        let songs = displayedTracks
+        return ZStack {
+                GlassBackdrop()
                 Group {
                 if loading {
                     LoadingStateView()
@@ -63,9 +65,9 @@ struct PlaylistView: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         Section {
-                            ForEach(Array(displayedTracks.enumerated()), id: \.element.identityKey) { index, song in
-                                SongCell(song: song, glassRow: true, playbackContext: displayedTracks, playbackIndex: index) {
-                                    player.play(songs: displayedTracks, startAt: index)
+                            ForEach(Array(songs.enumerated()), id: \.element.identityKey) { index, song in
+                                SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
+                                    player.play(songs: songs, startAt: index)
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     if canRemoveCloudSongs {
@@ -84,7 +86,7 @@ struct PlaylistView: View {
                                 .listRowSeparator(.hidden)
                             }
                             Color.clear
-                                .frame(height: player.currentSong != nil ? 150 : 90)
+                                .frame(height: 150)
                                 .listRowInsets(EdgeInsets())
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
