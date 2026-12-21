@@ -50,6 +50,11 @@ extension UIColor {
         light: UIColor(red: 0.384, green: 0.482, blue: 0.310, alpha: 1),
         dark: UIColor(red: 0.560, green: 0.650, blue: 0.480, alpha: 1)
     )
+    /// 喜欢 / 收藏红心语义色（独立于品牌强调色与系统危险红）
+    static let beansFavorite = beansDynamic(
+        light: UIColor(red: 0.93, green: 0.25, blue: 0.30, alpha: 1),    // #ED404C
+        dark: UIColor(red: 1.00, green: 0.28, blue: 0.36, alpha: 1)     // #FF475C
+    )
     /// 液态玻璃基底填充：修复 `.glassEffect` 配 `Color.clear` 时玻璃无内容可采样、
     /// 渲染成灰糊块/模糊失效的问题（玻璃效果需要一个非透明基底色）。
     static let beansGlassFill = beansDynamic(
@@ -70,6 +75,10 @@ extension Color {
     static var beansAmber: Color { ThemeStore.shared.cachedAmberColor }
     static let beansSage = Color(uiColor: .beansSage)
     static let beansGlassFill = Color(uiColor: .beansGlassFill)
+    /// 喜欢 / 收藏红心语义色（独立于品牌强调色与系统危险红）
+    static let beansFavorite = Color(uiColor: .beansFavorite)
+    /// 播放页等深色背景上的喜欢红心高对比度色
+    static let beansFavoriteOnDark = Color(red: 1.00, green: 0.28, blue: 0.36)
     /// 当前配色主题的高亮色（播放器进度点 / 光斑 / 歌词高亮等）
     static var beansHighlight: Color {
         ThemeStore.shared.cachedHighlightColor

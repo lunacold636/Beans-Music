@@ -122,6 +122,7 @@ struct ReferencePlaybackView: View {
                     compactActionButton(
                         icon: isLiked ? "heart.fill" : "heart",
                         active: isLiked,
+                        activeColor: Color.beansFavoriteOnDark,
                         accessibilityLabel: isLiked ? "取消喜欢" : "喜欢"
                     ) { onFavorite() }
                     moreActionsMenu
@@ -244,6 +245,7 @@ struct ReferencePlaybackView: View {
                 compactActionButton(
                     icon: isLiked ? "heart.fill" : "heart",
                     active: isLiked,
+                    activeColor: Color.beansFavoriteOnDark,
                     accessibilityLabel: isLiked ? "取消喜欢" : "喜欢"
                 ) { onFavorite() }
 
@@ -418,6 +420,7 @@ struct ReferencePlaybackView: View {
     private func compactActionButton(
         icon: String,
         active: Bool = false,
+        activeColor: Color? = nil,
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -427,7 +430,7 @@ struct ReferencePlaybackView: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(active ? accentColor : primaryColor.opacity(0.78))
+                .foregroundStyle(active ? (activeColor ?? accentColor) : primaryColor.opacity(0.78))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

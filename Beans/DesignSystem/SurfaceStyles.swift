@@ -150,6 +150,7 @@ struct GlassButton: View {
     @EnvironmentObject private var theme: ThemeStore
     let title: String
     var systemName: String?
+    var iconTint: Color? = nil
     var prominent = false
     let action: () -> Void
 
@@ -159,6 +160,7 @@ struct GlassButton: View {
             HStack(spacing: 8) {
                 if let systemName {
                     Image(systemName: systemName)
+                        .foregroundStyle(iconTint ?? (prominent ? Color.white : Color.beansLabel))
                 }
                 Text(title)
             }

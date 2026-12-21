@@ -217,7 +217,7 @@ struct LibraryView: View {
                 title: "收藏",
                 count: likedSongCount,
                 icon: "heart.fill",
-                iconColor: Color(red: 0.93, green: 0.25, blue: 0.30)
+                iconColor: Color.beansFavorite
             ) {
                 BeansHaptics.tap()
                 openRoute(.playlist(resolvedLikedPlaylist))

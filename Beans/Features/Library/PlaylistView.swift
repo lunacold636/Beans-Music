@@ -212,7 +212,8 @@ struct PlaylistView: View {
                 if canToggleCollect {
                     GlassButton(
                         title: isCollectedState ? "已收藏" : "收藏",
-                        systemName: isCollectedState ? "heart.fill" : "heart"
+                        systemName: isCollectedState ? "heart.fill" : "heart",
+                        iconTint: isCollectedState ? Color.beansFavorite : nil
                     ) {
                         toggleCollectPlaylist()
                     }
