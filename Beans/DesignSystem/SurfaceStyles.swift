@@ -191,52 +191,6 @@ struct GlassButton: View {
 
 // MARK: - 歌单 / 本地歌曲 / 专辑 通用头部与播放/搜索组件
 
-/// 歌单类页面右上角圆形「播放全部」按钮：自动随播放器当前模式决定顺序或随机播放。
-struct PlayAllCircleButton: View {
-    @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
-    let songs: [Song]
-    var size: CGFloat = 44
-    var contextDescription: String = "歌单中的歌曲"
-    var afterPlay: (() -> Void)? = nil
-
-    var body: some View {
-        let _ = theme.accent
-        Button {
-            guard !songs.isEmpty else { return }
-            BeansHaptics.tap()
-            if player.playMode == .shuffle {
-                player.play(songs: songs.shuffled(), startAt: 0)
-            } else {
-                player.play(songs: songs, startAt: 0)
-            }
-            afterPlay?()
-        } label: {
-            Image(systemName: "play.fill")
-                .font(.system(size: size * 0.36, weight: .semibold))
-                .foregroundStyle(.white)
-                .offset(x: 1)
-                .frame(width: size, height: size)
-                .background {
-                    ZStack {
-                        BeansGlass(shape: Circle(), forceLiquid: true)
-                        Circle().fill(Color.beansAmber.opacity(songs.isEmpty ? 0.35 : 0.9))
-                    }
-                }
-                .clipShape(Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(GlassPressButtonStyle())
-        .disabled(songs.isEmpty)
-        .accessibilityLabel("播放全部")
-        .accessibilityHint(
-            player.playMode == .shuffle
-                ? "当前为随机播放模式，将随机播放\(contextDescription)"
-                : "按当前播放模式从头播放\(contextDescription)"
-        )
-    }
-}
-
 /// 歌单/本地/歌手页复用搜索框。
 struct CollectionSearchBar<Trailing: View>: View {
     @EnvironmentObject private var theme: ThemeStore
@@ -327,8 +281,9 @@ extension CollectionSearchBar where Trailing == EmptyView {
 }
 
 /// 歌单 / 本地歌曲 / 专辑通用顶部信息卡片：
-/// 固定高度布局（左侧封面、中间标题/副标题/统计、右侧「播放全部」），不包含会引发布局跳动的折叠搜索框。
+/// 固定高度布局（左侧封面即「播放全部」按钮并带右下角播放小角标，右侧充分留给标题/副标题/统计）。
 struct CollectionHeaderCard<Cover: View, Actions: View>: View {
+    @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var theme: ThemeStore
     let title: String
     var subtitle: String? = nil
@@ -339,11 +294,55 @@ struct CollectionHeaderCard<Cover: View, Actions: View>: View {
     @ViewBuilder var cover: () -> Cover
     @ViewBuilder var actions: () -> Actions
 
+    private var canPlayAll: Bool {
+        showsPlayButton && !songs.isEmpty
+    }
+
     var body: some View {
         let _ = theme.accent
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 14) {
-                cover()
+                Button {
+                    guard canPlayAll else { return }
+                    BeansHaptics.tap()
+                    if player.playMode == .shuffle {
+                        player.play(songs: songs.shuffled(), startAt: 0)
+                    } else {
+                        player.play(songs: songs, startAt: 0)
+                    }
+                } label: {
+                    cover()
+                        .overlay(alignment: .bottomTrailing) {
+                            if canPlayAll {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.black.opacity(0.58))
+                                        .overlay {
+                                            Circle()
+                                                .strokeBorder(.white.opacity(0.22), lineWidth: 0.7)
+                                        }
+                                        .frame(width: 28, height: 28)
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .offset(x: 0.5)
+                                }
+                                .shadow(color: .black.opacity(0.26), radius: 4, y: 2)
+                                .padding(6)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .buttonStyle(GlassPressButtonStyle(scale: 0.95))
+                .disabled(!canPlayAll)
+                .accessibilityLabel(canPlayAll ? "播放全部" : title)
+                .accessibilityHint(
+                    canPlayAll
+                        ? (player.playMode == .shuffle
+                            ? "当前为随机播放模式，将随机播放\(playContextDescription)"
+                            : "按当前播放模式从头播放\(playContextDescription)")
+                        : ""
+                )
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title)
@@ -363,14 +362,6 @@ struct CollectionHeaderCard<Cover: View, Actions: View>: View {
                         .lineLimit(1)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                if showsPlayButton {
-                    PlayAllCircleButton(
-                        songs: songs,
-                        size: 44,
-                        contextDescription: playContextDescription
-                    )
-                }
             }
 
             actions()

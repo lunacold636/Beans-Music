@@ -525,7 +525,7 @@ private struct ReferenceLyricsPageView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 26) {
+                        LazyVStack(alignment: .leading, spacing: 21) {
                             Color.clear.frame(height: max(88, lyricsViewportHeight * 0.30))
                             ForEach(lyrics) { line in
                                 lyricLine(line, isFocused: line.id == currentVisualLyricID, proxy: proxy)
@@ -633,29 +633,29 @@ private struct ReferenceLyricsPageView: View {
 
     private func lyricLine(_ line: LyricLine, isFocused: Bool, proxy: ScrollViewProxy) -> some View {
         let showSeekAction = line.id == previewLyricID || (isFocused && isDraggingLyrics && previewLyricID == nil)
-        return HStack(alignment: .center, spacing: 10) {
-            Button {
-                BeansHaptics.tap()
-                selectLyricForPreview(line.id, proxy: proxy)
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(line.text.isEmpty ? " " : line.text)
-                        .font(BeansFont.appFont(isFocused ? 27 : 23, isFocused ? .bold : .semibold))
-                        .foregroundStyle(primaryColor.opacity(isFocused ? 1 : 0.36))
+        return Button {
+            BeansHaptics.tap()
+            selectLyricForPreview(line.id, proxy: proxy)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(line.text.isEmpty ? " " : line.text)
+                    .font(BeansFont.appFont(22, .bold))
+                    .foregroundStyle(primaryColor.opacity(isFocused ? 1 : 0.36))
+                    .fixedSize(horizontal: false, vertical: true)
+                if showLyricTranslation, let translation = line.translation, !translation.isEmpty {
+                    Text(translation)
+                        .font(BeansFont.appFont(14, .medium))
+                        .foregroundStyle(secondaryColor.opacity(isFocused ? 0.82 : 0.42))
                         .fixedSize(horizontal: false, vertical: true)
-                    if showLyricTranslation, let translation = line.translation, !translation.isEmpty {
-                        Text(translation)
-                            .font(BeansFont.appFont(isFocused ? 16 : 14, .medium))
-                            .foregroundStyle(secondaryColor.opacity(isFocused ? 0.82 : 0.42))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .scaleEffect(isFocused ? 1.04 : 0.88, anchor: .leading)
             }
-            .buttonStyle(.plain)
-
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .scaleEffect(isFocused ? 1.0 : 0.94, anchor: .leading)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            // 悬浮覆盖在行尾右侧，不参与 HStack 宽度分配，确保手动拖动/点选预览时歌词绝不重新折行
             if showSeekAction {
                 Button {
                     BeansHaptics.select()
@@ -664,17 +664,26 @@ private struct ReferenceLyricsPageView: View {
                     isDraggingLyrics = false
                     player.seek(to: LyricTiming.seekTime(for: line, userOffset: lyricOffset))
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Text(beansTimeString(LyricTiming.seekTime(for: line, userOffset: lyricOffset)))
                             .font(BeansFont.appFont(11, .semibold, .monospaced))
-                            .foregroundStyle(secondaryColor.opacity(0.9))
+                            .foregroundStyle(primaryColor.opacity(0.92))
                         Image(systemName: "play.circle.fill")
-                            .font(.system(size: 24, weight: .semibold))
+                            .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(primaryColor)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(primaryColor.opacity(0.14), in: Capsule())
+                    .padding(.leading, 9)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 5)
+                    .background {
+                        Capsule()
+                            .fill(Color.black.opacity(0.52))
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
+                            }
+                    }
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 2)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(GlassPressButtonStyle(scale: 0.9))
