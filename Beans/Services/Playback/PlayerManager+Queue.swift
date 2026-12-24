@@ -7,6 +7,7 @@ extension PlayerManager {
     func play(songs: [Song], startAt index: Int = 0) {
         guard !songs.isEmpty else { return }
         guard ensurePlaybackAllowed() else { return }
+        consecutiveFailureCount = 0
         let clamped = min(max(index, 0), songs.count - 1)
         queue = songs
         currentIndex = clamped
@@ -83,8 +84,21 @@ extension PlayerManager {
 
     func togglePlayPause() {
         guard ensurePlaybackAllowed() else { return }
-        guard let player, !loadFailed else {
+        if failureAutoSkipWorkItem != nil && !isPlaying {
+            // 处于失败 10s 自动切歌倒计时期间点击播放键：重置熔断计数并立即重试当前歌曲
+            cancelPendingPlaybackWorkItems()
+            consecutiveFailureCount = 0
+            if currentSong != nil {
+                loadCurrent(resumeAt: progress)
+            }
+            return
+        }
+        guard let player,
+              let item = player.currentItem,
+              item.status != .failed,
+              !loadFailed else {
             guard currentSong != nil, !isBuffering else { return }
+            consecutiveFailureCount = 0
             loadCurrent(resumeAt: progress)
             return
         }
@@ -97,10 +111,9 @@ extension PlayerManager {
             isBuffering = false
             isPlaying = false
         } else {
+            clearExpiredSleepTimerIfIdle()
             wantsToPlay = true
-            if !sessionConfigured {
-                configureAudioSession()
-            }
+            configureAudioSession()
             player.playImmediately(atRate: Float(rate))
             isPlaying = true
         }
@@ -111,6 +124,9 @@ extension PlayerManager {
     func next(manual: Bool = true) {
         guard ensurePlaybackAllowed() else { return }
         guard !queue.isEmpty else { return }
+        if manual {
+            consecutiveFailureCount = 0
+        }
         if playMode == .repeatOne && manual {
             restartCurrent()
             return
@@ -122,6 +138,7 @@ extension PlayerManager {
     func previous() {
         guard ensurePlaybackAllowed() else { return }
         guard !queue.isEmpty else { return }
+        consecutiveFailureCount = 0
         // 直接切换到上一首（不再做“播放超过 3 秒先重头播放”的判断）
         if playMode == .shuffle {
             if playOrder.isEmpty { buildPlayOrder() }
@@ -140,13 +157,14 @@ extension PlayerManager {
         let effectiveDuration = max(duration, currentSong?.duration ?? 0)
         let clamped = max(0, min(seconds, effectiveDuration))
         let seekGen = advanceSeekGeneration()
+        pendingSeekTarget = clamped
         progress = clamped
-        guard let player else {
+        guard let player, let item = player.currentItem, item.status == .readyToPlay else {
             updateNowPlaying()
             savePersistedPlaybackState()
             return
         }
-        // 用 seek 完成回调同步真实进度：避免暂停状态下拖动进度后，歌词定位与实际播放位置不一致
+        // 用 seek 完成回调同步真实进度：避免暂停或缓冲状态下拖动进度后，歌词定位与锁屏时间被旧 currentTime 冲回
         player.seek(
             to: CMTime(seconds: clamped, preferredTimescale: 600),
             toleranceBefore: .zero,
@@ -158,10 +176,13 @@ extension PlayerManager {
                       let player,
                       self.player === player,
                       self.currentSeekGeneration() == seekGen else { return }
+                self.pendingSeekTarget = nil
                 let actual = player.currentTime().seconds
                 if actual.isFinite, abs(actual - self.progress) > 0.25 {
                     self.progress = actual
                 }
+                self.updateNowPlaying()
+                self.savePersistedProgressOnly()
             }
         }
         updateNowPlaying()
@@ -169,8 +190,14 @@ extension PlayerManager {
     }
 
     func seekBy(_ delta: Double) {
-        syncLiveProgressFromPlayer()
-        seek(to: progress + delta)
+        let base: Double
+        if let pending = pendingSeekTarget {
+            base = pending
+        } else {
+            syncLiveProgressFromPlayer()
+            base = progress
+        }
+        seek(to: base + delta)
     }
 
     func togglePlayMode() {
@@ -194,18 +221,15 @@ extension PlayerManager {
     func playQueueIndex(_ index: Int) {
         guard ensurePlaybackAllowed() else { return }
         guard queue.indices.contains(index) else { return }
+        consecutiveFailureCount = 0
         jumpToOrderPosition(index)
     }
 
     func removeFromQueue(at index: Int) {
         guard queue.indices.contains(index), queue.count > 1 else { return }
         let removedCurrent = (index == currentIndex)
+        let shouldAutoPlay = isPlaying || wantsToPlay
         queue.remove(at: index)
-        if index < currentIndex {
-            currentIndex -= 1
-        } else if removedCurrent {
-            currentIndex = min(currentIndex, queue.count - 1)
-        }
         if playMode == .shuffle {
             if let pos = playOrder.firstIndex(of: index) {
                 playOrder.remove(at: pos)
@@ -214,16 +238,46 @@ extension PlayerManager {
                 }
             }
             playOrder = playOrder.map { $0 > index ? $0 - 1 : $0 }
-            if let currentPos = playOrder.firstIndex(of: currentIndex) {
-                orderPosition = currentPos
+            if removedCurrent {
+                if playOrder.isEmpty {
+                    currentIndex = min(currentIndex, queue.count - 1)
+                    buildPlayOrder()
+                } else {
+                    orderPosition = orderPosition % playOrder.count
+                    currentIndex = playOrder[orderPosition]
+                }
             } else {
-                buildPlayOrder()
+                if index < currentIndex {
+                    currentIndex -= 1
+                }
+                if let currentPos = playOrder.firstIndex(of: currentIndex) {
+                    orderPosition = currentPos
+                } else {
+                    buildPlayOrder()
+                }
             }
         } else {
+            if index < currentIndex {
+                currentIndex -= 1
+            } else if removedCurrent {
+                currentIndex = min(currentIndex, queue.count - 1)
+            }
             buildPlayOrder()
         }
         if removedCurrent {
-            loadCurrent()
+            if shouldAutoPlay {
+                loadCurrent()
+            } else {
+                cancelPendingPlaybackWorkItems()
+                teardownCurrentPlayer()
+                pendingSeekTarget = nil
+                progress = 0
+                duration = currentSong?.duration ?? 0
+                loadFailed = false
+                isBuffering = false
+                isPlaying = false
+                updateNowPlaying()
+            }
         } else {
             syncLiveProgressFromPlayer()
         }
@@ -232,6 +286,7 @@ extension PlayerManager {
 
     func retryCurrent() {
         guard ensurePlaybackAllowed() else { return }
+        consecutiveFailureCount = 0
         loadFailed = false
         loadCurrent()
     }

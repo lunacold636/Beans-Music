@@ -7,14 +7,21 @@ extension PlayerManager {
 
     func restartCurrent() {
         guard ensurePlaybackAllowed() else { return }
-        guard let player, !loadFailed else {
+        clearExpiredSleepTimerIfIdle()
+        guard let player,
+              let item = player.currentItem,
+              item.status != .failed,
+              !loadFailed else {
             loadCurrent()
             return
         }
         wantsToPlay = true
+        currentLoadCounted = false
+        playbackConfirmed = false
         let expectedGeneration = loadGeneration
         let expectedSongKey = currentSong?.identityKey
         let seekGen = advanceSeekGeneration()
+        pendingSeekTarget = 0
         progress = 0
         player.seek(
             to: .zero,
@@ -28,14 +35,14 @@ extension PlayerManager {
                       self.player === player,
                       self.loadGeneration == expectedGeneration,
                       self.currentSong?.identityKey == expectedSongKey,
-                      self.currentSeekGeneration() == seekGen,
-                      self.wantsToPlay else { return }
-                if !self.sessionConfigured {
-                    self.configureAudioSession()
-                }
+                      self.currentSeekGeneration() == seekGen else { return }
+                self.pendingSeekTarget = nil
+                guard self.wantsToPlay else { return }
+                self.configureAudioSession()
                 self.progress = 0
                 player.playImmediately(atRate: Float(self.rate))
                 self.isPlaying = true
+                self.armPlaybackConfirmationIfNeeded(player: player, url: nil, headers: [:])
                 self.updateNowPlaying()
                 self.savePersistedPlaybackState()
             }
@@ -45,34 +52,33 @@ extension PlayerManager {
     func loadCurrent(resumeAt: Double? = nil) {
         guard ensurePlaybackAllowed() else { return }
         guard let song = currentSong else { return }
+        clearExpiredSleepTimerIfIdle()
         cancelPendingPlaybackWorkItems()
         loadGeneration += 1
         let generation = loadGeneration
         advanceSeekGeneration()
         wantsToPlay = true
+        currentLoadCounted = false
+        currentLoadPushedHistory = false
         attemptedQQOfficialBRsBySong.removeAll()
         activeQQOfficialBR = nil
         attemptedQQCDNHostsForCurrentAttempt.removeAll()
         finalizedFailureSongKey = nil
-        removeCurrentObservers()
-        if let previousPlayer = player {
-            previousPlayer.pause()
-            previousPlayer.replaceCurrentItem(with: nil)
-        }
-        player = nil
-        setActivePlaybackURL(nil)
+        teardownCurrentPlayer()
         let targetDuration = song.duration > 0 ? song.duration : (resumeAt != nil ? max(duration, 0) : 0)
         let requestedResume = max(resumeAt ?? 0, 0)
         let initialProgress = targetDuration > 0 ? min(requestedResume, targetDuration) : requestedResume
+        pendingSeekTarget = initialProgress > 0.5 ? initialProgress : nil
         duration = targetDuration
         progress = initialProgress
         isPlaying = false
         isBuffering = true
         loadFailed = false
         updateNowPlaying()
-        pushHistory(song)
         savePersistedPlaybackState()
         loadTask = Task {
+            guard !Task.isCancelled else { return }
+            await DownloadedSongsStore.shared.waitUntilLoaded()
             guard !Task.isCancelled else { return }
             let resolved: (BeansAudioQuality, URL?, URL?)? = await MainActor.run {
                 guard !Task.isCancelled, generation == self.loadGeneration, self.wantsToPlay else {
@@ -80,11 +86,20 @@ extension PlayerManager {
                 }
                 AudioCacheManager.shared.cancelBackgroundCache()
                 let currentQuality = BeansAudioQuality.current
-                let downloaded = DownloadedSongsStore.shared.fileURL(for: song)
-                let cached = downloaded == nil
-                    ? AudioCacheManager.shared.cachedFileURL(for: song, quality: currentQuality)
-                    : nil
-                return (currentQuality, downloaded, cached)
+                let downloadedRecord = DownloadedSongsStore.shared.match(song)
+                let downloadedFile = downloadedRecord.flatMap { DownloadedSongsStore.shared.fileURL(for: $0) }
+                let cachedHighQuality = AudioCacheManager.shared.cachedFileURL(for: song, quality: currentQuality)
+                // 若本地已缓存更高音质（如无损 F000）且早先下载的是低音质（如 M500），优先播放更高音质的本地缓存文件；
+                // 否则优先命中持久化离线下载文件（断网 100% 秒播）。
+                if let downloadedRecord,
+                   downloadedFile != nil,
+                   let cachedHighQuality,
+                   downloadedRecord.quality.qualityRank < currentQuality.qualityRank,
+                   downloadedRecord.quality.qqBR != currentQuality.qqBR {
+                    return (currentQuality, nil, cachedHighQuality)
+                }
+                let cached = downloadedFile == nil ? cachedHighQuality : nil
+                return (currentQuality, downloadedFile, cached)
             }
             guard !Task.isCancelled, let (quality, downloadedURL, cachedURL) = resolved else { return }
             // 1) 最高优先级：命中已持久化下载的本地歌曲（Documents/Downloads），断网 100% 离线秒播
@@ -179,6 +194,7 @@ extension PlayerManager {
         syncLiveProgressFromPlayer()
         let resume = progress
         let currentBR = activeQQOfficialBR
+        teardownCurrentPlayer()
         BeansLogger.shared.log(
             "QQ CDN 节点不可用，保留当前音质切换备用节点重试：歌曲=\(song.name)｜BR=\(currentBR ?? "?")｜节点=\(altURL.host ?? "?")",
             level: .debug
@@ -234,6 +250,7 @@ extension PlayerManager {
         let generation = loadGeneration
         syncLiveProgressFromPlayer()
         let resume = progress
+        teardownCurrentPlayer()
         BeansLogger.shared.log(
             "QQ 官方地址实际不可播放，继续切换官方音质：歌曲=\(song.name)｜BR=\(nextBR)",
             level: .debug
@@ -324,16 +341,21 @@ extension PlayerManager {
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = false
         self.player = player
+        self.pendingSeekTarget = resumeAt > 0.5 ? resumeAt : nil
         setActivePlaybackURL(url.isFileURL ? url : nil)
         configureEqualizer(for: item)
         playbackConfirmed = false
-        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard let self else { return }
             self.performOnMain { [weak self] in
                 guard let self,
                       self.player === player,
                       self.currentSong?.identityKey == loadedSong.identityKey else { return }
                 if item.status == .readyToPlay {
+                    if !self.currentLoadPushedHistory {
+                        self.currentLoadPushedHistory = true
+                        self.pushHistory(loadedSong)
+                    }
                     if item.audioMix == nil && BeansEqualizer.shared.isEnabled {
                         self.configureEqualizer(for: item)
                     }
@@ -341,10 +363,29 @@ extension PlayerManager {
                     if itemDuration.isNumeric {
                         let dur = itemDuration.seconds
                         if dur.isFinite, dur > 0, abs(dur - self.duration) > 0.25 {
-                            self.syncLiveProgressFromPlayer()
                             self.duration = dur
-                            self.updateNowPlaying()
                         }
+                    }
+                    if let target = self.pendingSeekTarget, target > 0.5 {
+                        let seekGen = self.advanceSeekGeneration()
+                        let seekTime = CMTime(seconds: target, preferredTimescale: 600)
+                        self.progress = target
+                        player.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+                            guard let self, let player, finished else { return }
+                            self.performOnMain { [weak self, weak player] in
+                                guard let self,
+                                      let player,
+                                      self.player === player,
+                                      self.currentSeekGeneration() == seekGen else { return }
+                                self.pendingSeekTarget = nil
+                                self.syncLiveProgressFromPlayer()
+                                self.updateNowPlaying()
+                            }
+                        }
+                    } else {
+                        self.pendingSeekTarget = nil
+                        self.syncLiveProgressFromPlayer()
+                        self.updateNowPlaying()
                     }
                     return
                 }
@@ -365,12 +406,15 @@ extension PlayerManager {
                 self.finishUnrecoverablePlaybackFailure(song: loadedSong, reason: "AVPlayerItem 加载失败")
             }
         }
-        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             guard let self else { return }
             self.performOnMain { [weak self] in
                 guard let self, self.player === player else { return }
                 if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-                    self.isBuffering = true
+                    if !self.isBuffering {
+                        self.isBuffering = true
+                    }
+                    self.updateNowPlaying()
                     self.playbackStallWorkItem?.cancel()
                     let stall = DispatchWorkItem { [weak self, weak player, weak item] in
                         guard let self,
@@ -401,47 +445,12 @@ extension PlayerManager {
                 if self.isBuffering {
                     self.isBuffering = false
                 }
+                self.updateNowPlaying()
                 guard player.timeControlStatus == .playing, !self.playbackConfirmed else { return }
-                self.playbackConfirmationWorkItem?.cancel()
-                let confirmation = DispatchWorkItem { [weak self, weak player, weak item] in
-                    guard let self,
-                          let player,
-                          let item,
-                          self.player === player,
-                          player.currentItem === item,
-                          player.timeControlStatus == .playing,
-                          item.status == .readyToPlay,
-                          !self.playbackConfirmed else { return }
-                    self.playbackConfirmed = true
-                    if let song = self.currentSong {
-                        if self.lastCountedSongID != song.identityKey {
-                            self.bumpPlayCount(song)
-                            self.lastCountedSongID = song.identityKey
-                        }
-                        BeansLogger.shared.log(
-                            "▶ 播放成功确认：\(song.name)｜来源=\(url.isFileURL ? "本地缓存" : self.playbackURLSummary(url))",
-                            level: .info
-                        )
-                        if !url.isFileURL {
-                            let resolvedBR = self.activeQQOfficialBR
-                            Task { @MainActor in
-                                AudioCacheManager.shared.cacheInBackground(
-                                    song: song,
-                                    remoteURL: url,
-                                    headers: capturedHeaders,
-                                    br: resolvedBR
-                                )
-                            }
-                        }
-                    }
-                }
-                self.playbackConfirmationWorkItem = confirmation
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: confirmation)
+                self.armPlaybackConfirmationIfNeeded(player: player, url: url, headers: capturedHeaders)
             }
         }
         if resumeAt > 0.5 {
-            let seekTime = CMTime(seconds: resumeAt, preferredTimescale: 600)
-            player.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
             progress = resumeAt
         }
         player.playImmediately(atRate: Float(rate))
@@ -480,6 +489,52 @@ extension PlayerManager {
             self.finishUnrecoverablePlaybackFailure(song: loadedSong, reason: "播放中断失败")
         }
         updateNowPlaying()
+    }
+
+    func armPlaybackConfirmationIfNeeded(
+        player: AVPlayer,
+        url: URL?,
+        headers: [String: String]
+    ) {
+        guard let item = player.currentItem, !playbackConfirmed else { return }
+        playbackConfirmationWorkItem?.cancel()
+        let confirmation = DispatchWorkItem { [weak self, weak player, weak item] in
+            guard let self,
+                  let player,
+                  let item,
+                  self.player === player,
+                  player.currentItem === item,
+                  player.timeControlStatus == .playing,
+                  item.status == .readyToPlay,
+                  !self.playbackConfirmed else { return }
+            self.playbackConfirmed = true
+            self.consecutiveFailureCount = 0
+            if let song = self.currentSong {
+                if !self.currentLoadCounted {
+                    self.currentLoadCounted = true
+                    self.bumpPlayCount(song)
+                }
+                if let url {
+                    BeansLogger.shared.log(
+                        "▶ 播放成功确认：\(song.name)｜来源=\(url.isFileURL ? "本地缓存" : self.playbackURLSummary(url))",
+                        level: .info
+                    )
+                    if !url.isFileURL {
+                        let resolvedBR = self.activeQQOfficialBR
+                        Task { @MainActor in
+                            AudioCacheManager.shared.cacheInBackground(
+                                song: song,
+                                remoteURL: url,
+                                headers: headers,
+                                br: resolvedBR
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        playbackConfirmationWorkItem = confirmation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: confirmation)
     }
 
     /// AVFoundation KVO callbacks are not guaranteed to arrive on the main
@@ -537,13 +592,18 @@ extension PlayerManager {
                 }
             }
             if publishedProgress != nil || publishedDuration != nil {
+                let capturedProgress = publishedProgress
+                let capturedDuration = publishedDuration
                 DispatchQueue.main.async { [weak self, weak player] in
                     guard let self, let player, self.player === player else { return }
-                    if let publishedProgress, self.currentSeekGeneration() == tickSeekGeneration {
-                        self.progress = publishedProgress
+                    if let capturedProgress,
+                       self.pendingSeekTarget == nil,
+                       player.currentItem?.status == .readyToPlay,
+                       self.currentSeekGeneration() == tickSeekGeneration {
+                        self.progress = capturedProgress
                     }
-                    if let publishedDuration {
-                        self.duration = publishedDuration
+                    if let capturedDuration {
+                        self.duration = capturedDuration
                     }
                 }
             }
@@ -567,13 +627,8 @@ extension PlayerManager {
         retryOfficialTask?.cancel()
         retryOfficialTask = nil
         playbackRecoveryInFlightSongKey = nil
-        if let previousPlayer = player {
-            previousPlayer.pause()
-            previousPlayer.replaceCurrentItem(with: nil)
-        }
-        removeCurrentObservers()
-        player = nil
-        setActivePlaybackURL(nil)
+        teardownCurrentPlayer()
+        pendingSeekTarget = nil
         loadFailed = true
         isBuffering = false
         isPlaying = false
@@ -584,17 +639,26 @@ extension PlayerManager {
             return
         }
         finalizedFailureSongKey = failedSong.identityKey
+        consecutiveFailureCount += 1
         let shouldAutoSkip = defaults.object(forKey: autoSkipOnFailureKey) as? Bool ?? true
+        let maxAutoSkips = min(max(queue.count, 1), 3)
+        let hitFailureCircuitBreaker = consecutiveFailureCount >= maxAutoSkips
+        let canAutoSkip = shouldAutoSkip && queue.count > 1 && wantsToPlay && !hitFailureCircuitBreaker
         let failureMessage: String
-        if shouldAutoSkip && queue.count > 1 {
+        if canAutoSkip {
             failureMessage = "播放失败，10秒后自动切换到下一首"
+        } else if shouldAutoSkip && queue.count > 1 && hitFailureCircuitBreaker {
+            wantsToPlay = false
+            consecutiveFailureCount = 0
+            failureMessage = "连续多首歌曲无法播放，已停止自动切歌（请检查网络或登录状态）"
         } else {
+            wantsToPlay = false
             failureMessage = message ?? "播放失败，请稍后重试或切换其他歌曲"
         }
         Task { @MainActor in
             ToastCenter.shared.show(failureMessage, duration: 3)
         }
-        guard shouldAutoSkip, queue.count > 1, wantsToPlay else { return }
+        guard canAutoSkip else { return }
         BeansLogger.shared.log("播放失败自动下一首：\(failedSong.name)｜原因=\(reason)", level: .info)
         let failedSongKey = failedSong.identityKey
         let failedGeneration = loadGeneration
@@ -723,7 +787,11 @@ extension PlayerManager {
 
     func configureEqualizer(for item: AVPlayerItem) {
         guard BeansEqualizer.shared.isEnabled else {
-            item.audioMix = nil
+            // 正在播放中的当前曲目关闭均衡器时，保留已挂载的 Tap（内部实时无锁零开销直通），
+            // 避免运行中卸载 item.audioMix 触发 CoreMedia 音频管线重建造成 ~100ms 断音卡顿。
+            if player?.currentItem !== item || !isPlaying {
+                item.audioMix = nil
+            }
             return
         }
         guard item.audioMix == nil else { return }

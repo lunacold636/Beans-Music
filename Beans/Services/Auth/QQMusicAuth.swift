@@ -28,6 +28,7 @@ final class QQMusicAuth: ObservableObject {
     var authGeneration: UInt64 = 0
     var refreshInFlightTask: Task<Bool, Never>?
     var refreshInFlightID: UUID?
+    var lastRefreshFailedAt: TimeInterval = 0
     let session: URLSession
 
     /// 线程安全的登录态判定（供后台网络层使用，避免跨线程读写 @Published isLoggedIn）
@@ -390,6 +391,7 @@ final class QQMusicAuth: ObservableObject {
                 let existing = refreshInFlightTask
                 refreshInFlightTask = nil
                 refreshInFlightID = nil
+                lastRefreshFailedAt = 0
                 _cookies = [:]
                 _encryptUin = ""
                 defaults.removeObject(forKey: cookieKey)

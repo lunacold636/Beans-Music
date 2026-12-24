@@ -44,7 +44,7 @@ struct SearchHistorySection: View {
     }
 
     private func historyChip(_ word: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             Button {
                 BeansHaptics.tap()
                 onSelect(word)
@@ -57,29 +57,32 @@ struct SearchHistorySection: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(Color.beansLabel)
-                .padding(.horizontal, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
                 .padding(.vertical, 7)
-                .background {
-                    BeansGlass(shape: Capsule())
-                }
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
             Button {
                 BeansHaptics.tap()
                 store.remove(word)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Color.beansComment.opacity(0.8))
-                    .frame(width: 20, height: 20)
+                    .foregroundStyle(Color.beansComment.opacity(0.85))
+                    .frame(width: 18, height: 18)
                     .background(Circle().fill(Color.beansGlassFill))
-                    .frame(width: 44, height: 44)
+                    .frame(width: 28, height: 30)
                     .contentShape(Rectangle())
             }
-            .frame(width: 24, height: 28)
             .buttonStyle(.plain)
+            .padding(.trailing, 3)
             .accessibilityLabel("删除搜索记录\(word)")
         }
+        .background {
+            BeansGlass(shape: Capsule())
+        }
+        .clipShape(Capsule())
     }
 }

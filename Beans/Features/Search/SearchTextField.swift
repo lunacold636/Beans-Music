@@ -3,6 +3,7 @@ import UIKit
 
 // MARK: - 搜索输入框（UIKit 封装：根治中文输入法提交问题）
 
+@MainActor
 final class SearchFieldController {
     weak var textField: UITextField?
 

@@ -1,23 +1,52 @@
 import Foundation
 
-/// QQ 音乐红心收藏管理：本地持久化，登录后尽力同步到 QQ 云端。
+/// QQ 音乐红心收藏管理：
+/// - 已登录态：与 QQ 云端「我的喜欢」双向同步，持久化于 `qqFavorites`，退出或切号时清理防串号；
+/// - 未登录态：独立持久化于 `localFavorites`，登录/登出不互相覆盖或污染云端账号状态。
 @MainActor
 final class FavoritesStore: ObservableObject {
     static let shared = FavoritesStore()
 
     @Published private(set) var qqFavoriteSongs: [Song] = []
 
-    private let defaults = UserDefaults.standard
     private let qqKey = AppSettings.Key.qqFavorites
+    private let localKey = AppSettings.Key.localFavorites
+    private var cloudFavoriteSongs: [Song] = []
+    private var guestFavoriteSongs: [Song] = []
     private var inFlightKeys: Set<String> = []
     private var lastMutationAt: Date = .distantPast
     private var lastCloudSyncAt: Date = .distantPast
     private var cloudSyncTask: Task<Void, Never>?
     private var delayedPlaylistNotifyTask: Task<Void, Never>?
+    private var loginObserver: NSObjectProtocol?
     private let persistenceQueue = DispatchQueue(label: "Beans.FavoritesStore.persistence", qos: .utility)
 
     private init() {
-        qqFavoriteSongs = Self.loadSongs(qqKey)
+        cloudFavoriteSongs = Self.loadSongs(qqKey)
+        guestFavoriteSongs = Self.loadSongs(localKey)
+        refreshVisibleFavorites()
+        loginObserver = NotificationCenter.default.addObserver(
+            forName: .beansQQLoginDidUpdate,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshVisibleFavorites()
+            }
+        }
+    }
+
+    deinit {
+        if let loginObserver {
+            NotificationCenter.default.removeObserver(loginObserver)
+        }
+    }
+
+    private func refreshVisibleFavorites() {
+        let target = QQMusicAuth.shared.hasCredentials ? cloudFavoriteSongs : guestFavoriteSongs
+        if qqFavoriteSongs != target {
+            qqFavoriteSongs = target
+        }
     }
 
     func isLiked(_ song: Song?) -> Bool {
@@ -33,7 +62,7 @@ final class FavoritesStore: ObservableObject {
         await setLiked(song, liked: !isLiked(song))
     }
 
-    /// 显式设置红心状态并返回真实同步结果（已登录时严格以 QQ 云端返回为准；未登录时仅写本地）。
+    /// 显式设置红心状态并返回真实同步结果（已登录时严格以 QQ 云端返回为准；未登录时写入独立本地收藏）。
     @discardableResult
     func setLiked(_ song: Song, liked: Bool) async -> Bool {
         let key = song.identityKey
@@ -62,7 +91,8 @@ final class FavoritesStore: ObservableObject {
                 accountID: accountID
             )
             lastMutationAt = Date()
-            updateQQ(song, liked: liked)
+            updateSongs(&cloudFavoriteSongs, persistKey: qqKey, song: song, liked: liked)
+            refreshVisibleFavorites()
             NotificationCenter.default.post(
                 name: .beansQQFavoritesDidMutate,
                 object: nil,
@@ -78,8 +108,8 @@ final class FavoritesStore: ObservableObject {
             return true
         }
 
-        lastMutationAt = Date()
-        updateQQ(song, liked: liked)
+        updateSongs(&guestFavoriteSongs, persistKey: localKey, song: song, liked: liked)
+        refreshVisibleFavorites()
         NotificationCenter.default.post(
             name: .beansQQFavoritesDidMutate,
             object: nil,
@@ -89,11 +119,16 @@ final class FavoritesStore: ObservableObject {
     }
 
     func removeQQFavorite(_ song: Song) {
-        lastMutationAt = Date()
-        updateQQ(song, liked: false)
+        if QQMusicAuth.shared.hasCredentials {
+            lastMutationAt = Date()
+            updateSongs(&cloudFavoriteSongs, persistKey: qqKey, song: song, liked: false)
+        } else {
+            updateSongs(&guestFavoriteSongs, persistKey: localKey, song: song, liked: false)
+        }
+        refreshVisibleFavorites()
     }
 
-    /// 退出 QQ 登录时清空本地缓存的云端红心列表，防止跨账号残留
+    /// 退出或切换 QQ 登录时清空本地缓存的云端红心列表，防止跨账号残留（保留未登录访客收藏）
     func clearQQFavorites() {
         cloudSyncTask?.cancel()
         cloudSyncTask = nil
@@ -101,17 +136,22 @@ final class FavoritesStore: ObservableObject {
         delayedPlaylistNotifyTask = nil
         lastCloudSyncAt = .distantPast
         lastMutationAt = .distantPast
-        qqFavoriteSongs = []
+        cloudFavoriteSongs = []
         let key = qqKey
         persistenceQueue.async {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        refreshVisibleFavorites()
     }
 
     /// 登录 QQ / 微信后从 QQ 音乐云端同步“我的喜欢”。
     /// 默认带 180 秒冷却节流，并自动取消上一次未完成的全量分页同步，避免高频歌单刷新反复全量拉取。
     func syncQQFromCloud(force: Bool = false) async {
-        guard QQMusicAuth.shared.hasCredentials else { return }
+        guard QQMusicAuth.shared.hasCredentials else {
+            refreshVisibleFavorites()
+            return
+        }
+        refreshVisibleFavorites()
         // 刚完成本地确认的红心写操作时，非强制同步跳过短暂窗口内的覆盖，防止 QQ 云端读副本延迟把红心回滚。
         if !force {
             guard Date().timeIntervalSince(lastMutationAt) >= 4.0 else { return }
@@ -137,11 +177,10 @@ final class FavoritesStore: ObservableObject {
                       QQMusicAuth.shared.hasCredentials,
                       QQMusicAuth.shared.currentSessionGeneration == expectedGeneration,
                       self.lastMutationAt <= startedAt else { return }
-                if !songs.isEmpty || force {
-                    self.qqFavoriteSongs = songs
-                    self.lastCloudSyncAt = Date()
-                    self.saveSongs(self.qqFavoriteSongs, key: self.qqKey)
-                }
+                self.cloudFavoriteSongs = songs
+                self.lastCloudSyncAt = Date()
+                self.saveSongs(self.cloudFavoriteSongs, key: self.qqKey)
+                self.refreshVisibleFavorites()
             } catch {
                 if error is CancellationError || Task.isCancelled { return }
                 BeansLogger.shared.log("QQ 我的喜欢云端同步失败，保留本地缓存：\(error.localizedDescription)", level: .warn)
@@ -154,20 +193,15 @@ final class FavoritesStore: ObservableObject {
         }
     }
 
-    private func updateQQ(_ song: Song, liked: Bool) {
-        if liked {
-            qqFavoriteSongs.removeAll { existing in
-                existing.identityKey == song.identityKey
-                    || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
-            }
-            qqFavoriteSongs.insert(song, at: 0)
-        } else {
-            qqFavoriteSongs.removeAll { existing in
-                existing.identityKey == song.identityKey
-                    || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
-            }
+    private func updateSongs(_ list: inout [Song], persistKey: String, song: Song, liked: Bool) {
+        list.removeAll { existing in
+            existing.identityKey == song.identityKey
+                || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
         }
-        saveSongs(qqFavoriteSongs, key: qqKey)
+        if liked {
+            list.insert(song, at: 0)
+        }
+        saveSongs(list, key: persistKey)
     }
 
     private static func loadSongs(_ key: String) -> [Song] {

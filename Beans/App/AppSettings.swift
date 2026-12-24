@@ -23,6 +23,7 @@ enum AppSettings {
         static let customAccent = "beans.accent.custom"
         static let librarySectionOrder = "beans.library.sectionOrder"
         static let qqFavorites = "beans.fav.qq.v1"
+        static let localFavorites = "beans.fav.local.v1"
         static let searchHistory = "beans.search.history.v1"
         static let syncedPlaylistOrder = "beans.syncedPlaylistOrder.v1"
         static let detailSongsCache = "beans.detailSongsCache.v1"

@@ -61,6 +61,7 @@ final class DownloadedSongsStore: ObservableObject {
     private let exportQueue = DispatchQueue(label: "Beans.DownloadedSongsStore.export", qos: .userInitiated)
     private var storeGeneration: UInt64 = 0
     private var isIndexLoaded = false
+    private var indexLoadContinuations: [CheckedContinuation<Void, Never>] = []
     private var pendingSavedRecords: [DownloadedSong] = []
     private var pendingDeletedIDs: Set<String> = []
     private let downloadsDirectory: URL
@@ -125,6 +126,26 @@ final class DownloadedSongsStore: ObservableObject {
             return nil
         }
         return candidate
+    }
+
+    func waitUntilLoaded() async {
+        if isIndexLoaded { return }
+        await withCheckedContinuation { continuation in
+            if isIndexLoaded {
+                continuation.resume()
+            } else {
+                indexLoadContinuations.append(continuation)
+            }
+        }
+    }
+
+    private func resumeIndexLoadWaiters() {
+        guard !indexLoadContinuations.isEmpty else { return }
+        let waiters = indexLoadContinuations
+        indexLoadContinuations.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     func fileURL(for item: DownloadedSong) -> URL? {
@@ -253,6 +274,7 @@ final class DownloadedSongsStore: ObservableObject {
     func deleteAll() {
         storeGeneration &+= 1
         isIndexLoaded = true
+        resumeIndexLoadWaiters()
         pendingSavedRecords.removeAll()
         pendingDeletedIDs.removeAll()
         items = []
@@ -440,8 +462,12 @@ final class DownloadedSongsStore: ObservableObject {
         needsPersist: Bool,
         expectedGeneration: UInt64
     ) {
-        guard storeGeneration == expectedGeneration else { return }
+        guard storeGeneration == expectedGeneration else {
+            resumeIndexLoadWaiters()
+            return
+        }
         isIndexLoaded = true
+        resumeIndexLoadWaiters()
         let hadPending = !pendingSavedRecords.isEmpty || !pendingDeletedIDs.isEmpty
         var merged = loaded
         if !pendingDeletedIDs.isEmpty {

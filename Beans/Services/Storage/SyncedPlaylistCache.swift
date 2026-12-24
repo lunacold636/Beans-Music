@@ -49,6 +49,16 @@ final class SyncedPlaylistCache {
         }
     }
 
+    func waitUntilLoaded() async {
+        let alreadyLoaded = lock.withLock { playlistsLoaded && songsLoaded }
+        if alreadyLoaded { return }
+        await withCheckedContinuation { continuation in
+            persistenceQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     func cachedPlaylists(source: SongSource, accountID: String) -> PlaylistEntry? {
         lock.withLock {
             playlistEntries[cacheKey(source: source, accountID: accountID)]

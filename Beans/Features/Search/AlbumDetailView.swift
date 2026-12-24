@@ -2,30 +2,95 @@ import SwiftUI
 
 // MARK: - 专辑详情页
 
+private struct AlbumSongRow: Identifiable {
+    let id: String
+    let index: Int
+    let song: Song
+}
+
+private struct AlbumSongsListView: View, Equatable {
+    let album: Album
+    let totalTrackCount: Int
+    let trimmedSearchText: String
+    let isSearchBarVisible: Bool
+    let rows: [AlbumSongRow]
+    let displayedSongs: [Song]
+    let accentToken: String
+    let listRevision: Int
+    let onPlayAt: (Int) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.listRevision == rhs.listRevision
+            && lhs.totalTrackCount == rhs.totalTrackCount
+            && lhs.trimmedSearchText == rhs.trimmedSearchText
+            && lhs.isSearchBarVisible == rhs.isSearchBarVisible
+            && lhs.accentToken == rhs.accentToken
+            && lhs.album.id == rhs.album.id
+            && lhs.album.name == rhs.album.name
+            && lhs.album.coverURL == rhs.album.coverURL
+    }
+
+    var body: some View {
+        List {
+            CollectionHeaderCard(
+                title: album.name,
+                subtitle: album.artistName.isEmpty ? "未知歌手" : album.artistName,
+                metaText: trimmedSearchText.isEmpty
+                    ? beansSongCountText(totalTrackCount)
+                    : "筛选出 \(rows.count) / \(totalTrackCount) 首",
+                songs: displayedSongs,
+                playContextDescription: "专辑中的歌曲",
+                showsPlayButton: totalTrackCount > 0
+            ) {
+                CoverImage(url: album.coverURL, size: 92, cornerRadius: 18)
+            }
+            .padding(.top, isSearchBarVisible ? 60 : 0)
+            .beansCollectionHeaderRowInsets()
+
+            if totalTrackCount > 0 && rows.isEmpty {
+                EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的专辑歌曲")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(rows) { row in
+                    SongCell(
+                        song: row.song,
+                        glassRow: true,
+                        playbackContext: displayedSongs,
+                        playbackIndex: row.index
+                    ) {
+                        onPlayAt(row.index)
+                    }
+                    .beansCollectionSongRowInsets()
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+    }
+}
+
 struct AlbumDetailView: View {
     let album: Album
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @State private var tracks: [Song] = []
+    @State private var displayedSongs: [Song] = []
+    @State private var displayedRows: [AlbumSongRow] = []
+    @State private var listRevision = 0
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var searchText = ""
     @State private var isSearchExpanded = false
     @State private var activeContextSheet: SongContextSheet?
 
-    private var displayedTracks: [Song] {
-        let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !kw.isEmpty else { return tracks }
-        return tracks.filter { song in
-            song.name.lowercased().contains(kw)
-                || song.artists.lowercased().contains(kw)
-                || song.album.lowercased().contains(kw)
-        }
+    private var accentToken: String {
+        "\(theme.accent.rawValue)#\(theme.customAccentHex ?? "")"
     }
 
     var body: some View {
-        let songs = displayedTracks
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationStack {
             ZStack {
@@ -35,37 +100,20 @@ struct AlbumDetailView: View {
                 } else if let errorMessage {
                     ErrorStateView(message: errorMessage) { Task { await load() } }
                 } else {
-                    List {
-                        CollectionHeaderCard(
-                            title: album.name,
-                            subtitle: album.artistName.isEmpty ? "未知歌手" : album.artistName,
-                            metaText: trimmed.isEmpty
-                                ? beansSongCountText(tracks.count)
-                                : "筛选出 \(songs.count) / \(tracks.count) 首",
-                            songs: songs,
-                            playContextDescription: "专辑中的歌曲",
-                            showsPlayButton: !tracks.isEmpty
-                        ) {
-                            CoverImage(url: album.coverURL, size: 92, cornerRadius: 18)
+                    AlbumSongsListView(
+                        album: album,
+                        totalTrackCount: tracks.count,
+                        trimmedSearchText: trimmed,
+                        isSearchBarVisible: isSearchExpanded || !trimmed.isEmpty,
+                        rows: displayedRows,
+                        displayedSongs: displayedSongs,
+                        accentToken: accentToken,
+                        listRevision: listRevision,
+                        onPlayAt: { index in
+                            player.play(songs: displayedSongs, startAt: index)
                         }
-                        .beansCollectionHeaderRowInsets()
-
-                        if !tracks.isEmpty && songs.isEmpty {
-                            EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的专辑歌曲")
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                        } else {
-                            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                                SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
-                                    player.play(songs: songs, startAt: index)
-                                }
-                                .beansCollectionSongRowInsets()
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .scrollDismissesKeyboard(.interactively)
+                    )
+                    .equatable()
                 }
             }
             .navigationTitle(album.name)
@@ -91,7 +139,41 @@ struct AlbumDetailView: View {
             .beansSongContextSheet($activeContextSheet)
             .beansToastOverlay()
         }
+        .onChange(of: searchText) { newValue in
+            rebuildDisplayedTracks(searchText: newValue)
+        }
         .task { await load() }
+    }
+
+    private func rebuildDisplayedTracks(
+        tracks sourceTracks: [Song]? = nil,
+        searchText query: String? = nil
+    ) {
+        let base = sourceTracks ?? tracks
+        let trimmed = (query ?? searchText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let list: [Song]
+        if trimmed.isEmpty {
+            list = base
+        } else {
+            list = base.filter { song in
+                song.name.range(of: trimmed, options: .caseInsensitive) != nil
+                    || song.artists.range(of: trimmed, options: .caseInsensitive) != nil
+                    || song.album.range(of: trimmed, options: .caseInsensitive) != nil
+            }
+        }
+        var seenCounts: [String: Int] = [:]
+        seenCounts.reserveCapacity(list.count)
+        var rows: [AlbumSongRow] = []
+        rows.reserveCapacity(list.count)
+        for (index, song) in list.enumerated() {
+            let key = song.identityKey
+            let occurrence = seenCounts[key, default: 0]
+            seenCounts[key] = occurrence + 1
+            rows.append(AlbumSongRow(id: "\(key)#\(occurrence)", index: index, song: song))
+        }
+        displayedSongs = list
+        displayedRows = rows
+        listRevision &+= 1
     }
 
     private var resolvedAlbumMid: String? {
@@ -107,10 +189,13 @@ struct AlbumDetailView: View {
 
     private func load() async {
         let cache = DetailSongsCache.shared
+        await cache.waitUntilLoaded()
+        guard !Task.isCancelled else { return }
         let cacheKey = "album-qq-\(album.id)"
         if let cached = cache.cachedSongs(for: cacheKey) {
             await MainActor.run {
                 tracks = cached.songs
+                rebuildDisplayedTracks(tracks: cached.songs)
                 isLoading = false
                 errorMessage = nil
             }
@@ -157,6 +242,7 @@ struct AlbumDetailView: View {
             guard !Task.isCancelled else { return }
             if !result.isEmpty {
                 tracks = result
+                rebuildDisplayedTracks(tracks: result)
                 errorMessage = nil
             } else if tracks.isEmpty {
                 errorMessage = firstError ?? "未找到专辑歌曲"

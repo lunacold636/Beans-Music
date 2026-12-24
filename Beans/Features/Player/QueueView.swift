@@ -1,10 +1,27 @@
 import SwiftUI
 
+private struct QueueSongRow: Identifiable {
+    let id: String
+    let index: Int
+    let song: Song
+}
+
 struct QueueView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @State private var activeContextSheet: SongContextSheet?
     @State private var confirmClearQueue = false
+
+    private var queueRows: [QueueSongRow] {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(player.queue.count)
+        return player.queue.enumerated().map { index, song in
+            let key = song.identityKey
+            let occ = counts[key, default: 0]
+            counts[key] = occ + 1
+            return QueueSongRow(id: "\(key)#\(occ)", index: index, song: song)
+        }
+    }
 
     var body: some View {
         let _ = theme.accent
@@ -16,8 +33,8 @@ struct QueueView: View {
                 } else {
                     List {
                         Section(String(format: NSLocalizedString("接下来 (%d 首)", comment: ""), player.queue.count)) {
-                            ForEach(Array(player.queue.enumerated()), id: \.offset) { index, song in
-                                row(song, index: index)
+                            ForEach(queueRows) { item in
+                                row(item.song, index: item.index)
                                     .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)

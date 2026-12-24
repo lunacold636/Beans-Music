@@ -127,6 +127,9 @@ struct LibraryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistsDidUpdate)) { _ in
                 Task { await loadQQPlaylists(force: true) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .beansLibrarySectionOrderDidUpdate)) { _ in
+                libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
+            }
             .beansHideSystemTabBar()
             .environment(\.beansSongContextAction) { action in
                 activeSheet = .songContext(action)
@@ -307,7 +310,7 @@ struct LibraryView: View {
             } else {
                 VStack(spacing: 0) {
                     let recentHistory = Array(player.history.prefix(5))
-                    ForEach(Array(recentHistory.enumerated()), id: \.offset) { index, song in
+                    ForEach(Array(recentHistory.enumerated()), id: \.element.identityKey) { index, song in
                         SongCell(
                             song: song,
                             suppressNativeCleanRowGlass: true,
@@ -427,6 +430,8 @@ struct LibraryView: View {
             lastLoadedAccountID = accountID
         }
         let cache = SyncedPlaylistCache.shared
+        await cache.waitUntilLoaded()
+        guard !Task.isCancelled, generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
         if qqPlaylists.isEmpty,
            let cached = cache.cachedPlaylists(source: .qq, accountID: accountID) {
             qqPlaylists = cached.playlists

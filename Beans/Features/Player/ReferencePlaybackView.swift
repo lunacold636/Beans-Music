@@ -194,9 +194,12 @@ struct ReferencePlaybackView: View {
             Spacer(minLength: 8)
 
             Button {
-                guard !lyrics.isEmpty else { return }
                 BeansHaptics.tap()
-                showLyrics = true
+                if lyrics.isEmpty {
+                    ToastCenter.shared.show("当前歌曲暂无歌词")
+                } else {
+                    showLyrics = true
+                }
             } label: {
                 ReferenceCoverArtwork(
                     url: song?.coverURL,
@@ -615,7 +618,7 @@ private struct ReferenceLyricsPageView: View {
             Text("暂无歌词")
                 .font(BeansFont.appFont(15, .semibold))
                 .foregroundStyle(.white.opacity(0.86))
-            Text("点击封面区域返回歌曲页面")
+            Text("轻点屏幕返回封面页")
                 .font(BeansFont.appFont(12))
                 .foregroundStyle(.white.opacity(0.46))
             Spacer()

@@ -184,19 +184,17 @@ struct BackupSettingsSheet: View {
         AppSettings.Key.accent,
         AppSettings.Key.customAccent,
         AppSettings.Key.librarySectionOrder,
-        "beans.home.sectionOrder",
-        "beans.syncedPlaylistOrder.v1",
-        "beans.player.playMode",
-        "beans.player.lastLyricsPage",
-        "beans.nowPlaying.surface",
-        "beans.audioCache.maxSizeMB",
-        "beans.audioCache.wifiOnly",
-        "beans.equalizer.enabled",
-        "beans.equalizer.bandGains",
-        "beans.equalizer.preset",
-        "beans.equalizer.customPresetName",
-        "beans.equalizer.customPresets",
-        "beans.equalizer.preampGain",
+        AppSettings.Key.syncedPlaylistOrder,
+        AppSettings.Key.playMode,
+        AppSettings.Key.lastLyricsPage,
+        AppSettings.Key.audioCacheMaxSizeMB,
+        AppSettings.Key.audioCacheWifiOnly,
+        AppSettings.Key.equalizerEnabled,
+        AppSettings.Key.equalizerBandGains,
+        AppSettings.Key.equalizerPreset,
+        AppSettings.Key.equalizerCustomPresetName,
+        AppSettings.Key.equalizerCustomPresets,
+        AppSettings.Key.equalizerPreampGain,
     ]
 
     /// 导出：收集白名单内本 App 设置，按需附带登录凭证（写入独立字段），交给系统原生导出面板
@@ -296,9 +294,16 @@ struct BackupSettingsSheet: View {
             defaults.set(restored, forKey: key)
             count += 1
         }
+        if json[AppSettings.Key.accent] != nil && json[AppSettings.Key.customAccent] == nil {
+            defaults.removeObject(forKey: AppSettings.Key.customAccent)
+        }
         defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
         defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
         ThemeStore.shared.reloadFromDefaults()
+        BeansEqualizer.shared.reloadFromDefaults()
+        PlayerManager.active?.reloadPreferencesFromDefaults()
+        AudioCacheManager.shared.enforceLimit()
+        NotificationCenter.default.post(name: .beansLibrarySectionOrderDidUpdate, object: nil)
         var credentialRejected = false
         if let rawCookies = json["beans.qqmusic.cookie.v1"] as? [String: Any] {
             let cookies = rawCookies.reduce(into: [String: String]()) { result, pair in

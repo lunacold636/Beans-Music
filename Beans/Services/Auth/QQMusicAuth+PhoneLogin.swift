@@ -10,13 +10,16 @@ extension QQMusicAuth {
         case failure(String)
     }
 
-    private static func isTrustedCaptchaURL(_ url: URL) -> Bool {
+    static func isTrustedCaptchaURL(_ url: URL, allowBlank: Bool = false) -> Bool {
+        if allowBlank && url.absoluteString == "about:blank" {
+            return true
+        }
         guard url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased(),
               !host.isEmpty else {
             return false
         }
-        let allowedDomains = ["qq.com", "tencent.com", "gtimg.cn"]
+        let allowedDomains = ["qq.com", "tencent.com", "gtimg.cn", "qcloud.com"]
         return allowedDomains.contains { host == $0 || host.hasSuffix(".\($0)") }
     }
 
@@ -231,6 +234,7 @@ extension QQMusicAuth {
                 let existing = refreshInFlightTask
                 refreshInFlightTask = nil
                 refreshInFlightID = nil
+                lastRefreshFailedAt = 0
                 _cookies = dict
                 _encryptUin = newEuin
                 if newEuin.isEmpty {
@@ -332,11 +336,16 @@ extension QQMusicAuth {
     /// 自动静默续期 QQ / 微信登录态（基于 `music.login.LoginServer.Login`）
     @discardableResult
     func refreshTokenIfNeeded(force: Bool = false) async -> Bool {
-        let precheck: (existing: Task<Bool, Never>?, hasCookies: Bool, generation: UInt64) = stateLock.withLock {
-            (refreshInFlightTask, !_cookies.isEmpty, authGeneration)
+        let now = Date().timeIntervalSince1970
+        let precheck: (existing: Task<Bool, Never>?, hasCookies: Bool, generation: UInt64, coolingDown: Bool) = stateLock.withLock {
+            let cooling = !force && lastRefreshFailedAt > 0 && (now - lastRefreshFailedAt) < 900
+            return (refreshInFlightTask, !_cookies.isEmpty, authGeneration, cooling)
         }
         if let existing = precheck.existing {
             return await existing.value
+        }
+        if precheck.coolingDown {
+            return false
         }
 
         guard precheck.hasCookies, let meta = loadRefreshMetaFromKeychain() else {
@@ -432,7 +441,28 @@ extension QQMusicAuth {
                   let data = req["data"] as? [String: Any],
                   let newKey = data["musickey"] as? String,
                   !newKey.isEmpty else {
-                BeansLogger.shared.log("QQ 登录态续期未返回有效凭证（code=\(reqCode)），保留当前凭证", level: .warn)
+                let definitiveInvalid = QQMusicAPI.isDefinitiveAuthError(code: reqCode)
+                    || reqCode == 20277 || reqCode == 20278 || reqCode == 20450
+                if definitiveInvalid {
+                    keychainLock.withLock {
+                        let matches = stateLock.withLock { () -> Bool in
+                            guard authGeneration == expectedGeneration else { return false }
+                            lastRefreshFailedAt = Date().timeIntervalSince1970
+                            return true
+                        }
+                        if matches {
+                            deleteRefreshMetaFromKeychain()
+                        }
+                    }
+                    BeansLogger.shared.log("QQ 登录态续期凭证已彻底失效（code=\(reqCode)），已移除失效续期元数据避免重复请求", level: .warn)
+                } else {
+                    stateLock.withLock {
+                        if authGeneration == expectedGeneration {
+                            lastRefreshFailedAt = Date().timeIntervalSince1970
+                        }
+                    }
+                    BeansLogger.shared.log("QQ 登录态续期未返回有效凭证（code=\(reqCode)），进入 15 分钟退避冷却", level: .warn)
+                }
                 return false
             }
 
@@ -506,6 +536,11 @@ extension QQMusicAuth {
                     BeansLogger.shared.log("QQ 登录态续期写入 Keychain 失败（metaSaved=\(metaSaved) cookiesSaved=\(cookiesSaved)），已回滚内存凭证", level: .error)
                     return false
                 }
+                stateLock.withLock {
+                    if authGeneration == expectedGeneration {
+                        lastRefreshFailedAt = 0
+                    }
+                }
                 return true
             }
             guard applied else {
@@ -525,6 +560,13 @@ extension QQMusicAuth {
             Task { await self.fetchVIPStatus() }
             return true
         } catch {
+            if !Task.isCancelled && !QQMusicAPI.isCancellationError(error) {
+                stateLock.withLock {
+                    if authGeneration == expectedGeneration {
+                        lastRefreshFailedAt = Date().timeIntervalSince1970
+                    }
+                }
+            }
             BeansLogger.shared.log("QQ 登录态续期请求失败：\(error.localizedDescription)", level: .warn)
             return false
         }

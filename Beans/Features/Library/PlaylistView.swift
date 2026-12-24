@@ -8,6 +8,130 @@ enum PlaylistSortMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// 歌单列表展示行：稳定唯一 ID（兼容同歌单内重复歌曲），避免搜索筛选时用数组下标导致可见行销毁重建。
+private struct PlaylistSongRow: Identifiable {
+    let id: String
+    let index: Int
+    let song: Song
+}
+
+/// 隔离于搜索栏展开状态的歌单列表子视图：
+/// 通过 Equatable + listRevision 短路 diff，开关搜索框时完全跳过大列表重算与行重绘。
+private struct PlaylistSongsListView: View, Equatable {
+    let playlist: Playlist
+    let totalTrackCount: Int
+    let trimmedSearchText: String
+    let isSearchBarVisible: Bool
+    let rows: [PlaylistSongRow]
+    let displayedSongs: [Song]
+    let listRevision: Int
+    let canRemoveCloudSongs: Bool
+    let canToggleCollect: Bool
+    let isCollectedState: Bool
+    let collectInFlight: Bool
+    let accentToken: String
+    let onRefresh: () async -> Void
+    let onPlayAt: (Int) -> Void
+    let onRemoveSong: (Song, Int) -> Void
+    let onToggleCollect: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.listRevision == rhs.listRevision
+            && lhs.totalTrackCount == rhs.totalTrackCount
+            && lhs.trimmedSearchText == rhs.trimmedSearchText
+            && lhs.isSearchBarVisible == rhs.isSearchBarVisible
+            && lhs.canRemoveCloudSongs == rhs.canRemoveCloudSongs
+            && lhs.canToggleCollect == rhs.canToggleCollect
+            && lhs.isCollectedState == rhs.isCollectedState
+            && lhs.collectInFlight == rhs.collectInFlight
+            && lhs.accentToken == rhs.accentToken
+            && lhs.playlist.id == rhs.playlist.id
+            && lhs.playlist.name == rhs.playlist.name
+            && lhs.playlist.coverURL == rhs.playlist.coverURL
+            && lhs.playlist.creatorName == rhs.playlist.creatorName
+    }
+
+    var body: some View {
+        List {
+            header
+                .padding(.top, isSearchBarVisible ? 60 : 0)
+                .beansCollectionHeaderRowInsets()
+            if totalTrackCount > 0 && rows.isEmpty {
+                EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的歌曲")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else {
+                Section {
+                    ForEach(rows) { row in
+                        SongCell(
+                            song: row.song,
+                            glassRow: true,
+                            playbackContext: displayedSongs,
+                            playbackIndex: row.index
+                        ) {
+                            onPlayAt(row.index)
+                        }
+                        .id(row.id)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if canRemoveCloudSongs {
+                                Button(role: .destructive) {
+                                    onRemoveSong(row.song, row.index)
+                                } label: {
+                                    Label(
+                                        playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
+                                        systemImage: "trash"
+                                    )
+                                }
+                            }
+                        }
+                        .beansCollectionSongRowInsets()
+                    }
+                    Color.clear
+                        .frame(height: 150)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .listStyle(.plain)
+        .refreshable {
+            await onRefresh()
+        }
+    }
+
+    private var header: some View {
+        let meta = trimmedSearchText.isEmpty
+            ? beansSongCountText(totalTrackCount)
+            : "筛选出 \(rows.count) / \(totalTrackCount) 首"
+        return CollectionHeaderCard(
+            title: playlist.name,
+            subtitle: playlist.creatorName.isEmpty ? nil : playlist.creatorName,
+            metaText: meta,
+            songs: displayedSongs,
+            playContextDescription: "歌单中的歌曲",
+            showsPlayButton: totalTrackCount > 0,
+            cover: {
+                CoverImage(url: playlist.coverURL, size: 92, cornerRadius: 18)
+            },
+            actions: {
+                if canToggleCollect {
+                    GlassButton(
+                        title: isCollectedState ? "已收藏" : "收藏",
+                        systemName: isCollectedState ? "heart.fill" : "heart",
+                        iconTint: isCollectedState ? Color.beansFavorite : nil
+                    ) {
+                        onToggleCollect()
+                    }
+                    .disabled(collectInFlight)
+                }
+            }
+        )
+    }
+}
+
 struct PlaylistView: View {
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var theme: ThemeStore
@@ -16,6 +140,11 @@ struct PlaylistView: View {
 
     let playlist: Playlist
     @State private var tracks: [Song] = []
+    @State private var displayedSongs: [Song] = []
+    @State private var displayedRows: [PlaylistSongRow] = []
+    @State private var trackMids: Set<String> = []
+    @State private var trackPositiveIDs: Set<Int> = []
+    @State private var listRevision = 0
     @State private var loading = true
     @State private var loadGeneration = 0
     @State private var errorMessage: String?
@@ -43,15 +172,24 @@ struct PlaylistView: View {
         QQMusicAuth.shared.cacheAccountID
     }
 
-    private var currentSongInPlaylist: Song? {
-        guard let current = player.currentSong else { return nil }
-        return tracks.first(where: { $0.matches(current) })
+    private var accentToken: String {
+        "\(theme.accent.rawValue)#\(theme.customAccentHex ?? "")"
+    }
+
+    private var hasCurrentSongInPlaylist: Bool {
+        guard let current = player.currentSong else { return false }
+        let hasMidHit = current.qqMid.map { !$0.isEmpty && trackMids.contains($0) } ?? false
+        let hasIDHit = current.id > 0 && trackPositiveIDs.contains(current.id)
+        if !hasMidHit && !hasIDHit && !(current.id == 0 && (current.qqMid?.isEmpty ?? true)) {
+            return false
+        }
+        return tracks.contains(where: { $0.matches(current) })
     }
 
     var body: some View {
         let _ = theme.accent
-        // 只在 body 求值时计算一次展示列表，避免每行重复 filter/sort（大歌单卡顿根因）。
-        let songs = displayedTracks
+        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showsLocateButton = !loading && errorMessage == nil && !isSearchExpanded && hasCurrentSongInPlaylist
         return ScrollViewReader { scrollProxy in
             ZStack(alignment: .bottomTrailing) {
                 GlassBackdrop()
@@ -63,63 +201,45 @@ struct PlaylistView: View {
                             Task { await load(force: true) }
                         }
                     } else {
-                        List {
-                            header(songs: songs)
-                                .beansCollectionHeaderRowInsets()
-                            if !tracks.isEmpty && songs.isEmpty {
-                                EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的歌曲")
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
-                            } else {
-                                Section {
-                                    ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                                        SongCell(song: song, glassRow: true, playbackContext: songs, playbackIndex: index) {
-                                            player.play(songs: songs, startAt: index)
-                                        }
-                                        .id("\(index)-\(song.identityKey)")
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            if canRemoveCloudSongs {
-                                                Button(role: .destructive) {
-                                                    removeTrackFromCloud(song, occurrenceIndex: index)
-                                                } label: {
-                                                    Label(
-                                                        playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
-                                                        systemImage: "trash"
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        .beansCollectionSongRowInsets()
-                                    }
-                                    Color.clear
-                                        .frame(height: 150)
-                                        .listRowInsets(EdgeInsets())
-                                        .listRowBackground(Color.clear)
-                                        .listRowSeparator(.hidden)
-                                }
+                        PlaylistSongsListView(
+                            playlist: playlist,
+                            totalTrackCount: tracks.count,
+                            trimmedSearchText: trimmedSearch,
+                            isSearchBarVisible: isSearchExpanded || !trimmedSearch.isEmpty,
+                            rows: displayedRows,
+                            displayedSongs: displayedSongs,
+                            listRevision: listRevision,
+                            canRemoveCloudSongs: canRemoveCloudSongs,
+                            canToggleCollect: canToggleCollect,
+                            isCollectedState: isCollectedState,
+                            collectInFlight: collectInFlight,
+                            accentToken: accentToken,
+                            onRefresh: { await load(force: true) },
+                            onPlayAt: { index in
+                                player.play(songs: displayedSongs, startAt: index)
+                            },
+                            onRemoveSong: { song, index in
+                                removeTrackFromCloud(song, occurrenceIndex: index)
+                            },
+                            onToggleCollect: {
+                                toggleCollectPlaylist()
                             }
-                        }
-                        .scrollContentBackground(.hidden)
-                        .scrollDismissesKeyboard(.interactively)
-                        .listStyle(.plain)
-                        .refreshable {
-                            await load(force: true)
-                        }
+                        )
+                        .equatable()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !loading, errorMessage == nil, currentSongInPlaylist != nil, !isSearchExpanded {
+                if showsLocateButton {
                     LocateCurrentSongButton {
-                        scrollToCurrentSong(with: scrollProxy, displayedSongs: songs)
+                        scrollToCurrentSong(with: scrollProxy)
                     }
                     .padding(.trailing, 18)
                     .padding(.bottom, 128)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: currentSongInPlaylist?.identityKey)
         }
         .navigationTitle(playlist.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -159,18 +279,26 @@ struct PlaylistView: View {
                     accountID: cacheAccountID
                 )
         }
+        .onChange(of: searchText) { newValue in
+            rebuildDisplayedTracks(searchText: newValue)
+        }
+        .onChange(of: sortMode) { newMode in
+            rebuildDisplayedTracks(sortMode: newMode)
+        }
         .task { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .beansQQFavoritesDidMutate)) { note in
             guard playlist.id == QQMusicAPI.qqLikedPlaylistID,
                   let song = note.userInfo?["song"] as? Song,
                   let liked = note.userInfo?["liked"] as? Bool else { return }
-            tracks.removeAll { existing in
+            var updated = tracks
+            updated.removeAll { existing in
                 existing.identityKey == song.identityKey
                     || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
             }
             if liked {
-                tracks.insert(song, at: 0)
+                updated.insert(song, at: 0)
             }
+            setTracks(updated)
         }
         .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistSongsDidMutate)) { note in
             guard let targetID = note.userInfo?["playlistID"] as? Int,
@@ -179,78 +307,94 @@ struct PlaylistView: View {
                   let added = note.userInfo?["added"] as? Bool else { return }
             if added {
                 if !tracks.contains(where: { $0.matches(song) }) {
-                    tracks.append(song)
-                    if !loading && !tracks.isEmpty {
-                        SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                    var updated = tracks
+                    updated.append(song)
+                    setTracks(updated)
+                    if !loading && !updated.isEmpty {
+                        SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
                     }
                 }
             } else {
-                tracks.removeAll { $0.matches(song) }
-                if !loading && !tracks.isEmpty {
-                    SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                var updated = tracks
+                updated.removeAll { $0.matches(song) }
+                setTracks(updated)
+                if !loading && !updated.isEmpty {
+                    SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
                 }
             }
         }
     }
 
-    private func header(songs: [Song]) -> some View {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let meta = trimmed.isEmpty
-            ? beansSongCountText(tracks.count)
-            : "筛选出 \(songs.count) / \(tracks.count) 首"
-        return CollectionHeaderCard(
-            title: playlist.name,
-            subtitle: playlist.creatorName.isEmpty ? nil : playlist.creatorName,
-            metaText: meta,
-            songs: songs,
-            playContextDescription: "歌单中的歌曲",
-            showsPlayButton: !tracks.isEmpty,
-            cover: {
-                CoverImage(url: playlist.coverURL, size: 92, cornerRadius: 18)
-            },
-            actions: {
-                if canToggleCollect {
-                    GlassButton(
-                        title: isCollectedState ? "已收藏" : "收藏",
-                        systemName: isCollectedState ? "heart.fill" : "heart",
-                        iconTint: isCollectedState ? Color.beansFavorite : nil
-                    ) {
-                        toggleCollectPlaylist()
-                    }
-                    .disabled(collectInFlight)
-                }
+    private func setTracks(_ newTracks: [Song]) {
+        tracks = newTracks
+        var mids = Set<String>()
+        var ids = Set<Int>()
+        mids.reserveCapacity(newTracks.count)
+        ids.reserveCapacity(newTracks.count)
+        for song in newTracks {
+            if let mid = song.qqMid, !mid.isEmpty {
+                mids.insert(mid)
             }
-        )
-    }
-
-    /// 歌单内搜索 + 排序后的列表
-    private var displayedTracks: [Song] {
-        var list = tracks
-        let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !kw.isEmpty {
-            list = list.filter { song in
-                song.name.lowercased().contains(kw)
-                    || song.artists.lowercased().contains(kw)
-                    || song.album.lowercased().contains(kw)
+            if song.id > 0 {
+                ids.insert(song.id)
             }
         }
-        switch sortMode {
+        trackMids = mids
+        trackPositiveIDs = ids
+        rebuildDisplayedTracks(tracks: newTracks)
+    }
+
+    /// 缓存歌单内搜索 + 排序后的列表与稳定行 ID，避免 body 求值（如展开搜索框）时重复过滤/排序。
+    private func rebuildDisplayedTracks(
+        tracks sourceTracks: [Song]? = nil,
+        searchText query: String? = nil,
+        sortMode mode: PlaylistSortMode? = nil
+    ) {
+        let base = sourceTracks ?? tracks
+        let trimmed = (query ?? searchText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeSort = mode ?? sortMode
+
+        var list: [Song]
+        if trimmed.isEmpty {
+            list = base
+        } else {
+            list = base.filter { song in
+                song.name.range(of: trimmed, options: .caseInsensitive) != nil
+                    || song.artists.range(of: trimmed, options: .caseInsensitive) != nil
+                    || song.album.range(of: trimmed, options: .caseInsensitive) != nil
+            }
+        }
+
+        switch activeSort {
         case .original: break
         case .name:
             list.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         case .duration:
             list.sort { $0.duration < $1.duration }
         }
-        return list
+
+        var seenCounts: [String: Int] = [:]
+        seenCounts.reserveCapacity(list.count)
+        var rows: [PlaylistSongRow] = []
+        rows.reserveCapacity(list.count)
+        for (index, song) in list.enumerated() {
+            let key = song.identityKey
+            let occurrence = seenCounts[key, default: 0]
+            seenCounts[key] = occurrence + 1
+            rows.append(PlaylistSongRow(id: "\(key)#\(occurrence)", index: index, song: song))
+        }
+
+        displayedSongs = list
+        displayedRows = rows
+        listRevision &+= 1
     }
 
-    private func scrollToCurrentSong(with proxy: ScrollViewProxy, displayedSongs: [Song]) {
+    private func scrollToCurrentSong(with proxy: ScrollViewProxy) {
         guard let current = player.currentSong else { return }
         BeansHaptics.tap()
-        if let index = displayedSongs.firstIndex(where: { $0.matches(current) }) {
-            let targetID = "\(index)-\(displayedSongs[index].identityKey)"
+        if let target = displayedRows.first(where: { $0.song.matches(current) }) {
             withAnimation(.easeInOut(duration: 0.3)) {
-                proxy.scrollTo(targetID, anchor: .center)
+                proxy.scrollTo(target.id, anchor: .center)
             }
             return
         }
@@ -258,12 +402,11 @@ struct PlaylistView: View {
         // 当前播放歌曲被歌单内搜索过滤时，清空搜索后再定位，避免滚空。
         searchText = ""
         isSearchExpanded = false
+        rebuildDisplayedTracks(searchText: "")
         DispatchQueue.main.async {
-            let updated = displayedTracks
-            guard let index = updated.firstIndex(where: { $0.matches(current) }) else { return }
-            let targetID = "\(index)-\(updated[index].identityKey)"
+            guard let target = displayedRows.first(where: { $0.song.matches(current) }) else { return }
             withAnimation(.easeInOut(duration: 0.3)) {
-                proxy.scrollTo(targetID, anchor: .center)
+                proxy.scrollTo(target.id, anchor: .center)
             }
         }
     }
@@ -273,8 +416,14 @@ struct PlaylistView: View {
         loadGeneration += 1
         let generation = loadGeneration
         let cache = SyncedPlaylistCache.shared
+        await cache.waitUntilLoaded()
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        if !isCollectedState {
+            isCollectedState = playlist.qqKind == .collected
+                || cache.isCollected(playlistID: playlist.id, source: .qq, accountID: cacheAccountID)
+        }
         if let cached = cache.cachedSongs(playlist: playlist, accountID: cacheAccountID) {
-            tracks = cached.songs
+            setTracks(cached.songs)
             loading = false
             if !force, cache.isFresh(cached) {
                 return
@@ -298,10 +447,10 @@ struct PlaylistView: View {
             }
             // 网络瞬态返回空时保留现有有效缓存列表，避免清空页面
             if !fetched.isEmpty {
-                tracks = fetched
+                setTracks(fetched)
                 cache.saveSongs(fetched, playlist: playlist, accountID: cacheAccountID)
             } else if tracks.isEmpty {
-                tracks = []
+                setTracks([])
             }
             BeansLogger.shared.log("歌单页面加载完成 source=\(playlist.source.rawValue) id=\(playlist.id) name=\(playlist.name) count=\(tracks.count) error=无", level: tracks.isEmpty ? .warn : .info)
             loading = false
@@ -358,18 +507,20 @@ struct PlaylistView: View {
             }
             if ok {
                 BeansHaptics.success()
+                var updated = tracks
                 if isLikedPlaylist {
-                    tracks.removeAll { $0.identityKey == key }
+                    updated.removeAll { $0.identityKey == key }
                 } else if let occurrenceIndex,
                           sortMode == .original,
                           searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                          tracks.indices.contains(occurrenceIndex),
-                          tracks[occurrenceIndex].identityKey == key {
-                    tracks.remove(at: occurrenceIndex)
-                } else if let firstIdx = tracks.firstIndex(where: { $0.identityKey == key }) {
-                    tracks.remove(at: firstIdx)
+                          updated.indices.contains(occurrenceIndex),
+                          updated[occurrenceIndex].identityKey == key {
+                    updated.remove(at: occurrenceIndex)
+                } else if let firstIdx = updated.firstIndex(where: { $0.identityKey == key }) {
+                    updated.remove(at: firstIdx)
                 }
-                SyncedPlaylistCache.shared.saveSongs(tracks, playlist: playlist, accountID: cacheAccountID)
+                setTracks(updated)
+                SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
                 ToastCenter.shared.show(
                     isLikedPlaylist
                         ? "已取消喜欢「\(song.name)」"

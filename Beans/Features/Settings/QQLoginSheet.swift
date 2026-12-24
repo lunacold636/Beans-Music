@@ -75,7 +75,7 @@ private struct QQPhoneLoginPanel: View {
     @State private var code = ""
     @State private var sending = false
     @State private var loggingIn = false
-    @AppStorage("beans.phoneAuthCooldownUntil") private var cooldownUntil: Double = 0
+    @AppStorage(AppSettings.Key.phoneAuthCooldownUntil) private var cooldownUntil: Double = 0
     @State private var cooldownSeconds = 0
     @State private var message: String?
     @State private var isSuccess = false
@@ -195,7 +195,7 @@ private struct QQPhoneLoginPanel: View {
             message = "验证码已发送，请查收短信"
             startCooldown()
         case .captcha(let url):
-            if Self.isAllowedCaptchaURL(url) {
+            if QQMusicAuth.isTrustedCaptchaURL(url) {
                 message = "需要完成安全滑块验证"
                 captchaItem = CaptchaWebItem(url: url)
             } else {
@@ -206,15 +206,6 @@ private struct QQPhoneLoginPanel: View {
         case .failure(let err):
             message = err
         }
-    }
-
-    private static func isAllowedCaptchaURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased() else {
-            return false
-        }
-        return host == "qq.com" || host.hasSuffix(".qq.com")
-            || host == "tencent.com" || host.hasSuffix(".tencent.com")
     }
 
     private func syncCooldownFromStorage() {
@@ -372,27 +363,18 @@ private struct CaptchaWebView: UIViewRepresentable {
         }
 
         private static func isAllowedNavigationURL(_ url: URL) -> Bool {
-            if url.absoluteString == "about:blank" { return true }
-            guard url.scheme?.lowercased() == "https",
-                  let host = url.host?.lowercased() else {
-                return false
-            }
-            return host == "qq.com" || host.hasSuffix(".qq.com")
-                || host == "tencent.com" || host.hasSuffix(".tencent.com")
-                || host == "gtimg.cn" || host.hasSuffix(".gtimg.cn")
-                || host == "qcloud.com" || host.hasSuffix(".qcloud.com")
+            QQMusicAuth.isTrustedCaptchaURL(url, allowBlank: true)
         }
 
+        @MainActor
         func webView(
             _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-        ) {
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
             guard let targetURL = navigationAction.request.url else {
-                decisionHandler(.cancel)
-                return
+                return .cancel
             }
-            decisionHandler(Self.isAllowedNavigationURL(targetURL) ? .allow : .cancel)
+            return Self.isAllowedNavigationURL(targetURL) ? .allow : .cancel
         }
 
         func webView(

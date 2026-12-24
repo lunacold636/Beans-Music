@@ -84,6 +84,7 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Beans.app Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
+          rm -rf Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -124,10 +125,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add project.yml
+          git add project.yml Beans.xcodeproj/project.pbxproj
           if git diff --cached --quiet; then
             echo "no version change to commit"
           else
-            git commit -m "chore: bump build to $(cat version.txt) [skip ci]"
+            git commit -m "chore: bump build to $(cat version.txt) (build $(cat build.txt)) [skip ci]"
             git push
           fi

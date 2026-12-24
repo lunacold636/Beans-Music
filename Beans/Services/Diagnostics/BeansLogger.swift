@@ -43,6 +43,7 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.beans.logger.io", qos: .utility)
     private var recentEntries: [BeansLogEntry] = []
     private var publishScheduled = false
+    private var clearGeneration: UInt64 = 0
     private var cachedLogDirectory: URL?
     private var lastPrunedStamp: String?
 
@@ -94,6 +95,7 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
         if shouldSchedulePublish {
             publishScheduled = true
         }
+        let capturedGeneration = clearGeneration
         lock.unlock()
         if shouldSchedulePublish {
             DispatchQueue.main.async { [weak self] in
@@ -101,7 +103,7 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
             }
         }
         ioQueue.async { [weak self] in
-            self?.writeOnIOQueue(formattedLine, date: now)
+            self?.writeOnIOQueue(formattedLine, date: now, expectedGeneration: capturedGeneration)
         }
     }
 
@@ -127,9 +129,16 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
         return filtered.map(\.line).joined(separator: "\n")
     }
 
+    private func currentClearGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return clearGeneration
+    }
+
     /// 清空内存日志与日志文件
     func clear() {
         lock.lock()
+        clearGeneration &+= 1
         recentEntries = []
         let shouldSchedulePublish = !publishScheduled
         if shouldSchedulePublish {
@@ -253,23 +262,52 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
                 try? FileManager.default.removeItem(at: exportURL)
                 if filter == nil {
                     let dir = self.ensureLogDirectoryOnIOQueue()
-                    let liveURL = self.fileURL(for: now, in: dir)
-                    let rotatedURL = liveURL.deletingPathExtension().appendingPathExtension("1.log")
-                    let hasLive = FileManager.default.fileExists(atPath: liveURL.path)
-                    let hasRotated = FileManager.default.fileExists(atPath: rotatedURL.path)
-                    if hasRotated && hasLive {
-                        if self.appendFile(rotatedURL, to: exportURL), self.appendFile(liveURL, to: exportURL) {
-                            continuation.resume(returning: exportURL)
-                            return
+                    let allFiles = (try? FileManager.default.contentsOfDirectory(
+                        at: dir,
+                        includingPropertiesForKeys: [.contentModificationDateKey],
+                        options: .skipsHiddenFiles
+                    )) ?? []
+                    let beanLogs = allFiles
+                        .filter { $0.lastPathComponent.hasPrefix("beans-") && $0.pathExtension == "log" }
+                        .sorted { lhs, rhs in
+                            let lName = lhs.lastPathComponent
+                            let rName = rhs.lastPathComponent
+                            let lStamp = String(lName.dropFirst("beans-".count).prefix(8))
+                            let rStamp = String(rName.dropFirst("beans-".count).prefix(8))
+                            if lStamp != rStamp { return lStamp < rStamp }
+                            let lRotated = lName.hasSuffix(".1.log")
+                            let rRotated = rName.hasSuffix(".1.log")
+                            if lRotated != rRotated { return lRotated }
+                            return lName < rName
                         }
-                        try? FileManager.default.removeItem(at: exportURL)
-                    } else if hasLive, (try? FileManager.default.copyItem(at: liveURL, to: exportURL)) != nil {
-                        continuation.resume(returning: exportURL)
-                        return
-                    } else if hasRotated, (try? FileManager.default.copyItem(at: rotatedURL, to: exportURL)) != nil {
+                    let crashLogs = allFiles
+                        .filter { $0.lastPathComponent.hasPrefix("crash-") && $0.pathExtension == "log" }
+                        .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+                    var appendedAny = false
+                    for file in beanLogs {
+                        if self.appendFile(file, to: exportURL) {
+                            appendedAny = true
+                        }
+                    }
+                    if !crashLogs.isEmpty {
+                        if let header = "\n========== Crash Diagnostics ==========\n".data(using: .utf8) {
+                            self.appendData(header, to: exportURL)
+                        }
+                        for crashFile in crashLogs {
+                            if let title = "\n--- \(crashFile.lastPathComponent) ---\n".data(using: .utf8) {
+                                self.appendData(title, to: exportURL)
+                            }
+                            if self.appendFile(crashFile, to: exportURL) {
+                                appendedAny = true
+                            }
+                        }
+                    }
+                    if appendedAny {
                         continuation.resume(returning: exportURL)
                         return
                     }
+                    try? FileManager.default.removeItem(at: exportURL)
                 }
                 let snapshotText = self.text(filteredBy: filter)
                 try? snapshotText.write(to: exportURL, atomically: true, encoding: .utf8)
@@ -278,7 +316,21 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func writeOnIOQueue(_ line: String, date: Date) {
+    private func appendData(_ data: Data, to destination: URL) {
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            FileManager.default.createFile(atPath: destination.path, contents: data)
+            return
+        }
+        guard let output = try? FileHandle(forWritingTo: destination) else { return }
+        defer { try? output.close() }
+        do {
+            _ = try output.seekToEnd()
+            try output.write(contentsOf: data)
+        } catch {}
+    }
+
+    private func writeOnIOQueue(_ line: String, date: Date, expectedGeneration: UInt64) {
+        guard currentClearGeneration() == expectedGeneration else { return }
         let dir = ensureLogDirectoryOnIOQueue()
         pruneOldLogsOnIOQueue(in: dir, now: date)
         let url = fileURL(for: date, in: dir)
@@ -289,8 +341,11 @@ final class BeansLogger: ObservableObject, @unchecked Sendable {
             try? FileManager.default.moveItem(at: url, to: rotated)
         }
         let payload = (line + "\n").data(using: .utf8) ?? Data()
-        if FileManager.default.fileExists(atPath: url.path),
-           let handle = try? FileHandle(forWritingTo: url) {
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard let handle = try? FileHandle(forWritingTo: url) else {
+                // 文件已存在但句柄暂时无法打开时，仅丢弃当前单行，严禁走 atomic 覆盖整份历史日志
+                return
+            }
             defer { try? handle.close() }
             do {
                 _ = try handle.seekToEnd()

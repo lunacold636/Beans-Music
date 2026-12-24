@@ -118,7 +118,7 @@ struct CommentsSheet: View {
             isLoadingMore = true
             loadMoreError = nil
         }
-        let targetSongID = song.id
+        let expectedIdentity = song.identityKey
         let targetPage = reset ? 0 : (pageNum + 1)
         defer {
             if generation == loadGeneration {
@@ -130,8 +130,19 @@ struct CommentsSheet: View {
             }
         }
         do {
+            var targetSongID = song.id
+            if targetSongID <= 0 {
+                targetSongID = await QQMusicAPI.shared.resolveNumericSongID(for: song, qqAuth: QQMusicAuth.shared)
+            }
+            guard !Task.isCancelled, generation == loadGeneration, song.identityKey == expectedIdentity else { return }
+            guard targetSongID > 0 else {
+                comments = []
+                total = 0
+                hasMore = false
+                return
+            }
             let result = try await QQMusicAPI.shared.comments(songID: targetSongID, limit: pageSize, pagenum: targetPage)
-            guard !Task.isCancelled, generation == loadGeneration, song.id == targetSongID else { return }
+            guard !Task.isCancelled, generation == loadGeneration, song.identityKey == expectedIdentity else { return }
             if reset {
                 comments = result.comments
             } else {
@@ -149,7 +160,7 @@ struct CommentsSheet: View {
                 hasMore = result.comments.count >= pageSize
             }
         } catch {
-            guard !Task.isCancelled, generation == loadGeneration, song.id == targetSongID else { return }
+            guard !Task.isCancelled, generation == loadGeneration, song.identityKey == expectedIdentity else { return }
             if reset {
                 errorMessage = error.localizedDescription
             } else {

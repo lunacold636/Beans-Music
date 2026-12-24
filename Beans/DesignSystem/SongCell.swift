@@ -69,6 +69,7 @@ struct SongCell: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+        .accessibilityAddTraits(.isButton)
         .onTapGesture {
             onTap?()
         }
@@ -429,7 +430,7 @@ struct AddToPlaylistSheet: View {
                         Spacer()
                         EmptyStateView(
                             icon: "person.crop.circle.badge.exclamationmark",
-                            text: "请先在「我的」中登录 QQ 音乐后添加到歌单"
+                            text: "请先在「音乐库 → 右上角设置」中登录 QQ 音乐后添加到歌单"
                         )
                         Spacer()
                     } else if isLoading && playlists.isEmpty {
@@ -545,6 +546,7 @@ struct AddToPlaylistSheet: View {
             return
         }
         let cache = SyncedPlaylistCache.shared
+        await cache.waitUntilLoaded()
         if let cached = cache.cachedPlaylists(source: .qq, accountID: cacheAccountID) {
             playlists = buildWritablePlaylists(from: cached.playlists)
             isLoading = false

@@ -32,7 +32,7 @@ struct PlayerView: View {
 
     @State private var lyrics: [LyricLine] = []
     @State private var showLyrics = false
-    @AppStorage("beans.player.lastLyricsPage") private var lastLyricsPage = false
+    @AppStorage(AppSettings.Key.lastLyricsPage) private var lastLyricsPage = false
     @State private var activeSheet: ActiveSheet?
     @State private var pendingArtistHomeName: String?
     @State private var favoriteInFlightKeys: Set<String> = []

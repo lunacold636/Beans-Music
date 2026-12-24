@@ -18,13 +18,16 @@ struct BeansApp: App {
             AppSettings.Key.tabLabelsVisible: true,
             AppSettings.Key.showSongVIPBadge: true,
             AccentTheme.key: BeansAccent.emerald.rawValue,
-            AppSettings.Key.customAccent: "#32D76D",
             AppSettings.Key.hapticsEnabled: true,
             AppSettings.Key.autoResumeLast: false,
             AppSettings.Key.autoSkipOnFailure: true,
             AudioCacheManager.maxSizeMBKey: 5120,
             AudioCacheManager.wifiOnlyKey: true
         ])
+        // 提前触发磁盘索引与元数据缓存后台读取，消除冷启动离线起播及首屏歌单缓存未就绪竞态
+        _ = DownloadedSongsStore.shared
+        _ = SyncedPlaylistCache.shared
+        _ = DetailSongsCache.shared
     }
 
     var body: some Scene {

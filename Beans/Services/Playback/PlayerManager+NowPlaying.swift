@@ -4,7 +4,7 @@ import UIKit
 
 extension PlayerManager {
     func configureAudioSession() {
-        if Self.applyAudioMixPreference(mixesWithOthers) {
+        if Self.applyAudioMixPreference(mixesWithOthers, activateIfNeeded: true) {
             sessionConfigured = true
         } else {
             sessionConfigured = false
@@ -12,18 +12,26 @@ extension PlayerManager {
     }
 
     @discardableResult
-    static func applyAudioMixPreference(_ mixesWithOthers: Bool) -> Bool {
+    static func applyAudioMixPreference(_ mixesWithOthers: Bool, activateIfNeeded: Bool? = nil) -> Bool {
+        let shouldActivate = activateIfNeeded ?? (PlayerManager.active.map { $0.isPlaying || $0.wantsToPlay } ?? false)
         do {
             let session = AVAudioSession.sharedInstance()
-            // 「与其他音频同时播放」开关：开启时 mixWithOthers，打开其他音频软件也能继续播放；关闭则自动暂停
+            // 「与其他音频同时播放」开关：开启时 mixWithOthers，打开其他音频软件也能继续播放；关闭则自动暂停。
+            // 空闲态修改设置时仅更新 category，不调用 setActive(true) 以免误杀后台其他 App 正在播放的音频。
             if mixesWithOthers {
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             } else {
                 try session.setCategory(.playback, mode: .default)
             }
-            try session.setActive(true)
+            if shouldActivate {
+                try session.setActive(true)
+                PlayerManager.active?.sessionConfigured = true
+            } else {
+                PlayerManager.active?.sessionConfigured = false
+            }
             return true
         } catch {
+            PlayerManager.active?.sessionConfigured = false
             BeansLogger.shared.log("音频会话配置失败：\(error.localizedDescription)", level: .error)
             return false
         }
@@ -106,6 +114,7 @@ extension PlayerManager {
             wantsToPlay = false
             wasPlayingBeforeInterruption = false
             cancelPendingPlaybackWorkItems()
+            teardownFailedPlayerIfNeeded()
             syncLiveProgressFromPlayer()
             player?.pause()
             isBuffering = false
@@ -153,13 +162,13 @@ extension PlayerManager {
               let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-            if isPlaying || wantsToPlay {
-                wasPlayingBeforeInterruption = true
-            }
-            // 开启「与其他音频同时播放」时，不被其他 App 音频中断，保持继续播放
-            guard !mixesWithOthers else { return }
+            // 无论当时是否播放或是否开启混音，收到系统 .began 都代表会话已被系统挂起（如来电/闹钟/其他独占音频），
+            // 必须立即置 sessionConfigured = false 并同步暂停状态，防止切回后跳过 setActive(true) 导致无声。
+            sessionConfigured = false
+            wasPlayingBeforeInterruption = (isPlaying || wantsToPlay)
             wantsToPlay = false
             cancelPendingPlaybackWorkItems()
+            teardownFailedPlayerIfNeeded()
             syncLiveProgressFromPlayer()
             player?.pause()
             isBuffering = false
@@ -169,11 +178,15 @@ extension PlayerManager {
         case .ended:
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-            let shouldResume = wasPlayingBeforeInterruption && (options.contains(.shouldResume) || mixesWithOthers)
+            let shouldResume = wasPlayingBeforeInterruption && options.contains(.shouldResume)
             wasPlayingBeforeInterruption = false
             sessionConfigured = false
             if shouldResume {
-                if let player, !loadFailed {
+                clearExpiredSleepTimerIfIdle()
+                if let player,
+                   let item = player.currentItem,
+                   item.status != .failed,
+                   !loadFailed {
                     wantsToPlay = true
                     configureAudioSession()
                     syncLiveProgressFromPlayer()
@@ -183,10 +196,7 @@ extension PlayerManager {
                     loadCurrent(resumeAt: progress)
                     return
                 }
-            } else if mixesWithOthers && isPlaying {
-                configureAudioSession()
-                syncLiveProgressFromPlayer()
-            } else if !mixesWithOthers {
+            } else {
                 wantsToPlay = false
                 isBuffering = false
                 isPlaying = false
@@ -206,13 +216,14 @@ extension PlayerManager {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
+        let activelyPlaying = isPlaying && player?.timeControlStatus == .playing
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.name,
             MPMediaItemPropertyArtist: song.artists,
             MPMediaItemPropertyAlbumTitle: song.album,
             MPMediaItemPropertyPlaybackDuration: max(duration, song.duration),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: activelyPlaying ? rate : 0.0,
         ]
         if let artworkURL = song.coverURL {
             let artworkKey = song.identityKey + "|" + artworkURL.absoluteString
@@ -247,8 +258,11 @@ extension PlayerManager {
                               self.currentSong?.coverURL == artworkURL else { return }
                         let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                         self.activeNowPlayingArtwork = (key: attemptedArtworkKey, artwork: artwork)
+                        self.syncLiveProgressFromPlayer()
                         var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                         updated[MPMediaItemPropertyArtwork] = artwork
+                        updated[MPNowPlayingInfoPropertyElapsedPlaybackTime] = self.progress
+                        updated[MPNowPlayingInfoPropertyPlaybackRate] = (self.isPlaying && self.player?.timeControlStatus == .playing) ? self.rate : 0.0
                         MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
                     }
                 }
@@ -275,16 +289,19 @@ extension PlayerManager {
             self.performOnMain { [weak self] in
                 guard let self else { return }
                 guard self.ensurePlaybackAllowed() else { return }
-                if let player = self.player, !self.loadFailed {
+                self.clearExpiredSleepTimerIfIdle()
+                if let player = self.player,
+                   let item = player.currentItem,
+                   item.status != .failed,
+                   !self.loadFailed {
                     self.wantsToPlay = true
-                    if !self.sessionConfigured {
-                        self.configureAudioSession()
-                    }
+                    self.configureAudioSession()
                     self.syncLiveProgressFromPlayer()
                     player.playImmediately(atRate: Float(self.rate))
                     self.isPlaying = true
                     self.updateNowPlaying()
                 } else if self.currentSong != nil, !self.isBuffering {
+                    self.consecutiveFailureCount = 0
                     self.loadCurrent(resumeAt: self.progress)
                 }
             }
@@ -297,6 +314,7 @@ extension PlayerManager {
                 self.wantsToPlay = false
                 self.wasPlayingBeforeInterruption = false
                 self.cancelPendingPlaybackWorkItems()
+                self.teardownFailedPlayerIfNeeded()
                 self.syncLiveProgressFromPlayer()
                 self.player?.pause()
                 self.isBuffering = false

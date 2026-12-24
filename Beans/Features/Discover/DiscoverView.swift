@@ -114,7 +114,7 @@ struct DiscoverView: View {
                 player.play(songs: dailySongs, startAt: 0)
             }
             LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(Array(dailySongs.enumerated()), id: \.offset) { index, song in
+                ForEach(Array(dailySongs.enumerated()), id: \.element.identityKey) { index, song in
                     let isCurrent = player.currentSong?.identityKey == song.identityKey
                     Button {
                         BeansHaptics.tap()

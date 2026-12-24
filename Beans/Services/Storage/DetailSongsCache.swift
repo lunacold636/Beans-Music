@@ -37,6 +37,16 @@ final class DetailSongsCache {
         }
     }
 
+    func waitUntilLoaded() async {
+        let alreadyLoaded = lock.withLock { isLoaded }
+        if alreadyLoaded { return }
+        await withCheckedContinuation { continuation in
+            persistenceQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     func cachedSongs(for key: String) -> Entry? {
         lock.withLock {
             entries[key]

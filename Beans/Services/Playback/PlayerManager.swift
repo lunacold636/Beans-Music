@@ -68,7 +68,11 @@ final class PlayerManager: NSObject, ObservableObject {
     var playOrder: [Int] = []
     var orderPosition = 0
     var sleepTimer: Timer?
-    var lastCountedSongID: String?
+    var sleepDeadlineWorkItem: DispatchWorkItem?
+    var currentLoadCounted = false
+    var currentLoadPushedHistory = false
+    var pendingSeekTarget: Double?
+    var consecutiveFailureCount = 0
     var wasPlayingBeforeInterruption = false
     var inFlightArtworkKey: String?
     var activeNowPlayingArtwork: (key: String, artwork: MPMediaItemArtwork)?
@@ -94,17 +98,17 @@ final class PlayerManager: NSObject, ObservableObject {
         return cache
     }()
 
-    let historyKey = "beans.history"
-    let countsKey = "beans.playcounts"
+    let historyKey = AppSettings.Key.playbackHistory
+    let countsKey = AppSettings.Key.playCounts
     let playbackStateKey = "beans.player.playbackState.v1"
     let playbackStateIDKey = "beans.player.stateID.v1"
     let playbackProgressKey = "beans.player.progress.v1"
     let playbackDurationKey = "beans.player.duration.v1"
     let playbackIndexKey = "beans.player.currentIndex.v1"
-    let audioMixKey = "beans.audio.mixothers.v1"
-    let playModeKey = "beans.player.playMode"
-    let autoSkipOnFailureKey = "beans.playback.autoSkipOnFailure"
-    let autoResumeLastPlaybackKey = "beans.playback.autoResumeLast"
+    let audioMixKey = AppSettings.Key.mixesWithOthers
+    let playModeKey = AppSettings.Key.playMode
+    let autoSkipOnFailureKey = AppSettings.Key.autoSkipOnFailure
+    let autoResumeLastPlaybackKey = AppSettings.Key.autoResumeLast
     let defaults = UserDefaults.standard
     let persistenceQueue = DispatchQueue(label: "com.beans.player.persistence", qos: .utility)
     var currentPersistedStateID: String?
@@ -167,6 +171,7 @@ final class PlayerManager: NSObject, ObservableObject {
                 self.syncLiveProgressFromPlayer()
                 self.savePersistedProgressOnly()
                 self.detachTimeObserver()
+                self.suspendSleepTimerUITickerForBackground()
             }
         )
         observers.append(
@@ -177,6 +182,7 @@ final class PlayerManager: NSObject, ObservableObject {
             ) { [weak self] _ in
                 guard let self else { return }
                 self.isAppInBackground = false
+                self.resumeSleepTimerUITickerForForeground()
                 self.syncLiveProgressFromPlayer()
                 self.attachTimeObserverIfNeeded()
             }
@@ -248,16 +254,37 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func syncLiveProgressFromPlayer() {
-        guard let player else { return }
-        let seconds = player.currentTime().seconds
-        if seconds.isFinite, seconds >= 0 {
-            progress = seconds
+        if let pending = pendingSeekTarget, pending.isFinite, pending >= 0 {
+            progress = pending
+        } else if let player,
+                  let item = player.currentItem,
+                  item.status == .readyToPlay {
+            let seconds = player.currentTime().seconds
+            if seconds.isFinite, seconds >= 0 {
+                progress = seconds
+            }
         }
-        if let itemDuration = player.currentItem?.duration, itemDuration.isNumeric {
+        if let itemDuration = player?.currentItem?.duration, itemDuration.isNumeric {
             let dur = itemDuration.seconds
             if dur.isFinite, dur > 0 {
                 duration = dur
             }
+        }
+    }
+
+    func teardownCurrentPlayer() {
+        removeCurrentObservers()
+        if let previousPlayer = player {
+            previousPlayer.pause()
+            previousPlayer.replaceCurrentItem(with: nil)
+        }
+        player = nil
+        setActivePlaybackURL(nil)
+    }
+
+    func teardownFailedPlayerIfNeeded() {
+        if let item = player?.currentItem, item.status == .failed {
+            teardownCurrentPlayer()
         }
     }
 
@@ -272,6 +299,15 @@ final class PlayerManager: NSObject, ObservableObject {
         }
     }
 
+    /// 备份恢复后同步内存中的播放模式与音频混音分类，无需强制重启应用。
+    func reloadPreferencesFromDefaults() {
+        restorePersistedPlayMode()
+        let activeNow = isPlaying || wantsToPlay
+        if systemPlaybackPrepared || activeNow {
+            _ = Self.applyAudioMixPreference(mixesWithOthers, activateIfNeeded: activeNow)
+        }
+    }
+
     // MARK: - 睡眠定时
 
     func startSleepTimer(minutes: Int) {
@@ -279,6 +315,17 @@ final class PlayerManager: NSObject, ObservableObject {
         stopSleepTimer()
         let endsAt = Date().addingTimeInterval(TimeInterval(minutes * 60))
         sleepTimerState.update(endsAt: endsAt, remaining: minutes * 60, selectedMinutes: minutes)
+        if isAppInBackground {
+            scheduleBackgroundSleepDeadline(endsAt: endsAt)
+        } else {
+            attachSleepTimerUITicker()
+        }
+    }
+
+    private func attachSleepTimerUITicker() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        guard sleepTimerState.endsAt != nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, let end = self.sleepTimerState.endsAt else { return }
             let remain = max(0, Int(ceil(end.timeIntervalSinceNow)))
@@ -292,9 +339,63 @@ final class PlayerManager: NSObject, ObservableObject {
         sleepTimer = timer
     }
 
+    private func scheduleBackgroundSleepDeadline(endsAt: Date) {
+        sleepDeadlineWorkItem?.cancel()
+        let delay = max(0.1, endsAt.timeIntervalSinceNow)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let currentEnd = self.sleepTimerState.endsAt else { return }
+            if currentEnd.timeIntervalSinceNow <= 0.2 {
+                self.stopSleepTimer()
+                self.pausePlayback()
+            }
+        }
+        sleepDeadlineWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func suspendSleepTimerUITickerForBackground() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        guard let end = sleepTimerState.endsAt else { return }
+        if end <= Date() {
+            stopSleepTimer()
+            if isPlaying || wantsToPlay {
+                pausePlayback()
+            }
+            return
+        }
+        if isPlaying || wantsToPlay {
+            scheduleBackgroundSleepDeadline(endsAt: end)
+        }
+    }
+
+    private func resumeSleepTimerUITickerForForeground() {
+        sleepDeadlineWorkItem?.cancel()
+        sleepDeadlineWorkItem = nil
+        clearExpiredSleepTimerIfIdle()
+        guard let end = sleepTimerState.endsAt else { return }
+        let remain = max(0, Int(ceil(end.timeIntervalSinceNow)))
+        sleepTimerState.tick(remaining: remain)
+        if remain <= 0 {
+            stopSleepTimer()
+            pausePlayback()
+        } else {
+            attachSleepTimerUITicker()
+        }
+    }
+
+    /// 若暂停后台挂起期间睡眠定时器已过期，用户再次主动点击播放时清理过期定时器，防止刚起播 1 秒就被旧定时器切断。
+    func clearExpiredSleepTimerIfIdle() {
+        if let end = sleepTimerState.endsAt, end <= Date(), !isPlaying {
+            stopSleepTimer()
+        }
+    }
+
     func stopSleepTimer() {
         sleepTimer?.invalidate()
         sleepTimer = nil
+        sleepDeadlineWorkItem?.cancel()
+        sleepDeadlineWorkItem = nil
         sleepTimerState.update(endsAt: nil, remaining: 0, selectedMinutes: nil)
     }
 
@@ -306,6 +407,7 @@ final class PlayerManager: NSObject, ObservableObject {
         wantsToPlay = false
         wasPlayingBeforeInterruption = false
         cancelPendingPlaybackWorkItems()
+        teardownFailedPlayerIfNeeded()
         syncLiveProgressFromPlayer()
         player?.pause()
         isBuffering = false
@@ -321,8 +423,8 @@ final class PlayerManager: NSObject, ObservableObject {
         get { defaults.object(forKey: audioMixKey) as? Bool ?? false }
         set {
             defaults.set(newValue, forKey: audioMixKey)
-            sessionConfigured = false
-            configureAudioSession()
+            let shouldActivate = isPlaying || wantsToPlay
+            sessionConfigured = Self.applyAudioMixPreference(newValue, activateIfNeeded: shouldActivate) && shouldActivate
         }
     }
 }

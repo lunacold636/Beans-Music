@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Combine
 import Foundation
@@ -113,47 +114,30 @@ final class BeansEqualizer: ObservableObject {
     private let configurationLock = RealtimeUnfairLock()
     private var processingEnabled = false
     private var processingGains = EqualizerBandGains.zero
-    private var processingPreampLinear: Float = 1
+    private var processingPreampLinear: Double = 1
     private var parameterGeneration: UInt64 = 1
     private var pendingPersistWorkItem: DispatchWorkItem?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
-    private static let enabledKey = "beans.equalizer.enabled"
-    private static let gainsKey = "beans.equalizer.bandGains"
-    private static let presetKey = "beans.equalizer.preset"
-    private static let customPresetNameKey = "beans.equalizer.customPresetName"
-    private static let customPresetsKey = "beans.equalizer.customPresets"
-    private static let preampKey = "beans.equalizer.preampGain"
-    private static let maximumChannels = 8
+    private static let enabledKey = AppSettings.Key.equalizerEnabled
+    private static let gainsKey = AppSettings.Key.equalizerBandGains
+    private static let presetKey = AppSettings.Key.equalizerPreset
+    private static let customPresetNameKey = AppSettings.Key.equalizerCustomPresetName
+    private static let customPresetsKey = AppSettings.Key.equalizerCustomPresets
+    private static let preampKey = AppSettings.Key.equalizerPreampGain
 
     private init() {
-        let storedGains = defaults.array(forKey: Self.gainsKey)?
-            .compactMap { ($0 as? NSNumber)?.doubleValue }
-        let normalizedGains = Self.normalizedGains(storedGains)
-        let storedPreset = defaults.string(forKey: Self.presetKey)
-            .flatMap(BeansEqualizerPreset.init(rawValue:)) ?? .flat
-        let storedCustomPresets = defaults.data(forKey: Self.customPresetsKey)
-            .flatMap { try? JSONDecoder().decode([BeansEqualizerCustomPreset].self, from: $0) } ?? []
-        let normalizedCustomPresets = storedCustomPresets.compactMap { preset -> BeansEqualizerCustomPreset? in
-            let name = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return nil }
-            return BeansEqualizerCustomPreset(
-                id: preset.id,
-                name: name,
-                gains: Self.normalizedGains(preset.gains),
-                preampGain: Self.normalizedGain(preset.preampGain)
-            )
-        }
+        let loaded = Self.readStoredState(from: UserDefaults.standard)
+        isEnabled = loaded.enabled
+        bandGains = loaded.gains
+        selectedPreset = loaded.preset
+        selectedCustomPresetName = loaded.customPresetName
+        preampGain = loaded.preamp
+        customPresets = loaded.customPresets
+        processingEnabled = loaded.enabled
+        processingGains = EqualizerBandGains(loaded.gains)
+        processingPreampLinear = Self.linearGain(for: loaded.preamp)
 
-        isEnabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? false
-        bandGains = normalizedGains
-        selectedPreset = storedPreset
-        selectedCustomPresetName = defaults.string(forKey: Self.customPresetNameKey)
-        preampGain = Self.normalizedGain((defaults.object(forKey: Self.preampKey) as? NSNumber)?.doubleValue ?? 0)
-        customPresets = normalizedCustomPresets
-        processingEnabled = isEnabled
-        processingGains = EqualizerBandGains(normalizedGains)
-        processingPreampLinear = Self.linearGain(for: preampGain)
         let persistNotifications: [Notification.Name] = [
             UIApplication.willResignActiveNotification,
             UIApplication.willTerminateNotification
@@ -170,6 +154,66 @@ final class BeansEqualizer: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
         }
         pendingPersistWorkItem?.cancel()
+    }
+
+    private static func readStoredState(from defaults: UserDefaults) -> (
+        enabled: Bool,
+        gains: [Double],
+        preset: BeansEqualizerPreset,
+        customPresetName: String?,
+        preamp: Double,
+        customPresets: [BeansEqualizerCustomPreset]
+    ) {
+        let storedGains = defaults.array(forKey: gainsKey)?
+            .compactMap { ($0 as? NSNumber)?.doubleValue }
+        let normalizedGains = normalizedGains(storedGains)
+        let storedPreset = defaults.string(forKey: presetKey)
+            .flatMap(BeansEqualizerPreset.init(rawValue:)) ?? .flat
+        let storedCustomPresets = defaults.data(forKey: customPresetsKey)
+            .flatMap { try? JSONDecoder().decode([BeansEqualizerCustomPreset].self, from: $0) } ?? []
+        let normalizedCustomPresets = storedCustomPresets.compactMap { preset -> BeansEqualizerCustomPreset? in
+            let name = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            return BeansEqualizerCustomPreset(
+                id: preset.id,
+                name: name,
+                gains: Self.normalizedGains(preset.gains),
+                preampGain: Self.normalizedGain(preset.preampGain)
+            )
+        }
+        let enabled = defaults.object(forKey: enabledKey) as? Bool ?? false
+        let rawCustomName = defaults.string(forKey: customPresetNameKey)
+        let customName = (rawCustomName?.isEmpty == false) ? rawCustomName : nil
+        let preamp = normalizedGain((defaults.object(forKey: preampKey) as? NSNumber)?.doubleValue ?? 0)
+        return (enabled, normalizedGains, storedPreset, customName, preamp, normalizedCustomPresets)
+    }
+
+    /// 备份恢复后重新从 UserDefaults 加载均衡器内存状态并实时同步给音频处理线程。
+    func reloadFromDefaults() {
+        pendingPersistWorkItem?.cancel()
+        pendingPersistWorkItem = nil
+        let previousEnabled = isEnabled
+        let loaded = Self.readStoredState(from: defaults)
+        isEnabled = loaded.enabled
+        bandGains = loaded.gains
+        selectedPreset = loaded.preset
+        selectedCustomPresetName = loaded.customPresetName
+        preampGain = loaded.preamp
+        customPresets = loaded.customPresets
+
+        let packedGains = EqualizerBandGains(loaded.gains)
+        let linearPreamp = Self.linearGain(for: loaded.preamp)
+        configurationLock.lock()
+        processingEnabled = loaded.enabled
+        processingGains = packedGains
+        processingPreampLinear = linearPreamp
+        parameterGeneration &+= 1
+        configurationLock.unlock()
+
+        if previousEnabled != loaded.enabled {
+            NotificationCenter.default.post(name: Self.enabledDidChange, object: self)
+        }
+        notifySettingsChanged()
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -222,11 +266,14 @@ final class BeansEqualizer: ObservableObject {
         bandGains = normalized
         selectedPreset = preset
         selectedCustomPresetName = nil
-        preampGain = 0
+        if preset == .flat {
+            preampGain = 0
+        }
         let packedGains = EqualizerBandGains(normalized)
+        let linearPreamp = Self.linearGain(for: preampGain)
         configurationLock.lock()
         processingGains = packedGains
-        processingPreampLinear = 1
+        processingPreampLinear = linearPreamp
         parameterGeneration &+= 1
         configurationLock.unlock()
         persistNow()
@@ -287,6 +334,7 @@ final class BeansEqualizer: ObservableObject {
     }
 
     func reset() {
+        preampGain = 0
         applyPreset(.flat)
     }
 
@@ -373,8 +421,6 @@ final class BeansEqualizer: ObservableObject {
     private static func normalizedGains(_ values: [Double]?) -> [Double] {
         let values = values ?? []
         if values.count == 5 {
-            // Migrate the original five-band layout to the nearest bands in the
-            // new ten-band studio layout without discarding user adjustments.
             let legacyIndexes = [0, 2, 4, 7, 9]
             var migrated = Array(repeating: 0.0, count: bandFrequencies.count)
             for (legacyIndex, newIndex) in legacyIndexes.enumerated() where legacyIndex < values.count {
@@ -393,8 +439,8 @@ final class BeansEqualizer: ObservableObject {
         return (clamped * 2).rounded() / 2
     }
 
-    private static func linearGain(for gain: Double) -> Float {
-        Float(pow(10, gain / 20))
+    private static func linearGain(for gain: Double) -> Double {
+        pow(10, gain / 20)
     }
 
     private func notifySettingsChanged() {
@@ -450,7 +496,7 @@ final class BeansEqualizer: ObservableObject {
     fileprivate struct ProcessingSnapshot {
         let generation: UInt64
         let enabled: Bool
-        let preampLinear: Float
+        let preampLinear: Double
         let gains: EqualizerBandGains
     }
 
@@ -481,21 +527,75 @@ final class BeansEqualizer: ObservableObject {
     }
 }
 
-/// 每个 AVPlayerItem 的 MTAudioProcessingTap 持有独立 DSP 状态，彻底避免切歌时不同音频流互相污染滤波器状态与采样率。
+/// 每个 AVPlayerItem 的 MTAudioProcessingTap 持有独立 64 位双精度 Accelerate `vDSP_biquadmD` 状态与预分配原始内存块：
+/// - 实时渲染线程零堆分配、零 Swift Array COW/边界检查开销；
+/// - 64 位双精度系数与状态彻底消除 Hi-Res (96/192 kHz) 下 31/62 Hz 低频极点量化噪声；
+/// - 参数变化走 `vDSP_biquadm_SetTargetsDoubleD` 采样级平滑过渡，拖动滑块无拉链爆音；
+/// - 输出端采用 -0.45 dBFS 透明软膝盖限幅，防止正增益预设触发 0 dBFS 硬削波破音。
 private final class EqualizerTapContext {
-    let equalizer: BeansEqualizer
-    var sampleRate: Double = 44_100
-    var processingFormatIsFloat32 = false
-    var appliedGeneration: UInt64 = 0
-    var enabled = false
-    var preampLinear: Float = 1
-    var coefficients: [BiquadCoefficients] = Array(repeating: .identity, count: BeansEqualizer.bandFrequencies.count)
-    var filterStates: [BiquadState] = Array(repeating: .zero, count: 8 * BeansEqualizer.bandFrequencies.count)
-
+    private static let bandCount = BeansEqualizer.bandFrequencies.count
     private static let maximumChannels = 8
+    private static let scratchChunkFrames = 2048
+    private static let softKneeThreshold: Double = 0.95
+    private static let softKneeHeadroom: Double = 0.05
+
+    let equalizer: BeansEqualizer
+    private var sampleRate: Double = 44_100
+    private var processingFormatIsFloat32 = false
+    private var activeChannels = 2
+    private var appliedGeneration: UInt64 = 0
+    private var enabled = false
+    private var currentPreampLinear: Double = 1
+    private var targetPreampLinear: Double = 1
+
+    private var biquadSetup: vDSP_biquadm_SetupD?
+    private let coeffsBuffer: UnsafeMutablePointer<Double>
+    private let scratchBuffer: UnsafeMutablePointer<Double>
+    private let inChannelPtrs: UnsafeMutablePointer<UnsafePointer<Double>>
+    private let outChannelPtrs: UnsafeMutablePointer<UnsafeMutablePointer<Double>>
 
     init(equalizer: BeansEqualizer) {
         self.equalizer = equalizer
+        let coeffCount = 5 * Self.bandCount * Self.maximumChannels
+        coeffsBuffer = .allocate(capacity: coeffCount)
+        coeffsBuffer.initialize(repeating: 0, count: coeffCount)
+
+        let scratchCount = Self.maximumChannels * Self.scratchChunkFrames
+        scratchBuffer = .allocate(capacity: scratchCount)
+        scratchBuffer.initialize(repeating: 0, count: scratchCount)
+
+        let dummyConstPtr = UnsafePointer<Double>(scratchBuffer)
+        let dummyMutPtr = scratchBuffer
+        inChannelPtrs = .allocate(capacity: Self.maximumChannels)
+        inChannelPtrs.initialize(repeating: dummyConstPtr, count: Self.maximumChannels)
+
+        outChannelPtrs = .allocate(capacity: Self.maximumChannels)
+        outChannelPtrs.initialize(repeating: dummyMutPtr, count: Self.maximumChannels)
+
+        for ch in 0..<Self.maximumChannels {
+            let ptr = scratchBuffer.advanced(by: ch * Self.scratchChunkFrames)
+            inChannelPtrs[ch] = UnsafePointer(ptr)
+            outChannelPtrs[ch] = ptr
+        }
+    }
+
+    deinit {
+        if let biquadSetup {
+            vDSP_biquadm_DestroySetupD(biquadSetup)
+        }
+        let coeffCount = 5 * Self.bandCount * Self.maximumChannels
+        coeffsBuffer.deinitialize(count: coeffCount)
+        coeffsBuffer.deallocate()
+
+        let scratchCount = Self.maximumChannels * Self.scratchChunkFrames
+        scratchBuffer.deinitialize(count: scratchCount)
+        scratchBuffer.deallocate()
+
+        inChannelPtrs.deinitialize(count: Self.maximumChannels)
+        inChannelPtrs.deallocate()
+
+        outChannelPtrs.deinitialize(count: Self.maximumChannels)
+        outChannelPtrs.deallocate()
     }
 
     func prepare(with format: AudioStreamBasicDescription) {
@@ -504,27 +604,84 @@ private final class EqualizerTapContext {
             && format.mBitsPerChannel == 32
             && (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
             && (format.mFormatFlags & kAudioFormatFlagIsBigEndian) == 0
-        resetFilterStates()
+        activeChannels = min(max(Int(format.mChannelsPerFrame), 1), Self.maximumChannels)
+
+        if let existing = biquadSetup {
+            vDSP_biquadm_DestroySetupD(existing)
+            biquadSetup = nil
+        }
+
         let snapshot = equalizer.readSnapshotBlocking()
-        apply(snapshot)
+        fillCoefficientsBuffer(gains: snapshot.gains, channels: activeChannels)
+        biquadSetup = vDSP_biquadm_CreateSetupD(
+            coeffsBuffer,
+            vDSP_Length(Self.bandCount),
+            vDSP_Length(activeChannels)
+        )
+        appliedGeneration = snapshot.generation
+        enabled = snapshot.enabled
+        currentPreampLinear = snapshot.preampLinear
+        targetPreampLinear = snapshot.preampLinear
     }
 
     func resetFilterStates() {
-        for idx in filterStates.indices {
-            filterStates[idx] = .zero
+        if let biquadSetup {
+            vDSP_biquadm_ResetStateD(biquadSetup)
+        }
+        currentPreampLinear = targetPreampLinear
+    }
+
+    private func fillCoefficientsBuffer(gains: BeansEqualizer.EqualizerBandGains, channels: Int) {
+        for sec in 0..<Self.bandCount {
+            let c = BiquadCoefficients.peaking(
+                frequency: BeansEqualizer.bandFrequencies[sec],
+                gain: gains[sec],
+                sampleRate: sampleRate
+            )
+            // vDSP_biquadmD 系数布局为 section-major：((sec * channels + ch) * 5) + [b0, b1, b2, a1, a2]
+            for ch in 0..<channels {
+                let base = (sec * channels + ch) * 5
+                coeffsBuffer[base + 0] = c.b0
+                coeffsBuffer[base + 1] = c.b1
+                coeffsBuffer[base + 2] = c.b2
+                coeffsBuffer[base + 3] = c.a1
+                coeffsBuffer[base + 4] = c.a2
+            }
         }
     }
 
-    private func apply(_ snapshot: BeansEqualizer.ProcessingSnapshot) {
+    private func apply(_ snapshot: BeansEqualizer.ProcessingSnapshot, smooth: Bool) {
+        let wasEnabled = enabled
         appliedGeneration = snapshot.generation
         enabled = snapshot.enabled
-        preampLinear = snapshot.preampLinear
-        let count = min(coefficients.count, BeansEqualizer.bandFrequencies.count)
-        for i in 0..<count {
-            coefficients[i] = BiquadCoefficients.peaking(
-                frequency: BeansEqualizer.bandFrequencies[i],
-                gain: snapshot.gains[i],
-                sampleRate: sampleRate
+        targetPreampLinear = snapshot.preampLinear
+        if !wasEnabled {
+            currentPreampLinear = snapshot.preampLinear
+        }
+        guard let biquadSetup else { return }
+        fillCoefficientsBuffer(gains: snapshot.gains, channels: activeChannels)
+        if smooth && wasEnabled && snapshot.enabled {
+            vDSP_biquadm_SetTargetsDoubleD(
+                biquadSetup,
+                coeffsBuffer,
+                0.985,
+                1e-5,
+                0,
+                0,
+                vDSP_Length(Self.bandCount),
+                vDSP_Length(activeChannels)
+            )
+        } else {
+            if !wasEnabled && snapshot.enabled {
+                vDSP_biquadm_ResetStateD(biquadSetup)
+            }
+            vDSP_biquadm_SetCoefficientsDoubleD(
+                biquadSetup,
+                coeffsBuffer,
+                0,
+                0,
+                vDSP_Length(Self.bandCount),
+                vDSP_Length(activeChannels)
             )
         }
     }
@@ -535,52 +692,139 @@ private final class EqualizerTapContext {
             resetFilterStates()
         }
         if let updated = equalizer.tryReadSnapshot(currentGeneration: appliedGeneration) {
-            apply(updated)
+            apply(updated, smooth: !resetHistory)
         }
-        guard enabled, processingFormatIsFloat32 else { return }
+        guard enabled, processingFormatIsFloat32, let biquadSetup else { return }
 
-        let bandCount = BeansEqualizer.bandFrequencies.count
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-        var firstChannelIndex = 0
+        // 先校验本次可用总帧数与声道映射（兼容 interleaved 单 buffer 与 non-interleaved 多 buffer）
+        var totalBufferChannels = 0
+        var effectiveFrames = frameCount
         for buffer in buffers {
-            let channelCount = max(Int(buffer.mNumberChannels), 1)
-            defer { firstChannelIndex += channelCount }
-            guard let rawData = buffer.mData else { continue }
+            let chCount = max(Int(buffer.mNumberChannels), 1)
+            guard buffer.mData != nil else { continue }
+            let avail = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * chCount)
+            effectiveFrames = min(effectiveFrames, avail)
+            totalBufferChannels += chCount
+        }
+        guard effectiveFrames > 0, totalBufferChannels > 0 else { return }
+        let channelsToFilter = min(totalBufferChannels, activeChannels)
+        guard channelsToFilter > 0 else { return }
 
-            let samples = rawData.assumingMemoryBound(to: Float.self)
-            let availableFrames = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channelCount)
-            let framesToProcess = min(frameCount, availableFrames)
-            guard framesToProcess > 0 else { continue }
+        var frameOffset = 0
+        while frameOffset < effectiveFrames {
+            let chunkFrames = min(Self.scratchChunkFrames, effectiveFrames - frameOffset)
 
-            for channelOffset in 0..<channelCount {
-                let channel = firstChannelIndex + channelOffset
-                // 超过最大声道数直接直通，避免多个声道复用同一组 IIR 状态
-                guard channel < Self.maximumChannels else { continue }
-                let stateOffset = channel * bandCount
-                for frame in 0..<framesToProcess {
-                    let sampleIndex = frame * channelCount + channelOffset
-                    var sample = samples[sampleIndex] * preampLinear
-                    if !sample.isFinite {
-                        sample = 0
-                    }
-                    for bandIndex in 0..<bandCount {
-                        let stateIndex = stateOffset + bandIndex
-                        let coefficient = coefficients[bandIndex]
-                        var state = filterStates[stateIndex]
-                        let filtered = coefficient.b0 * sample + state.z1
-                        state.z1 = coefficient.b1 * sample - coefficient.a1 * filtered + state.z2
-                        state.z2 = coefficient.b2 * sample - coefficient.a2 * filtered
-                        if filtered.isFinite && state.z1.isFinite && state.z2.isFinite {
-                            filterStates[stateIndex] = state
-                            sample = filtered
-                        } else {
-                            filterStates[stateIndex] = .zero
-                            sample = 0
+            // 1) 将各声道 Float 采样解交织转换为 Double 写入 scratchBuffer，同时对前级增益做无爆音线性斜坡平滑
+            let startGain = currentPreampLinear
+            let endGain = targetPreampLinear
+            let needsGainRamp = abs(endGain - startGain) > 1e-6
+            let rampFrames = min(chunkFrames, 128)
+            let gainStep = needsGainRamp ? (endGain - startGain) / Double(max(rampFrames, 1)) : 0
+
+            var globalChannel = 0
+            for buffer in buffers {
+                let bufChannels = max(Int(buffer.mNumberChannels), 1)
+                defer { globalChannel += bufChannels }
+                guard let rawData = buffer.mData else { continue }
+                let samples = rawData.assumingMemoryBound(to: Float.self)
+
+                for chOffset in 0..<bufChannels {
+                    let channel = globalChannel + chOffset
+                    guard channel < channelsToFilter else { continue }
+                    let dst = outChannelPtrs[channel]
+                    let src = samples.advanced(by: frameOffset * bufChannels + chOffset)
+                    vDSP_vspdp(src, vDSP_Stride(bufChannels), dst, 1, vDSP_Length(chunkFrames))
+
+                    if needsGainRamp {
+                        var g = startGain
+                        for i in 0..<rampFrames {
+                            let s = dst[i]
+                            dst[i] = s.isFinite ? (s * g) : 0
+                            g += gainStep
+                        }
+                        if rampFrames < chunkFrames {
+                            var steady = endGain
+                            let tailPtr = dst.advanced(by: rampFrames)
+                            let tailCount = chunkFrames - rampFrames
+                            vDSP_vsmulD(tailPtr, 1, &steady, tailPtr, 1, vDSP_Length(tailCount))
+                            for i in rampFrames..<chunkFrames where !dst[i].isFinite {
+                                dst[i] = 0
+                            }
+                        }
+                    } else if abs(endGain - 1.0) > 1e-6 {
+                        var steady = endGain
+                        vDSP_vsmulD(dst, 1, &steady, dst, 1, vDSP_Length(chunkFrames))
+                        for i in 0..<chunkFrames where !dst[i].isFinite {
+                            dst[i] = 0
+                        }
+                    } else {
+                        for i in 0..<chunkFrames where !dst[i].isFinite {
+                            dst[i] = 0
                         }
                     }
-                    samples[sampleIndex] = sample.isFinite ? min(max(sample, -4), 4) : 0
                 }
             }
+            if needsGainRamp {
+                currentPreampLinear = endGain
+            }
+
+            // 2) 若实际音频流声道数少于 setup 初始化声道数，其余空槽清零保持安全
+            if channelsToFilter < activeChannels {
+                for ch in channelsToFilter..<activeChannels {
+                    vDSP_vclrD(outChannelPtrs[ch], 1, vDSP_Length(chunkFrames))
+                }
+            }
+
+            // 3) 64 位双精度 SIMD 级联 10 段参量滤波
+            vDSP_biquadmD(
+                biquadSetup,
+                inChannelPtrs,
+                1,
+                outChannelPtrs,
+                1,
+                vDSP_Length(chunkFrames)
+            )
+
+            // 4) 软膝盖防削波限幅并写回原 AudioBufferList（低于 -0.45 dBFS 完全线性无损直通，高于时平滑渐近 ±1.0）
+            var encounteredNonFinite = false
+            globalChannel = 0
+            for buffer in buffers {
+                let bufChannels = max(Int(buffer.mNumberChannels), 1)
+                defer { globalChannel += bufChannels }
+                guard let rawData = buffer.mData else { continue }
+                let samples = rawData.assumingMemoryBound(to: Float.self)
+
+                for chOffset in 0..<bufChannels {
+                    let channel = globalChannel + chOffset
+                    guard channel < channelsToFilter else { continue }
+                    let src = outChannelPtrs[channel]
+                    let dstBase = frameOffset * bufChannels + chOffset
+                    for i in 0..<chunkFrames {
+                        let y = src[i]
+                        let outSample: Float
+                        if !y.isFinite {
+                            encounteredNonFinite = true
+                            outSample = 0
+                        } else {
+                            let absY = abs(y)
+                            if absY <= Self.softKneeThreshold {
+                                outSample = Float(y)
+                            } else {
+                                let excess = (absY - Self.softKneeThreshold) / Self.softKneeHeadroom
+                                let limited = Self.softKneeThreshold + Self.softKneeHeadroom * tanh(excess)
+                                outSample = Float(y >= 0 ? limited : -limited)
+                            }
+                        }
+                        samples[dstBase + i * bufChannels] = outSample
+                    }
+                }
+            }
+            if encounteredNonFinite {
+                vDSP_biquadm_ResetStateD(biquadSetup)
+            }
+
+            frameOffset += chunkFrames
         }
     }
 }
@@ -590,18 +834,14 @@ private func equalizerTapInit(
     clientInfo: UnsafeMutableRawPointer?,
     tapStorageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>
 ) {
-    guard let clientInfo else {
-        tapStorageOut.pointee = nil
-        return
-    }
-    let equalizer = Unmanaged<BeansEqualizer>.fromOpaque(clientInfo).takeUnretainedValue()
+    precondition(clientInfo != nil, "BeansEqualizer clientInfo must be non-nil")
+    let equalizer = Unmanaged<BeansEqualizer>.fromOpaque(clientInfo!).takeUnretainedValue()
     let context = EqualizerTapContext(equalizer: equalizer)
     tapStorageOut.pointee = Unmanaged.passRetained(context).toOpaque()
 }
 
 private func equalizerTapFinalize(_ tap: MTAudioProcessingTap) {
     let storage = MTAudioProcessingTapGetStorage(tap)
-    guard Int(bitPattern: storage) != 0 else { return }
     Unmanaged<EqualizerTapContext>.fromOpaque(storage).release()
 }
 
@@ -611,14 +851,12 @@ private func equalizerTapPrepare(
     processingFormat: UnsafePointer<AudioStreamBasicDescription>
 ) {
     let storage = MTAudioProcessingTapGetStorage(tap)
-    guard Int(bitPattern: storage) != 0 else { return }
     let context = Unmanaged<EqualizerTapContext>.fromOpaque(storage).takeUnretainedValue()
     context.prepare(with: processingFormat.pointee)
 }
 
 private func equalizerTapUnprepare(_ tap: MTAudioProcessingTap) {
     let storage = MTAudioProcessingTapGetStorage(tap)
-    guard Int(bitPattern: storage) != 0 else { return }
     let context = Unmanaged<EqualizerTapContext>.fromOpaque(storage).takeUnretainedValue()
     context.resetFilterStates()
 }
@@ -650,27 +888,28 @@ private func equalizerTapProcess(
     numberFramesOut.pointee = sourceFrames
     flagsOut.pointee = sourceFlags
     let storage = MTAudioProcessingTapGetStorage(tap)
-    guard Int(bitPattern: storage) != 0 else { return }
     let context = Unmanaged<EqualizerTapContext>.fromOpaque(storage).takeUnretainedValue()
     let isDiscontinuity = ((flags | sourceFlags) & kMTAudioProcessingTapFlag_StartOfStream) != 0
     context.process(bufferList: bufferListInOut, frameCount: Int(sourceFrames), resetHistory: isDiscontinuity)
 }
 
 private struct BiquadCoefficients {
-    let b0: Float
-    let b1: Float
-    let b2: Float
-    let a1: Float
-    let a2: Float
+    let b0: Double
+    let b1: Double
+    let b2: Double
+    let a1: Double
+    let a2: Double
 
     static let identity = BiquadCoefficients(b0: 1, b1: 0, b2: 0, a1: 0, a2: 0)
 
+    /// 标准倍频程（1-octave, Q = √2）RBJ Audio EQ Cookbook Peaking 滤波器双精度系数。
     static func peaking(frequency: Double, gain: Double, sampleRate: Double) -> BiquadCoefficients {
         guard abs(gain) > 0.001 else { return .identity }
         let clampedFrequency = min(max(frequency, 20), sampleRate * 0.45)
         let amplitude = pow(10, gain / 40)
         let omega = 2 * Double.pi * clampedFrequency / sampleRate
-        let alpha = sin(omega) / 2
+        let q = 2.0.squareRoot()
+        let alpha = sin(omega) / (2 * q)
         let cosine = cos(omega)
         let b0 = 1 + alpha * amplitude
         let b1 = -2 * cosine
@@ -679,18 +918,11 @@ private struct BiquadCoefficients {
         let a1 = -2 * cosine
         let a2 = 1 - alpha / amplitude
         return BiquadCoefficients(
-            b0: Float(b0 / a0),
-            b1: Float(b1 / a0),
-            b2: Float(b2 / a0),
-            a1: Float(a1 / a0),
-            a2: Float(a2 / a0)
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0
         )
     }
-}
-
-private struct BiquadState {
-    var z1: Float = 0
-    var z2: Float = 0
-
-    static let zero = BiquadState()
 }

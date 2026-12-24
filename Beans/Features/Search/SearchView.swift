@@ -226,13 +226,21 @@ struct SearchView: View {
             }
             .frame(width: 20, height: 22)
             Button {
+                let previousKeyword = keyword
+                suppressNextDebounce = true
                 let text = searchController.commit()
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
                 debounceTask?.cancel()
+                guard !trimmed.isEmpty else {
+                    if keyword == previousKeyword {
+                        suppressNextDebounce = false
+                    }
+                    return
+                }
                 if keyword != trimmed {
-                    suppressNextDebounce = true
                     keyword = trimmed
+                } else if keyword == previousKeyword {
+                    suppressNextDebounce = false
                 }
                 historyStore.record(trimmed)
                 Task { await startSearch(trimmed) }

@@ -305,7 +305,7 @@ struct CollectionSearchBar<Trailing: View>: View {
 
             trailing()
         }
-        .animation(.easeInOut(duration: 0.18), value: isFocused.wrappedValue)
+        .animation(onCollapse == nil ? .easeInOut(duration: 0.18) : nil, value: isFocused.wrappedValue)
     }
 }
 
@@ -417,12 +417,14 @@ struct CollectionSearchToolbarButton: View {
         let _ = theme.accent
         Button {
             BeansHaptics.tap()
-            if isActive && !searchText.isEmpty {
-                isPresented = true
+            if isActive {
+                // 搜索已激活（展开或存在过滤词）时点击右上角按钮统一收起并清空搜索，与无障碍文案「收起搜索」保持一致
+                searchText = ""
+                isPresented = false
             } else {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                    isPresented.toggle()
-                }
+                // 不在外层套 withAnimation，避免动画事务泄漏到整个歌单 List 触发全量 diff 掉帧；
+                // 滑入/滑出动画由独立的 CollectionSearchBarOverlay 内部承接。
+                isPresented = true
             }
         } label: {
             Image(systemName: isActive ? "magnifyingglass.circle.fill" : "magnifyingglass")
@@ -432,64 +434,108 @@ struct CollectionSearchToolbarButton: View {
     }
 }
 
-/// 挂载在 `List` 外部的顶部纯覆盖悬浮搜索条（通过 `overlay` 悬浮于列表之上，不推开列表、不改动任何 cell 高度）。
-private struct CollectionSearchBarInsetModifier: ViewModifier {
+/// 独立悬浮搜索条视图：将 @FocusState / 动画状态与底层 List 彻底隔离，
+/// 采用预挂载 + 不透明底色 + 纯 GPU 位移/透明度动画，避免点击搜索瞬间重建视图、
+/// 实时毛玻璃模糊、动态阴影离屏渲染以及键盘拉起打断弹出动画造成的掉帧卡顿。
+private struct CollectionSearchBarOverlay: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var isPresented: Bool
     @Binding var text: String
     let placeholder: String
     @FocusState private var isFocused: Bool
     @State private var focusTask: Task<Void, Never>?
+    @State private var barHeight: CGFloat = 68
 
     private var isVisible: Bool {
         isPresented || !text.isEmpty
     }
 
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                CollectionSearchBar(
+                    placeholder: placeholder,
+                    text: $text,
+                    isFocused: $isFocused,
+                    onCollapse: {
+                        focusTask?.cancel()
+                        focusTask = nil
+                        isFocused = false
+                        isPresented = false
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider().opacity(0.45)
+            }
+            .background(Color(UIColor.systemBackground))
+
+            LinearGradient(
+                colors: [Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 6)
+            .allowsHitTesting(false)
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        let height = proxy.size.height
+                        if height > 1, abs(height - barHeight) > 0.5 {
+                            barHeight = height
+                        }
+                    }
+                    .onChange(of: proxy.size.height) { height in
+                        if height > 1, abs(height - barHeight) > 0.5 {
+                            barHeight = height
+                        }
+                    }
+            }
+        }
+        .disabled(!isVisible)
+        .offset(y: isVisible ? 0 : -barHeight)
+        .opacity(isVisible ? 1 : 0)
+        .clipped()
+        .allowsHitTesting(isVisible)
+        .accessibilityHidden(!isVisible)
+        .animation(.easeOut(duration: 0.2), value: isVisible)
+        .onChange(of: isPresented) { presented in
+            focusTask?.cancel()
+            focusTask = nil
+            if presented {
+                // 等 0.2s 滑入动画落地后再拉起系统键盘，避免首次唤醒输入法阻塞主线程卡死弹出动画。
+                focusTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    guard !Task.isCancelled, isPresented else { return }
+                    isFocused = true
+                }
+            } else {
+                isFocused = false
+            }
+        }
+        .onDisappear {
+            focusTask?.cancel()
+            focusTask = nil
+        }
+    }
+}
+
+/// 挂载在 `List` 外部的顶部纯覆盖悬浮搜索条（通过 `overlay` 悬浮于列表之上，不推开列表、不改动任何 cell 高度）。
+private struct CollectionSearchBarInsetModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var text: String
+    let placeholder: String
+
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) {
-                ZStack(alignment: .top) {
-                    if isVisible {
-                        VStack(spacing: 0) {
-                            CollectionSearchBar(
-                                placeholder: placeholder,
-                                text: $text,
-                                isFocused: $isFocused,
-                                onCollapse: {
-                                    focusTask?.cancel()
-                                    focusTask = nil
-                                    isFocused = false
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                                        isPresented = false
-                                    }
-                                }
-                            )
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            Divider().opacity(0.35)
-                        }
-                        .background(.ultraThinMaterial)
-                        .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .zIndex(10)
-                    }
-                }
-                .animation(.spring(response: 0.28, dampingFraction: 0.88), value: isVisible)
-            }
-            .onChange(of: isPresented) { presented in
-                focusTask?.cancel()
-                if presented {
-                    focusTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 90_000_000)
-                        guard !Task.isCancelled, isPresented else { return }
-                        isFocused = true
-                    }
-                } else {
-                    isFocused = false
-                }
-            }
-            .onDisappear {
-                focusTask?.cancel()
-                focusTask = nil
+                CollectionSearchBarOverlay(
+                    isPresented: $isPresented,
+                    text: $text,
+                    placeholder: placeholder
+                )
             }
     }
 }

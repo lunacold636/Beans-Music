@@ -120,7 +120,7 @@ enum BeansAccent: String, CaseIterable, Identifiable {
         case .gold:
             return [Color(red: 0.92, green: 0.75, blue: 0.35), Color(red: 0.45, green: 0.33, blue: 0.10)]
         case .emerald:
-            return [Color(red: 0.30, green: 0.85, blue: 0.55), Color(red: 0.05, green: 0.50, blue: 0.35)]
+            return [Color(red: 0.196, green: 0.843, blue: 0.427), Color(red: 0.153, green: 0.658, blue: 0.333)]
         }
     }
 
@@ -140,7 +140,7 @@ enum BeansAccent: String, CaseIterable, Identifiable {
         case .cyber: return UIColor(red: 0.05, green: 0.48, blue: 0.55, alpha: 1)     // 深赛博青
         case .peach: return UIColor(red: 0.82, green: 0.32, blue: 0.45, alpha: 1)     // 深蜜桃
         case .gold: return UIColor(red: 0.55, green: 0.40, blue: 0.08, alpha: 1)      // 深鎏金
-        case .emerald: return UIColor(red: 0.08, green: 0.45, blue: 0.30, alpha: 1)   // 深翡翠
+        case .emerald: return UIColor(red: 0.147, green: 0.632, blue: 0.320, alpha: 1)   // 深翡翠 (#32D76D shaded 25%)
         }
     }
 
@@ -155,7 +155,7 @@ enum BeansAccent: String, CaseIterable, Identifiable {
         case .cyber: return UIColor(red: 0.35, green: 0.95, blue: 0.88, alpha: 1)
         case .peach: return UIColor(red: 1.00, green: 0.68, blue: 0.58, alpha: 1)
         case .gold: return UIColor(red: 0.94, green: 0.80, blue: 0.45, alpha: 1)
-        case .emerald: return UIColor(red: 0.42, green: 0.92, blue: 0.62, alpha: 1)
+        case .emerald: return UIColor(red: 0.196, green: 0.843, blue: 0.427, alpha: 1)  // #32D76D
         }
     }
 }
@@ -190,19 +190,22 @@ final class ThemeStore: ObservableObject {
 
     private init() {
         accent = BeansAccent(rawValue: UserDefaults.standard.string(forKey: AccentTheme.key) ?? "") ?? .emerald
-        if UserDefaults.standard.object(forKey: customAccentKey) == nil {
-            customAccentHex = "#32D76D"
+        let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
+        // 迁移早先作为默认值的 "#32D76D" 到内置 .emerald 预设，避免锁死预设主题切换
+        if savedAccent == nil || savedAccent?.isEmpty == true || (savedAccent?.uppercased() == "#32D76D" && accent == .emerald) {
+            customAccentHex = nil
         } else {
-            let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
-            customAccentHex = (savedAccent?.isEmpty ?? true) ? nil : savedAccent
+            customAccentHex = savedAccent
         }
         rebuildAccentCache()
     }
 
     func set(_ newAccent: BeansAccent) {
-        guard accent != newAccent else { return }
+        guard accent != newAccent || customAccentHex != nil else { return }
         accent = newAccent
+        customAccentHex = nil
         UserDefaults.standard.set(newAccent.rawValue, forKey: AccentTheme.key)
+        UserDefaults.standard.removeObject(forKey: customAccentKey)
         rebuildAccentCache()
     }
 
@@ -210,7 +213,11 @@ final class ThemeStore: ObservableObject {
     func setCustomAccent(_ hex: String?) {
         let normalized = hex?.isEmpty == true ? nil : hex
         customAccentHex = normalized
-        UserDefaults.standard.set(normalized ?? "", forKey: customAccentKey)
+        if let normalized {
+            UserDefaults.standard.set(normalized, forKey: customAccentKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: customAccentKey)
+        }
         rebuildAccentCache()
     }
 
@@ -221,11 +228,11 @@ final class ThemeStore: ObservableObject {
     /// 备份恢复后从 UserDefaults 重新加载主题属性并刷新内存颜色缓存。
     func reloadFromDefaults() {
         accent = BeansAccent(rawValue: UserDefaults.standard.string(forKey: AccentTheme.key) ?? "") ?? .emerald
-        if UserDefaults.standard.object(forKey: customAccentKey) == nil {
-            customAccentHex = "#32D76D"
+        let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
+        if savedAccent == nil || savedAccent?.isEmpty == true || (savedAccent?.uppercased() == "#32D76D" && accent == .emerald) {
+            customAccentHex = nil
         } else {
-            let savedAccent = UserDefaults.standard.string(forKey: customAccentKey)
-            customAccentHex = (savedAccent?.isEmpty ?? true) ? nil : savedAccent
+            customAccentHex = savedAccent
         }
         rebuildAccentCache()
         objectWillChange.send()

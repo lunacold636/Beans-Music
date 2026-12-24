@@ -94,7 +94,7 @@ struct SettingsView: View {
                     .environmentObject(theme)
             }
         }
-        .confirmationDialog("确定清空全部内存日志吗？", isPresented: $confirmClearLogs, titleVisibility: .visible) {
+        .confirmationDialog("确定清空全部运行日志与本地日志文件吗？", isPresented: $confirmClearLogs, titleVisibility: .visible) {
             Button("清空日志", role: .destructive) {
                 BeansLogger.shared.clear()
                 BeansHaptics.success()
@@ -140,7 +140,7 @@ struct SettingsView: View {
                                 if qqAuth.isLoggedIn {
                                     Text(qqAuth.nickname.isEmpty ? "已登录" : qqAuth.nickname)
                                 } else {
-                                    Text("未登录 · 粘贴 Cookie 导入登录态")
+                                    Text("未登录 · 支持手机号验证码或导入 Cookie")
                                 }
                             }
                             .font(BeansFont.appFont(12))
@@ -367,7 +367,8 @@ struct SettingsView: View {
                 ToastCenter.shared.show("当前构建无法读取签名到期时间")
                 return
             }
-            let text = "签名到期：\(Self.signingExpiryFormatter.string(from: expiry.date))（剩 \(expiry.remainingDays) 天）"
+            let dateStr = Self.signingExpiryFormatter.string(from: expiry.date)
+            let text = "签名到期：\(dateStr)（\(expiry.remainingSummaryText)）"
             UIPasteboard.general.string = text
             ToastCenter.shared.show("已复制：\(text)")
         } label: {
@@ -404,7 +405,7 @@ struct SettingsView: View {
         guard let expiry else { return "无法读取" }
         let day = Self.signingExpiryFormatter.string(from: expiry.date)
         if expiry.isExpired { return "已过期（\(day)）" }
-        return "\(day) · 剩 \(expiry.remainingDays) 天"
+        return "\(day) · \(expiry.remainingSummaryText)"
     }
 
     private func signingExpiryColor(_ expiry: SigningInfo.Expiry?) -> Color {
