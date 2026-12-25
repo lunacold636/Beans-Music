@@ -31,6 +31,75 @@ final class DownloadManager: ObservableObject {
         inFlightKeys.contains(song.identityKey)
     }
 
+    struct BatchDownloadSummary {
+        let succeeded: Int
+        let skipped: Int
+        let failed: Int
+    }
+
+    /// 限并发批量下载（默认最多 3 并发），已持久化同音质或更高音质的曲目自动跳过。
+    func downloadBatch(
+        songs: [Song],
+        quality: DownloadQuality,
+        maxConcurrency: Int = 3
+    ) async -> BatchDownloadSummary {
+        var seen = Set<String>()
+        let uniqueSongs = songs.filter { seen.insert($0.identityKey).inserted }
+        guard !uniqueSongs.isEmpty else {
+            return BatchDownloadSummary(succeeded: 0, skipped: 0, failed: 0)
+        }
+
+        await DownloadedSongsStore.shared.waitUntilLoaded()
+        var pending: [Song] = []
+        var skipped = 0
+        for song in uniqueSongs {
+            if let existing = DownloadedSongsStore.shared.match(song),
+               DownloadedSongsStore.shared.fileURL(for: existing) != nil,
+               (existing.quality.qualityRank >= quality.qualityRank || existing.quality.qqBR == quality.qqBR) {
+                skipped += 1
+            } else {
+                pending.append(song)
+            }
+        }
+        guard !pending.isEmpty else {
+            return BatchDownloadSummary(succeeded: 0, skipped: skipped, failed: 0)
+        }
+
+        let limit = max(1, min(maxConcurrency, pending.count))
+        var succeeded = 0
+        var failed = 0
+        var nextIndex = 0
+
+        await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<limit {
+                let song = pending[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let result = await DownloadManager.shared.download(song: song, quality: quality)
+                    if case .success = result { return true }
+                    return false
+                }
+            }
+            for await ok in group {
+                if ok {
+                    succeeded += 1
+                } else {
+                    failed += 1
+                }
+                if nextIndex < pending.count, !Task.isCancelled {
+                    let song = pending[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        let result = await DownloadManager.shared.download(song: song, quality: quality)
+                        if case .success = result { return true }
+                        return false
+                    }
+                }
+            }
+        }
+        return BatchDownloadSummary(succeeded: succeeded, skipped: skipped, failed: failed)
+    }
+
     @discardableResult
     func download(song: Song, quality: DownloadQuality) async -> Result<DownloadResult, Error> {
         let key = song.identityKey

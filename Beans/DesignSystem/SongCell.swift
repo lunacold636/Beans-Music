@@ -23,6 +23,7 @@ struct SongCell: View {
     var glassRow = false
     /// 需要整体玻璃容器时，单行保持纯净背景
     var suppressNativeCleanRowGlass = false
+    var onEnterMultiSelect: (() -> Void)? = nil
     var playbackContext: [Song] = []
     var playbackIndex: Int?
     var onTap: (() -> Void)?
@@ -88,7 +89,8 @@ struct SongCell: View {
                     }
                 },
                 onAddToPlaylist: { presentContextSheet(.addToPlaylist(song)) },
-                onShowInfo: { presentContextSheet(.info(song)) }
+                onShowInfo: { presentContextSheet(.info(song)) },
+                onEnterMultiSelect: onEnterMultiSelect
             )
         }
     }
@@ -113,11 +115,15 @@ struct SongCell: View {
 enum SongContextSheet: Identifiable {
     case info(Song)
     case addToPlaylist(Song)
+    case addToPlaylistBatch([Song], onComplete: (() -> Void)? = nil)
 
     var id: String {
         switch self {
         case .info(let song): return "info-\(song.identityKey)"
         case .addToPlaylist(let song): return "add-\(song.identityKey)"
+        case .addToPlaylistBatch(let songs, _):
+            let firstKey = songs.first?.identityKey ?? "empty"
+            return "add-batch-\(songs.count)-\(firstKey)"
         }
     }
 }
@@ -131,6 +137,7 @@ struct SongContextMenuContent: View {
     var onPlayNow: (() -> Void)? = nil
     let onAddToPlaylist: () -> Void
     let onShowInfo: () -> Void
+    var onEnterMultiSelect: (() -> Void)? = nil
 
     var body: some View {
         if showPlayNext {
@@ -150,6 +157,14 @@ struct SongContextMenuContent: View {
         if showPlayNow, let onPlayNow {
             Button(action: onPlayNow) {
                 Label("立即播放", systemImage: "play.fill")
+            }
+        }
+        if let onEnterMultiSelect {
+            Button {
+                BeansHaptics.tap()
+                onEnterMultiSelect()
+            } label: {
+                Label("多选歌曲", systemImage: "checkmark.circle")
             }
         }
         SongCommonMenuActions(
@@ -228,6 +243,9 @@ private struct SongContextSheetModifier: ViewModifier {
                         .environmentObject(ThemeStore.shared)
                 case .addToPlaylist(let song):
                     AddToPlaylistSheet(song: song)
+                        .environmentObject(ThemeStore.shared)
+                case .addToPlaylistBatch(let songs, let onComplete):
+                    AddToPlaylistSheet(songs: songs, onComplete: onComplete)
                         .environmentObject(ThemeStore.shared)
                 }
             }
@@ -400,7 +418,18 @@ struct SongInfoSheet: View {
 // MARK: - 添加到歌单弹窗
 
 struct AddToPlaylistSheet: View {
-    let song: Song
+    let songs: [Song]
+    var onComplete: (() -> Void)? = nil
+
+    init(song: Song, onComplete: (() -> Void)? = nil) {
+        self.songs = [song]
+        self.onComplete = onComplete
+    }
+
+    init(songs: [Song], onComplete: (() -> Void)? = nil) {
+        self.songs = songs
+        self.onComplete = onComplete
+    }
 
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
@@ -482,17 +511,29 @@ struct AddToPlaylistSheet: View {
     }
 
     private var songBanner: some View {
-        HStack(spacing: 12) {
-            CoverImage(url: song.coverURL, size: 44, cornerRadius: 9)
+        let primary = songs.first
+        return HStack(spacing: 12) {
+            CoverImage(url: primary?.coverURL, size: 44, cornerRadius: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name)
-                    .font(BeansFont.appFont(15, .semibold))
-                    .foregroundStyle(Color.beansLabel)
-                    .lineLimit(1)
-                Text(song.artists.isEmpty ? song.album : song.artists)
-                    .font(BeansFont.appFont(12))
-                    .foregroundStyle(Color.beansComment)
-                    .lineLimit(1)
+                if songs.count > 1 {
+                    Text("已选择 \(songs.count) 首歌曲")
+                        .font(BeansFont.appFont(15, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                        .lineLimit(1)
+                    Text(primary.map { "\($0.name) 等 \(songs.count) 首" } ?? "")
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                } else if let primary {
+                    Text(primary.name)
+                        .font(BeansFont.appFont(15, .semibold))
+                        .foregroundStyle(Color.beansLabel)
+                        .lineLimit(1)
+                    Text(primary.artists.isEmpty ? primary.album : primary.artists)
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -559,10 +600,29 @@ struct AddToPlaylistSheet: View {
         }
         let fetched = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
         if !fetched.isEmpty {
-            cache.savePlaylists(fetched, source: .qq, accountID: cacheAccountID)
-            playlists = buildWritablePlaylists(from: fetched)
+            let merged = mergeCachedCovers(into: fetched, cache: cache)
+            cache.savePlaylists(merged, source: .qq, accountID: cacheAccountID)
+            playlists = buildWritablePlaylists(from: merged)
         }
         isLoading = false
+    }
+
+    private func mergeCachedCovers(into fetched: [Playlist], cache: SyncedPlaylistCache) -> [Playlist] {
+        guard let existing = cache.cachedPlaylists(source: .qq, accountID: cacheAccountID)?.playlists else {
+            return fetched
+        }
+        let existingCovers = Dictionary(
+            uniqueKeysWithValues: existing.compactMap { item -> (Int, URL)? in
+                guard let url = item.coverURL, !QQMusicAPI.isDefaultPlaylistCoverURL(url) else { return nil }
+                return (item.id, url)
+            }
+        )
+        return fetched.map { item in
+            guard item.coverURL == nil, let cachedCover = existingCovers[item.id] else { return item }
+            var copy = item
+            copy.coverURL = cachedCover
+            return copy
+        }
     }
 
     private func buildWritablePlaylists(from raw: [Playlist]) -> [Playlist] {
@@ -583,17 +643,27 @@ struct AddToPlaylistSheet: View {
 
     @MainActor
     private func addSong(to target: Playlist) {
-        guard submittingPlaylistID == nil else { return }
+        guard submittingPlaylistID == nil, !songs.isEmpty else { return }
         submittingPlaylistID = target.id
         BeansHaptics.tap()
         Task { @MainActor in
             defer { submittingPlaylistID = nil }
             let isLikedTarget = target.id == QQMusicAPI.qqLikedPlaylistID || target.qqKind == .liked
             if isLikedTarget {
-                let ok = await favorites.setLiked(song, liked: true)
+                let ok: Bool
+                if songs.count == 1, let single = songs.first {
+                    ok = await favorites.setLiked(single, liked: true)
+                } else {
+                    ok = await favorites.setLikedBatch(songs, liked: true)
+                }
                 if ok {
                     BeansHaptics.success()
-                    ToastCenter.shared.show("已添加到「\(target.name)」")
+                    if songs.count > 1 {
+                        ToastCenter.shared.show("已将 \(songs.count) 首歌曲添加到「\(target.name)」")
+                    } else {
+                        ToastCenter.shared.show("已添加到「\(target.name)」")
+                    }
+                    onComplete?()
                     dismiss()
                 } else {
                     ToastCenter.shared.show("添加失败，请检查 QQ 音乐登录态")
@@ -606,7 +676,9 @@ struct AddToPlaylistSheet: View {
                 if dirid <= 0 {
                     let refreshed = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
                     if !refreshed.isEmpty {
-                        SyncedPlaylistCache.shared.savePlaylists(refreshed, source: .qq, accountID: cacheAccountID)
+                        let cache = SyncedPlaylistCache.shared
+                        let merged = mergeCachedCovers(into: refreshed, cache: cache)
+                        cache.savePlaylists(merged, source: .qq, accountID: cacheAccountID)
                     }
                     dirid = refreshed.first(where: { $0.id == target.id })?.qqDirID ?? 0
                 }
@@ -614,7 +686,7 @@ struct AddToPlaylistSheet: View {
                     ToastCenter.shared.show("未获取到歌单目录 ID，请下拉刷新歌单后重试")
                     return
                 }
-                let ok = try await QQMusicAPI.shared.addSongsToPlaylist(dirid: dirid, tid: target.id, songs: [song])
+                let ok = try await QQMusicAPI.shared.addSongsToPlaylist(dirid: dirid, tid: target.id, songs: songs)
                 if ok {
                     BeansHaptics.success()
                     SyncedPlaylistCache.shared.invalidateSongs(
@@ -622,17 +694,26 @@ struct AddToPlaylistSheet: View {
                         source: .qq,
                         accountID: cacheAccountID
                     )
+                    var userInfo: [AnyHashable: Any] = ["playlistID": target.id, "songs": songs, "added": true]
+                    if songs.count == 1, let single = songs.first {
+                        userInfo["song"] = single
+                    }
                     NotificationCenter.default.post(
                         name: .beansQQPlaylistSongsDidMutate,
                         object: nil,
-                        userInfo: ["playlistID": target.id, "song": song, "added": true]
+                        userInfo: userInfo
                     )
                     Task {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                         guard !Task.isCancelled else { return }
                         NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
                     }
-                    ToastCenter.shared.show("已添加到「\(target.name)」")
+                    if songs.count > 1 {
+                        ToastCenter.shared.show("已将 \(songs.count) 首歌曲添加到「\(target.name)」")
+                    } else {
+                        ToastCenter.shared.show("已添加到「\(target.name)」")
+                    }
+                    onComplete?()
                     dismiss()
                 } else {
                     ToastCenter.shared.show("添加失败，请检查 QQ 音乐登录态或稍后重试")

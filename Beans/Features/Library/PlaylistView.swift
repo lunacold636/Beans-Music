@@ -19,9 +19,12 @@ private struct PlaylistSongRow: Identifiable {
 /// 通过 Equatable + listRevision 短路 diff，开关搜索框时完全跳过大列表重算与行重绘。
 private struct PlaylistSongsListView: View, Equatable {
     let playlist: Playlist
+    let resolvedCoverURL: URL?
     let totalTrackCount: Int
     let trimmedSearchText: String
     let isSearchBarVisible: Bool
+    let isSelecting: Bool
+    let selectedRowIDs: Set<String>
     let rows: [PlaylistSongRow]
     let displayedSongs: [Song]
     let listRevision: Int
@@ -34,12 +37,16 @@ private struct PlaylistSongsListView: View, Equatable {
     let onPlayAt: (Int) -> Void
     let onRemoveSong: (Song, Int) -> Void
     let onToggleCollect: () -> Void
+    let onToggleSelect: (String) -> Void
+    let onEnterMultiSelect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.listRevision == rhs.listRevision
             && lhs.totalTrackCount == rhs.totalTrackCount
             && lhs.trimmedSearchText == rhs.trimmedSearchText
             && lhs.isSearchBarVisible == rhs.isSearchBarVisible
+            && lhs.isSelecting == rhs.isSelecting
+            && lhs.selectedRowIDs == rhs.selectedRowIDs
             && lhs.canRemoveCloudSongs == rhs.canRemoveCloudSongs
             && lhs.canToggleCollect == rhs.canToggleCollect
             && lhs.isCollectedState == rhs.isCollectedState
@@ -47,15 +54,23 @@ private struct PlaylistSongsListView: View, Equatable {
             && lhs.accentToken == rhs.accentToken
             && lhs.playlist.id == rhs.playlist.id
             && lhs.playlist.name == rhs.playlist.name
-            && lhs.playlist.coverURL == rhs.playlist.coverURL
+            && lhs.resolvedCoverURL == rhs.resolvedCoverURL
             && lhs.playlist.creatorName == rhs.playlist.creatorName
     }
 
     var body: some View {
         List {
-            header
-                .padding(.top, isSearchBarVisible ? 60 : 0)
-                .beansCollectionHeaderRowInsets()
+            if !isSelecting {
+                header
+                    .padding(.top, isSearchBarVisible ? 60 : 0)
+                    .beansCollectionHeaderRowInsets()
+            } else if isSearchBarVisible {
+                Color.clear
+                    .frame(height: 60)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             if totalTrackCount > 0 && rows.isEmpty {
                 EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的歌曲")
                     .listRowBackground(Color.clear)
@@ -63,31 +78,43 @@ private struct PlaylistSongsListView: View, Equatable {
             } else {
                 Section {
                     ForEach(rows) { row in
-                        SongCell(
-                            song: row.song,
-                            glassRow: true,
-                            playbackContext: displayedSongs,
-                            playbackIndex: row.index
-                        ) {
-                            onPlayAt(row.index)
-                        }
-                        .id(row.id)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if canRemoveCloudSongs {
-                                Button(role: .destructive) {
-                                    onRemoveSong(row.song, row.index)
-                                } label: {
-                                    Label(
-                                        playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
-                                        systemImage: "trash"
-                                    )
+                        if isSelecting {
+                            PlaylistSelectableSongRow(
+                                song: row.song,
+                                isSelected: selectedRowIDs.contains(row.id)
+                            ) {
+                                onToggleSelect(row.id)
+                            }
+                            .id(row.id)
+                            .beansCollectionSongRowInsets()
+                        } else {
+                            SongCell(
+                                song: row.song,
+                                glassRow: true,
+                                onEnterMultiSelect: { onEnterMultiSelect(row.id) },
+                                playbackContext: displayedSongs,
+                                playbackIndex: row.index
+                            ) {
+                                onPlayAt(row.index)
+                            }
+                            .id(row.id)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if canRemoveCloudSongs {
+                                    Button(role: .destructive) {
+                                        onRemoveSong(row.song, row.index)
+                                    } label: {
+                                        Label(
+                                            playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
+                                            systemImage: "trash"
+                                        )
+                                    }
                                 }
                             }
+                            .beansCollectionSongRowInsets()
                         }
-                        .beansCollectionSongRowInsets()
                     }
                     Color.clear
-                        .frame(height: 150)
+                        .frame(height: isSelecting ? 100 : 150)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -98,6 +125,7 @@ private struct PlaylistSongsListView: View, Equatable {
         .scrollDismissesKeyboard(.interactively)
         .listStyle(.plain)
         .refreshable {
+            guard !isSelecting else { return }
             await onRefresh()
         }
     }
@@ -114,7 +142,7 @@ private struct PlaylistSongsListView: View, Equatable {
             playContextDescription: "歌单中的歌曲",
             showsPlayButton: totalTrackCount > 0,
             cover: {
-                CoverImage(url: playlist.coverURL, size: 92, cornerRadius: 18)
+                CoverImage(url: resolvedCoverURL, size: 92, cornerRadius: 18)
             },
             actions: {
                 if canToggleCollect {
@@ -155,6 +183,26 @@ struct PlaylistView: View {
     @State private var collectInFlight = false
     @State private var removingSongKeys: Set<String> = []
     @State private var activeContextSheet: SongContextSheet?
+    @State private var isSelecting = false
+    @State private var selectedRowIDs: Set<String> = []
+    @State private var batchActionInFlight = false
+    @State private var showBatchRemoveConfirm = false
+
+    private var activeSelectedRows: [PlaylistSongRow] {
+        displayedRows.filter { selectedRowIDs.contains($0.id) }
+    }
+
+    private var activeSelectedSongs: [Song] {
+        activeSelectedRows.map(\.song)
+    }
+
+    private var isAllDisplayedSelected: Bool {
+        !displayedRows.isEmpty && displayedRows.allSatisfy { selectedRowIDs.contains($0.id) }
+    }
+
+    private var isLikedPlaylist: Bool {
+        playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked
+    }
 
     private var canRemoveCloudSongs: Bool {
         guard qqAuth.isLoggedIn else { return false }
@@ -186,10 +234,26 @@ struct PlaylistView: View {
         return tracks.contains(where: { $0.matches(current) })
     }
 
+    private var resolvedCoverURL: URL? {
+        if let url = playlist.coverURL,
+           !QQMusicAPI.isDefaultPlaylistCoverURL(url),
+           !QQMusicAPI.isAutoAlbumCoverURL(url) {
+            return url
+        }
+        if let trackCover = tracks.compactMap(\.coverURL).first(where: { !QQMusicAPI.isDefaultPlaylistCoverURL($0) }) {
+            return trackCover
+        }
+        if let url = playlist.coverURL, !QQMusicAPI.isDefaultPlaylistCoverURL(url) {
+            return url
+        }
+        return nil
+    }
+
     var body: some View {
         let _ = theme.accent
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let showsLocateButton = !loading && errorMessage == nil && !isSearchExpanded && hasCurrentSongInPlaylist
+        let selectedCount = activeSelectedRows.count
+        let showsLocateButton = !isSelecting && !loading && errorMessage == nil && !isSearchExpanded && hasCurrentSongInPlaylist
         return ScrollViewReader { scrollProxy in
             ZStack(alignment: .bottomTrailing) {
                 GlassBackdrop()
@@ -203,9 +267,12 @@ struct PlaylistView: View {
                     } else {
                         PlaylistSongsListView(
                             playlist: playlist,
+                            resolvedCoverURL: resolvedCoverURL,
                             totalTrackCount: tracks.count,
                             trimmedSearchText: trimmedSearch,
                             isSearchBarVisible: isSearchExpanded || !trimmedSearch.isEmpty,
+                            isSelecting: isSelecting,
+                            selectedRowIDs: selectedRowIDs,
                             rows: displayedRows,
                             displayedSongs: displayedSongs,
                             listRevision: listRevision,
@@ -223,6 +290,12 @@ struct PlaylistView: View {
                             },
                             onToggleCollect: {
                                 toggleCollectPlaylist()
+                            },
+                            onToggleSelect: { rowID in
+                                toggleRowSelection(rowID)
+                            },
+                            onEnterMultiSelect: { rowID in
+                                enterSelectionMode(initialRowID: rowID)
                             }
                         )
                         .equatable()
@@ -239,38 +312,98 @@ struct PlaylistView: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity)
                 }
+
+                if isSelecting {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        PlaylistMultiSelectActionBar(
+                            selectedCount: selectedCount,
+                            canRemoveCloudSongs: canRemoveCloudSongs,
+                            removeTitle: isLikedPlaylist ? "取消喜欢" : "移出歌单",
+                            isBusy: batchActionInFlight,
+                            onPlayNext: { batchPlayNext() },
+                            onAddToPlaylist: { batchAddToPlaylist() },
+                            onDownload: { batchDownload() },
+                            onRemove: { showBatchRemoveConfirm = true }
+                        )
+                    }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.easeInOut(duration: 0.22), value: isSelecting)
         }
-        .navigationTitle(playlist.name)
+        .navigationTitle(isSelecting ? (selectedCount == 0 ? "选择歌曲" : "已选 \(selectedCount) 首") : playlist.name)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isSelecting)
         .beansCollectionSearchBar(
             isPresented: $isSearchExpanded,
             text: $searchText,
             placeholder: "搜索歌单内歌曲"
         )
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !tracks.isEmpty {
+            if isSelecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(isAllDisplayedSelected ? "取消全选" : "全选") {
+                        toggleSelectAllDisplayed()
+                    }
+                    .foregroundStyle(Color.beansAmber)
+                    .disabled(displayedRows.isEmpty || batchActionInFlight)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     CollectionSearchToolbarButton(
                         isPresented: $isSearchExpanded,
                         searchText: $searchText
                     )
-                    Menu {
-                        Picker("排序", selection: $sortMode) {
-                            ForEach(PlaylistSortMode.allCases) { mode in
-                                Text(LocalizedStringKey(mode.rawValue)).tag(mode)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .foregroundStyle(Color.beansAmber)
+                    Button("完成") {
+                        exitSelectionMode()
                     }
-                    .accessibilityLabel("排序")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.beansAmber)
+                    .disabled(batchActionInFlight)
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !tracks.isEmpty {
+                        CollectionSearchToolbarButton(
+                            isPresented: $isSearchExpanded,
+                            searchText: $searchText
+                        )
+                        Menu {
+                            Button {
+                                enterSelectionMode()
+                            } label: {
+                                Label("多选管理", systemImage: "checkmark.circle")
+                            }
+                            Divider()
+                            Picker("排序", selection: $sortMode) {
+                                ForEach(PlaylistSortMode.allCases) { mode in
+                                    Text(LocalizedStringKey(mode.rawValue)).tag(mode)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(Color.beansAmber)
+                        }
+                        .accessibilityLabel("更多操作")
+                    }
                 }
             }
         }
         .beansHideSystemTabBar()
         .beansSongContextSheet($activeContextSheet)
+        .confirmationDialog(
+            isLikedPlaylist
+                ? "确定取消喜欢已选的 \(selectedCount) 首歌曲吗？将同步到 QQ 音乐。"
+                : "确定从歌单移出已选的 \(selectedCount) 首歌曲吗？将同步到 QQ 音乐。",
+            isPresented: $showBatchRemoveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(isLikedPlaylist ? "取消喜欢" : "移出歌单", role: .destructive) {
+                batchRemoveFromCloud()
+            }
+            Button("取消", role: .cancel) {}
+        }
         .onAppear {
             isCollectedState = playlist.qqKind == .collected
                 || SyncedPlaylistCache.shared.isCollected(
@@ -278,6 +411,13 @@ struct PlaylistView: View {
                     source: .qq,
                     accountID: cacheAccountID
                 )
+        }
+        .onDisappear {
+            if isSelecting {
+                notifyRootMultiSelect(active: false)
+                isSelecting = false
+                selectedRowIDs.removeAll()
+            }
         }
         .onChange(of: searchText) { newValue in
             rebuildDisplayedTracks(searchText: newValue)
@@ -288,39 +428,55 @@ struct PlaylistView: View {
         .task { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .beansQQFavoritesDidMutate)) { note in
             guard playlist.id == QQMusicAPI.qqLikedPlaylistID,
-                  let song = note.userInfo?["song"] as? Song,
                   let liked = note.userInfo?["liked"] as? Bool else { return }
+            let mutatedSongs: [Song]
+            if let batch = note.userInfo?["songs"] as? [Song], !batch.isEmpty {
+                mutatedSongs = batch
+            } else if let single = note.userInfo?["song"] as? Song {
+                mutatedSongs = [single]
+            } else {
+                return
+            }
             var updated = tracks
+            let keySet = Set(mutatedSongs.map(\.identityKey))
+            let midSet = Set(mutatedSongs.compactMap { ($0.qqMid?.isEmpty == false) ? $0.qqMid : nil })
             updated.removeAll { existing in
-                existing.identityKey == song.identityKey
-                    || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
+                keySet.contains(existing.identityKey)
+                    || (existing.qqMid.map { midSet.contains($0) } ?? false)
             }
             if liked {
-                updated.insert(song, at: 0)
+                updated.insert(contentsOf: mutatedSongs, at: 0)
             }
             setTracks(updated)
         }
         .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistSongsDidMutate)) { note in
             guard let targetID = note.userInfo?["playlistID"] as? Int,
                   targetID == playlist.id,
-                  let song = note.userInfo?["song"] as? Song,
                   let added = note.userInfo?["added"] as? Bool else { return }
-            if added {
-                if !tracks.contains(where: { $0.matches(song) }) {
-                    var updated = tracks
-                    updated.append(song)
-                    setTracks(updated)
-                    if !loading && !updated.isEmpty {
-                        SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
-                    }
-                }
+            let mutatedSongs: [Song]
+            if let batch = note.userInfo?["songs"] as? [Song], !batch.isEmpty {
+                mutatedSongs = batch
+            } else if let single = note.userInfo?["song"] as? Song {
+                mutatedSongs = [single]
             } else {
-                var updated = tracks
-                updated.removeAll { $0.matches(song) }
-                setTracks(updated)
-                if !loading && !updated.isEmpty {
-                    SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
+                return
+            }
+            var updated = tracks
+            if added {
+                var changed = false
+                for song in mutatedSongs where !updated.contains(where: { $0.matches(song) }) {
+                    updated.append(song)
+                    changed = true
                 }
+                guard changed else { return }
+            } else {
+                updated.removeAll { existing in
+                    mutatedSongs.contains(where: { existing.matches($0) })
+                }
+            }
+            setTracks(updated)
+            if !loading && !updated.isEmpty {
+                SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
             }
         }
     }
@@ -534,5 +690,288 @@ struct PlaylistView: View {
                 ToastCenter.shared.show("云端移除失败，请检查登录状态或稍后重试")
             }
         }
+    }
+
+    // MARK: - 多选管理与批量操作
+
+    private func notifyRootMultiSelect(active: Bool) {
+        NotificationCenter.default.post(
+            name: .beansMultiSelectActiveDidChange,
+            object: nil,
+            userInfo: ["active": active]
+        )
+    }
+
+    private func enterSelectionMode(initialRowID: String? = nil) {
+        BeansHaptics.tap()
+        selectedRowIDs = initialRowID.map { [$0] } ?? []
+        isSelecting = true
+        notifyRootMultiSelect(active: true)
+    }
+
+    private func exitSelectionMode() {
+        BeansHaptics.tap()
+        isSelecting = false
+        selectedRowIDs.removeAll()
+        notifyRootMultiSelect(active: false)
+    }
+
+    private func toggleRowSelection(_ rowID: String) {
+        BeansHaptics.select()
+        if selectedRowIDs.contains(rowID) {
+            selectedRowIDs.remove(rowID)
+        } else {
+            selectedRowIDs.insert(rowID)
+        }
+    }
+
+    private func toggleSelectAllDisplayed() {
+        BeansHaptics.select()
+        let visibleIDs = Set(displayedRows.map(\.id))
+        if isAllDisplayedSelected {
+            selectedRowIDs.subtract(visibleIDs)
+        } else {
+            selectedRowIDs.formUnion(visibleIDs)
+        }
+    }
+
+    private func batchPlayNext() {
+        let songs = activeSelectedSongs
+        guard !songs.isEmpty else { return }
+        BeansHaptics.tap()
+        player.playNext(songs)
+        exitSelectionMode()
+    }
+
+    private func batchAddToPlaylist() {
+        let songs = activeSelectedSongs
+        guard !songs.isEmpty else { return }
+        guard qqAuth.isLoggedIn else {
+            ToastCenter.shared.show("请先在「音乐库 → 右上角设置」中登录 QQ 音乐")
+            return
+        }
+        BeansHaptics.tap()
+        activeContextSheet = .addToPlaylistBatch(songs) {
+            exitSelectionMode()
+        }
+    }
+
+    private func batchDownload() {
+        let songs = activeSelectedSongs
+        guard !songs.isEmpty else { return }
+        let quality = BeansAudioQuality.downloadCurrent
+        BeansHaptics.medium()
+        ToastCenter.shared.show("开始批量下载 \(songs.count) 首歌曲（\(quality.displayName)）")
+        exitSelectionMode()
+        Task {
+            let summary = await DownloadManager.shared.downloadBatch(songs: songs, quality: quality)
+            await MainActor.run {
+                if summary.failed == 0 {
+                    BeansHaptics.success()
+                    if summary.skipped > 0 && summary.succeeded == 0 {
+                        ToastCenter.shared.show("所选 \(summary.skipped) 首歌曲均已下载在「本地歌曲」")
+                    } else if summary.skipped > 0 {
+                        ToastCenter.shared.show("批量下载完成：新增 \(summary.succeeded) 首，跳过已下载 \(summary.skipped) 首", duration: 3)
+                    } else {
+                        ToastCenter.shared.show("已将 \(summary.succeeded) 首歌曲保存到「本地歌曲」", duration: 3)
+                    }
+                } else {
+                    ToastCenter.shared.show(
+                        "批量下载结束：成功 \(summary.succeeded) 首，跳过 \(summary.skipped) 首，失败 \(summary.failed) 首",
+                        duration: 3.5
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func batchRemoveFromCloud() {
+        guard !batchActionInFlight else { return }
+        let selectedSongs = activeSelectedSongs
+        guard !selectedSongs.isEmpty else { return }
+        batchActionInFlight = true
+        Task { @MainActor in
+            defer { batchActionInFlight = false }
+            let ok: Bool
+            if isLikedPlaylist {
+                ok = await favorites.setLikedBatch(selectedSongs, liked: false)
+            } else if let dirid = playlist.qqDirID, dirid > 0 {
+                ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: dirid, tid: playlist.id, songs: selectedSongs)) ?? false
+            } else {
+                ok = false
+            }
+            if ok {
+                BeansHaptics.success()
+                let keySet = Set(selectedSongs.map(\.identityKey))
+                let midSet = Set(selectedSongs.compactMap { ($0.qqMid?.isEmpty == false) ? $0.qqMid : nil })
+                var updated = tracks
+                updated.removeAll { existing in
+                    keySet.contains(existing.identityKey)
+                        || (existing.qqMid.map { midSet.contains($0) } ?? false)
+                }
+                setTracks(updated)
+                SyncedPlaylistCache.shared.saveSongs(updated, playlist: playlist, accountID: cacheAccountID)
+                ToastCenter.shared.show(
+                    isLikedPlaylist
+                        ? "已批量取消喜欢 \(selectedSongs.count) 首歌曲"
+                        : "已从云端歌单移出 \(selectedSongs.count) 首歌曲"
+                )
+                if !isLikedPlaylist {
+                    NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+                }
+                exitSelectionMode()
+            } else {
+                ToastCenter.shared.show("批量移出失败，请检查登录状态或稍后重试")
+            }
+        }
+    }
+}
+
+// MARK: - 多选行与底部批量操作栏
+
+private struct PlaylistSelectableSongRow: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
+
+    let song: Song
+    let isSelected: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        let _ = theme.accent
+        Button(action: onToggle) {
+            HStack(spacing: 12) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.beansAmber : Color.beansComment.opacity(0.6))
+                    .frame(width: 26, height: 26)
+
+                CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(song.name)
+                            .font(BeansFont.appFont(15, .regular))
+                            .foregroundStyle(Color.beansLabel)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        if showSongVIPBadge, song.isVIP {
+                            VIPBadgeView(text: "VIP")
+                        }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                    Text(song.artists.isEmpty ? song.album : song.artists)
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                Spacer(minLength: 0)
+
+                Text(song.formattedDuration)
+                    .font(BeansFont.appFont(12, .regular, .monospaced))
+                    .foregroundStyle(Color.beansComment)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 10)
+            .background(isSelected ? Color.beansAmber.opacity(0.10) : Color(UIColor.secondarySystemBackground))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
+private struct PlaylistMultiSelectActionBar: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    let selectedCount: Int
+    let canRemoveCloudSongs: Bool
+    let removeTitle: String
+    let isBusy: Bool
+    let onPlayNext: () -> Void
+    let onAddToPlaylist: () -> Void
+    let onDownload: () -> Void
+    let onRemove: () -> Void
+
+    private var isDisabled: Bool {
+        selectedCount == 0 || isBusy
+    }
+
+    var body: some View {
+        let _ = theme.accent
+        HStack(spacing: 0) {
+            actionItem(
+                title: "下一首播放",
+                icon: "text.line.first.and.arrowtriangle.forward",
+                tint: Color.beansLabel,
+                action: onPlayNext
+            )
+            actionItem(
+                title: "加到歌单",
+                icon: "text.badge.plus",
+                tint: Color.beansLabel,
+                action: onAddToPlaylist
+            )
+            actionItem(
+                title: "下载",
+                icon: "arrow.down.circle",
+                tint: Color.beansLabel,
+                action: onDownload
+            )
+            if canRemoveCloudSongs {
+                actionItem(
+                    title: removeTitle,
+                    icon: "trash",
+                    tint: .red,
+                    action: onRemove
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 58)
+        .overlay {
+            if isBusy {
+                ProgressView()
+                    .tint(Color.beansAmber)
+            }
+        }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                .frame(height: 0.5)
+        }
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
+    }
+
+    private func actionItem(
+        title: String,
+        icon: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                Text(title)
+                    .font(BeansFont.appFont(10.5, .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .opacity(isDisabled ? 0.35 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
     }
 }

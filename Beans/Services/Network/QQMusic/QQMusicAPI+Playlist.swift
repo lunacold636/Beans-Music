@@ -225,6 +225,7 @@ extension QQMusicAPI {
         let qqAuth = QQMusicAuth.shared
         guard qqAuth.hasCredentials, dirid > 0, !songs.isEmpty else { return false }
         var songInfos: [[String: Any]] = []
+        songInfos.reserveCapacity(songs.count)
         for song in songs {
             try Task.checkCancellation()
             let sid = await resolveNumericSongID(for: song, qqAuth: qqAuth)
@@ -237,6 +238,33 @@ extension QQMusicAPI {
             BeansLogger.shared.log("QQ 云端歌单\(add ? "添加" : "移除")歌曲失败：未能解析歌曲数字 ID dirid=\(dirid)", level: .warn)
             return false
         }
+
+        // 单次请求按 50 首分片，避免多选大批量曲目超出 QQ musicu 写接口单次上限
+        let chunkSize = 50
+        var offset = 0
+        while offset < songInfos.count {
+            let end = min(offset + chunkSize, songInfos.count)
+            let chunk = Array(songInfos[offset..<end])
+            let ok = try await submitPlaylistSongChunk(
+                dirid: dirid,
+                tid: tid,
+                songInfos: chunk,
+                add: add,
+                qqAuth: qqAuth
+            )
+            guard ok else { return false }
+            offset = end
+        }
+        return true
+    }
+
+    private func submitPlaylistSongChunk(
+        dirid: Int,
+        tid: Int,
+        songInfos: [[String: Any]],
+        add: Bool,
+        qqAuth: QQMusicAuth
+    ) async throws -> Bool {
         let reqBody: [String: Any] = [
             "module": "music.musicasset.PlaylistDetailWrite",
             "method": add ? "AddSonglist" : "DelSonglist",
@@ -830,6 +858,35 @@ extension QQMusicAPI {
         return playlists
     }
 
+    /// 判断 URL 是否为 QQ 音乐歌单默认占位封面（排除「我的喜欢」专用红心封面）。
+    /// 当接口返回默认占位图时应视为无自定义封面，回退到歌单首曲专辑封面。
+    static func isDefaultPlaylistCoverURL(_ url: URL) -> Bool {
+        let lower = url.absoluteString.lowercased()
+        if lower.contains("cover_like") { return false }
+        let defaultMarkers = [
+            "cover_playlist",
+            "cover_qzone",
+            "playlist_300",
+            "album_300",
+            "default_cover",
+            "default_pic",
+            "default_300",
+            "default_song",
+            "default_album",
+            "albumpic_0_0",
+            "00000000000000",
+            "t002r300x300m000.jpg",
+            "t002r500x500m000.jpg",
+        ]
+        return defaultMarkers.contains { lower.contains($0) }
+    }
+
+    /// 判断 URL 是否为 QQ 歌曲专辑图（而非用户上传的自定义歌单封面）。
+    static func isAutoAlbumCoverURL(_ url: URL) -> Bool {
+        let lower = url.absoluteString.lowercased()
+        return lower.contains("/music/photo_new/t002") || lower.contains("/music/photo/mid_album_")
+    }
+
     /// QQ 歌单项解析，兼容旧 fcg 和 musicu GetUserPlaylist 的字段命名，同时保留 dirid 与自建/收藏归属。
     static func playlist(fromQQDiss item: [String: Any], kind: QQPlaylistKind, defaultCreator: String = "") -> Playlist? {
         let rawName = item["diss_name"] as? String
@@ -864,7 +921,9 @@ extension QQMusicAPI {
         let coverURL = [
             "diss_cover", "dir_pic_url", "logo", "picurl", "pic_url",
             "cover", "cover_url", "headurl", "imgurl",
-        ].lazy.compactMap { normalizedQQImageURL(item[$0]) }.first
+        ].lazy
+            .compactMap { normalizedQQImageURL(item[$0]) }
+            .first { !isDefaultPlaylistCoverURL($0) }
         let count = integerValue(item["song_cnt"] ?? item["songnum"] ?? item["total_song_num"] ?? item["song_count"])
         return Playlist(
             id: id,
@@ -1330,9 +1389,9 @@ extension QQMusicAPI {
         return values.enumerated().map { "#\($0.offset):\(Self.cookieSummary($0.element))" }.joined(separator: " ")
     }
 
-    /// 歌单第一首歌曲封面（歌单封面缺失时的兜底；失败返回 nil）
+    /// 歌单第一首有效歌曲封面（歌单封面缺失或为默认占位图时的兜底；失败返回 nil）
     func firstSongCover(listID: Int) async throws -> URL? {
-        let songs = try await playlistSongs(listID: listID, preferredCookie: nil, limit: 1)
-        return songs.first?.coverURL
+        let songs = try await playlistSongs(listID: listID, preferredCookie: nil, limit: 5)
+        return songs.compactMap(\.coverURL).first { !Self.isDefaultPlaylistCoverURL($0) }
     }
 }

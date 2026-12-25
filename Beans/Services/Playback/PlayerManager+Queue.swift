@@ -73,6 +73,70 @@ extension PlayerManager {
         }
     }
 
+    /// 批量插队播放：将多首歌曲按传入顺序依次插入当前歌曲之后（保留选中顺序，去重且不打断当前播放）。
+    func playNext(_ songs: [Song]) {
+        var seen = Set<String>()
+        let uniqueSongs = songs.filter { seen.insert($0.identityKey).inserted }
+        guard !uniqueSongs.isEmpty else { return }
+        if uniqueSongs.count == 1, let single = uniqueSongs.first {
+            playNext(single)
+            return
+        }
+        guard !queue.isEmpty else {
+            play(songs: uniqueSongs, startAt: 0)
+            return
+        }
+
+        let activeSong = currentSong
+        let toInsert = uniqueSongs.filter { candidate in
+            guard let activeSong else { return true }
+            return !activeSong.matches(candidate)
+        }
+        guard !toInsert.isEmpty else {
+            Task { @MainActor in
+                ToastCenter.shared.show("当前正在播放该歌曲")
+            }
+            return
+        }
+
+        // 先移除队列中已存在的同曲目（跳过正在播放的 currentIndex），再按顺序紧接 currentIndex 后插入
+        for song in toInsert {
+            if let existingIdx = queue.firstIndex(where: { $0.matches(song) }), existingIdx != currentIndex {
+                queue.remove(at: existingIdx)
+                if existingIdx < currentIndex {
+                    currentIndex -= 1
+                }
+                if playMode == .shuffle {
+                    if let pos = playOrder.firstIndex(of: existingIdx) {
+                        playOrder.remove(at: pos)
+                        if pos < orderPosition {
+                            orderPosition -= 1
+                        }
+                    }
+                    playOrder = playOrder.map { $0 > existingIdx ? $0 - 1 : $0 }
+                }
+            }
+        }
+
+        let insertStart = min(currentIndex + 1, queue.count)
+        let count = toInsert.count
+        queue.insert(contentsOf: toInsert, at: insertStart)
+        if playMode == .shuffle {
+            playOrder = playOrder.map { $0 >= insertStart ? $0 + count : $0 }
+            let nextOrderPosition = min(orderPosition + 1, playOrder.count)
+            let insertedIndices = Array(insertStart..<(insertStart + count))
+            playOrder.insert(contentsOf: insertedIndices, at: nextOrderPosition)
+        } else {
+            buildPlayOrder()
+        }
+
+        syncLiveProgressFromPlayer()
+        savePersistedPlaybackState()
+        Task { @MainActor in
+            ToastCenter.shared.show("已将 \(count) 首歌曲加入下一首播放")
+        }
+    }
+
     /// 可选地恢复上次退出时的歌曲并立即播放，只在每次应用启动时执行一次。
     func resumePersistedPlaybackIfEnabled() {
         guard !didAttemptAutoResume else { return }

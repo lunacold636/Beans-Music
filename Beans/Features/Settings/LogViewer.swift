@@ -105,6 +105,7 @@ private struct LiveLogContentView: View {
         .padding(.vertical, 8)
         if filtered.isEmpty {
             EmptyStateView(icon: "doc.text", text: "暂无日志")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(spacing: 6) {

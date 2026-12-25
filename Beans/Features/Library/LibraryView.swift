@@ -127,6 +127,9 @@ struct LibraryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistsDidUpdate)) { _ in
                 Task { await loadQQPlaylists(force: true) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .beansQQPlaylistSongsDidMutate)) { note in
+                applyOptimisticPlaylistMutation(note)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .beansLibrarySectionOrderDidUpdate)) { _ in
                 libraryOrder = SectionOrderStore.load(SectionOrderStore.libraryKey, defaults: SectionOrderStore.libraryDefaults)
             }
@@ -165,6 +168,9 @@ struct LibraryView: View {
                             .environmentObject(theme)
                     case .addToPlaylist(let song):
                         AddToPlaylistSheet(song: song)
+                            .environmentObject(theme)
+                    case .addToPlaylistBatch(let songs, let onComplete):
+                        AddToPlaylistSheet(songs: songs, onComplete: onComplete)
                             .environmentObject(theme)
                     }
                 }
@@ -434,12 +440,20 @@ struct LibraryView: View {
         guard !Task.isCancelled, generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
         if qqPlaylists.isEmpty,
            let cached = cache.cachedPlaylists(source: .qq, accountID: accountID) {
-            qqPlaylists = cached.playlists
+            qqPlaylists = cached.playlists.map(Self.sanitizingDefaultCover)
             qqSavedAt = cached.savedAt
         }
         if !force, !qqPlaylists.isEmpty,
            Date().timeIntervalSince(qqSavedAt) < cache.playlistTTL,
            !qqPlaylists.contains(where: { $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind == .discover }) {
+            let missingFromCache = qqPlaylists.filter {
+                $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked && $0.coverURL == nil
+            }
+            if !missingFromCache.isEmpty {
+                await fillQQPlaylistCovers(missingFromCache, generation: generation)
+                guard generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
+                cache.savePlaylists(qqPlaylists, source: .qq, accountID: accountID)
+            }
             return
         }
         qqLoading = qqPlaylists.isEmpty
@@ -460,41 +474,112 @@ struct LibraryView: View {
             if generation == qqLoadGeneration { qqLoading = false }
             return
         }
+        let missingCoverPlaylists = list.filter {
+            $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked && $0.coverURL == nil
+        }
         if !list.isEmpty {
-            qqPlaylists = list
-            cache.savePlaylists(list, source: .qq, accountID: accountID)
+            let previousCovers = Dictionary(
+                uniqueKeysWithValues: qqPlaylists.compactMap { item -> (Int, URL)? in
+                    guard let url = item.coverURL, !QQMusicAPI.isDefaultPlaylistCoverURL(url) else { return nil }
+                    return (item.id, url)
+                }
+            )
+            qqPlaylists = list.map { item in
+                guard item.coverURL == nil, let prev = previousCovers[item.id] else { return item }
+                var copy = item
+                copy.coverURL = prev
+                return copy
+            }
+            cache.savePlaylists(qqPlaylists, source: .qq, accountID: accountID)
         }
         await favorites.syncQQFromCloud(force: force)
         guard !Task.isCancelled, generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
         if !list.isEmpty { qqSavedAt = Date() }
         qqLoading = false
-        if !list.isEmpty { await fillQQPlaylistCovers(list, generation: generation) }
+        if !missingCoverPlaylists.isEmpty {
+            await fillQQPlaylistCovers(missingCoverPlaylists, generation: generation)
+        }
         guard generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
         if !qqPlaylists.isEmpty {
             cache.savePlaylists(qqPlaylists, source: .qq, accountID: accountID)
         }
     }
 
+    private static func sanitizingDefaultCover(_ playlist: Playlist) -> Playlist {
+        guard playlist.id != QQMusicAPI.qqLikedPlaylistID,
+              playlist.qqKind != .liked,
+              let url = playlist.coverURL,
+              QQMusicAPI.isDefaultPlaylistCoverURL(url) else {
+            return playlist
+        }
+        var copy = playlist
+        copy.coverURL = nil
+        return copy
+    }
+
     @MainActor
-    private func fillQQPlaylistCovers(_ list: [Playlist], generation: Int) async {
-        let missing = Array(list.filter { $0.coverURL == nil }.prefix(12))
-        guard !missing.isEmpty else { return }
-        var covers: [Int: URL] = [:]
-        await withTaskGroup(of: (Int, URL?).self) { group in
-            for playlist in missing {
-                group.addTask {
-                    guard !Task.isCancelled else { return (playlist.id, nil) }
-                    let cover = try? await QQMusicAPI.shared.firstSongCover(listID: playlist.id)
-                    return (playlist.id, cover)
-                }
-            }
-            for await (id, url) in group {
-                if let url { covers[id] = url }
+    private func applyOptimisticPlaylistMutation(_ note: Notification) {
+        guard let info = note.userInfo,
+              let targetID = info["playlistID"] as? Int,
+              targetID != QQMusicAPI.qqLikedPlaylistID,
+              let added = info["added"] as? Bool,
+              let index = qqPlaylists.firstIndex(where: { $0.id == targetID }) else {
+            return
+        }
+        let mutatedSongs: [Song]
+        if let batch = info["songs"] as? [Song], !batch.isEmpty {
+            mutatedSongs = batch
+        } else if let single = info["song"] as? Song {
+            mutatedSongs = [single]
+        } else {
+            return
+        }
+        guard added else { return }
+        // 若歌单没有用户自定义封面（为空、默认占位图或自动专辑图），立即切到新添加歌曲的专辑封面；
+        // 随后云端刷新会以歌单实际首曲封面校准。
+        if let newCover = mutatedSongs.compactMap(\.coverURL).first(where: { !QQMusicAPI.isDefaultPlaylistCoverURL($0) }) {
+            let current = qqPlaylists[index].coverURL
+            let shouldUpdateCover = current == nil
+                || current.map(QQMusicAPI.isDefaultPlaylistCoverURL) == true
+                || current.map(QQMusicAPI.isAutoAlbumCoverURL) == true
+            if shouldUpdateCover {
+                qqPlaylists[index].coverURL = newCover
             }
         }
+        SyncedPlaylistCache.shared.savePlaylists(qqPlaylists, source: .qq, accountID: qqCacheAccountID)
+    }
+
+    @MainActor
+    private func fillQQPlaylistCovers(_ targets: [Playlist], generation: Int) async {
+        guard !targets.isEmpty else { return }
+        var covers: [Int: URL] = [:]
+        // 分批并发拉取首曲封面，既不遗漏超过 12 个歌单的账号，也避免瞬间并发过多触发限流
+        let batchSize = 6
+        var offset = 0
+        while offset < targets.count {
+            guard !Task.isCancelled, generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
+            let end = min(offset + batchSize, targets.count)
+            let batch = targets[offset..<end]
+            await withTaskGroup(of: (Int, URL?).self) { group in
+                for playlist in batch {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (playlist.id, nil) }
+                        let cover = try? await QQMusicAPI.shared.firstSongCover(listID: playlist.id)
+                        return (playlist.id, cover)
+                    }
+                }
+                for await (id, url) in group {
+                    if let url { covers[id] = url }
+                }
+            }
+            offset = end
+        }
         guard generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
-        for i in qqPlaylists.indices where qqPlaylists[i].coverURL == nil {
-            if let url = covers[qqPlaylists[i].id] { qqPlaylists[i].coverURL = url }
+        let targetIDs = Set(targets.map(\.id))
+        for i in qqPlaylists.indices where targetIDs.contains(qqPlaylists[i].id) {
+            if let url = covers[qqPlaylists[i].id] {
+                qqPlaylists[i].coverURL = url
+            }
         }
     }
 

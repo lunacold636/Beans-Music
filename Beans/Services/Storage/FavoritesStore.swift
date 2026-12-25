@@ -118,6 +118,81 @@ final class FavoritesStore: ObservableObject {
         return true
     }
 
+    /// 批量设置红心状态（多选批量加入/移出「我的喜欢」专用，走单次批量分片接口）。
+    @discardableResult
+    func setLikedBatch(_ songs: [Song], liked: Bool) async -> Bool {
+        guard !songs.isEmpty else { return false }
+        var seen = Set<String>()
+        let uniqueSongs = songs.filter { seen.insert($0.identityKey).inserted }
+        let keys = uniqueSongs.map(\.identityKey)
+        guard keys.allSatisfy({ !inFlightKeys.contains($0) }) else { return false }
+        for key in keys { inFlightKeys.insert(key) }
+        defer { for key in keys { inFlightKeys.remove(key) } }
+
+        let qqAuth = QQMusicAuth.shared
+        if qqAuth.hasCredentials {
+            let validSongs = uniqueSongs.filter { $0.id > 0 || ($0.qqMid?.isEmpty == false) }
+            guard !validSongs.isEmpty else { return false }
+            let expectedGeneration = qqAuth.currentSessionGeneration
+            let ok: Bool
+            if liked {
+                ok = (try? await QQMusicAPI.shared.addSongsToPlaylist(dirid: 201, tid: 0, songs: validSongs)) ?? false
+            } else {
+                ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: 201, tid: 0, songs: validSongs)) ?? false
+            }
+            guard ok else {
+                BeansLogger.shared.log("QQ 红心批量同步失败：count=\(validSongs.count) liked=\(liked)", level: .warn)
+                return false
+            }
+            guard qqAuth.hasCredentials, qqAuth.currentSessionGeneration == expectedGeneration else {
+                return false
+            }
+            let accountID = qqAuth.cacheAccountID
+            SyncedPlaylistCache.shared.invalidateSongs(
+                playlistID: QQMusicAPI.qqLikedPlaylistID,
+                source: .qq,
+                accountID: accountID
+            )
+            lastMutationAt = Date()
+            updateSongsBatch(&cloudFavoriteSongs, persistKey: qqKey, songs: validSongs, liked: liked)
+            refreshVisibleFavorites()
+            NotificationCenter.default.post(
+                name: .beansQQFavoritesDidMutate,
+                object: nil,
+                userInfo: ["songs": validSongs, "liked": liked]
+            )
+            delayedPlaylistNotifyTask?.cancel()
+            delayedPlaylistNotifyTask = Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
+            }
+            return true
+        }
+
+        updateSongsBatch(&guestFavoriteSongs, persistKey: localKey, songs: uniqueSongs, liked: liked)
+        refreshVisibleFavorites()
+        NotificationCenter.default.post(
+            name: .beansQQFavoritesDidMutate,
+            object: nil,
+            userInfo: ["songs": uniqueSongs, "liked": liked]
+        )
+        return true
+    }
+
+    private func updateSongsBatch(_ list: inout [Song], persistKey: String, songs: [Song], liked: Bool) {
+        let keySet = Set(songs.map(\.identityKey))
+        let midSet = Set(songs.compactMap { ($0.qqMid?.isEmpty == false) ? $0.qqMid : nil })
+        list.removeAll { existing in
+            keySet.contains(existing.identityKey)
+                || (existing.qqMid.map { midSet.contains($0) } ?? false)
+        }
+        if liked {
+            list.insert(contentsOf: songs, at: 0)
+        }
+        saveSongs(list, key: persistKey)
+    }
+
     func removeQQFavorite(_ song: Song) {
         if QQMusicAuth.shared.hasCredentials {
             lastMutationAt = Date()

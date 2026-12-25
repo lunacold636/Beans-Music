@@ -143,6 +143,9 @@ struct SearchView: View {
                 case .addToPlaylist(let song):
                     AddToPlaylistSheet(song: song)
                         .environmentObject(theme)
+                case .addToPlaylistBatch(let songs, let onComplete):
+                    AddToPlaylistSheet(songs: songs, onComplete: onComplete)
+                        .environmentObject(theme)
                 }
             }
         }

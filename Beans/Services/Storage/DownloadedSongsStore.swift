@@ -113,8 +113,8 @@ final class DownloadedSongsStore: ObservableObject {
               !fileName.contains("/"),
               !fileName.contains("\\"),
               !fileName.contains("\0"),
-              !fileName.contains(".."),
-              fileName != "." else {
+              fileName != ".",
+              fileName != ".." else {
             return nil
         }
         let basePath = directory.standardizedFileURL.path
@@ -170,7 +170,7 @@ final class DownloadedSongsStore: ObservableObject {
         return items.first(where: { $0.song.identityKey == song.identityKey })
     }
 
-    /// 将临时下载完成的音频在后台串行队列中原子持久化到 `Documents/Downloads/` 并更新索引（不阻塞主线程，且与 delete 串行避免竞态）。
+    /// 将临时下载完成的音频在后台串行队列中原子持久化到 `Documents/Downloads/` 并更新索引（不阻塞主线程，且与 delete/迁移串行避免竞态）。
     @discardableResult
     func saveDownloadedFileAsync(
         from sourceURL: URL,
@@ -179,22 +179,33 @@ final class DownloadedSongsStore: ObservableObject {
         fileExtension: String
     ) async throws -> DownloadedSong {
         let ext = Self.sanitizedExtension(fileExtension, fallback: quality.defaultFileExtension)
-        let stem = Self.sanitizedFileStem(song: song, quality: quality)
-        let fileName = "\(stem).\(ext)"
-        guard let destURL = resolvedFileURL(for: fileName) else {
-            throw BeansAPIError.unknown("无效的下载文件名")
-        }
         let previous = match(song)
         let previousFileName = previous?.fileName
+        let existingIndexedNames = Set(items.map { $0.fileName.lowercased() })
         let dir = downloadsDirectory
         let expectedGeneration = storeGeneration
 
-        let size: Int64 = try await withCheckedThrowingContinuation { continuation in
+        let persisted: (fileName: String, destURL: URL, size: Int64) = try await withCheckedThrowingContinuation { continuation in
             ioQueue.async {
                 let fm = FileManager.default
                 do {
                     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let stagingURL = dir.appendingPathComponent(".\(stem).\(UUID().uuidString).tmp")
+                    var occupiedLower = existingIndexedNames
+                    if let diskNames = try? fm.contentsOfDirectory(atPath: dir.path) {
+                        for name in diskNames {
+                            occupiedLower.insert(name.lowercased())
+                        }
+                    }
+                    let fileName = Self.resolveUniqueFileName(
+                        for: song,
+                        extension: ext,
+                        excludingFileName: previousFileName,
+                        occupiedLower: occupiedLower
+                    )
+                    guard let destURL = Self.resolvedFileURL(for: fileName, in: dir) else {
+                        throw BeansAPIError.unknown("无效的下载文件名")
+                    }
+                    let stagingURL = dir.appendingPathComponent(".\(UUID().uuidString).tmp")
                     defer { try? fm.removeItem(at: stagingURL) }
                     try fm.copyItem(at: sourceURL, to: stagingURL)
                     if fm.fileExists(atPath: destURL.path) {
@@ -205,12 +216,16 @@ final class DownloadedSongsStore: ObservableObject {
                     Self.excludeFromBackup(destURL)
                     let attrs = try? fm.attributesOfItem(atPath: destURL.path)
                     let bytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                    continuation.resume(returning: bytes)
+                    continuation.resume(returning: (fileName, destURL, bytes))
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
+
+        let fileName = persisted.fileName
+        let destURL = persisted.destURL
+        let size = persisted.size
 
         // 若拷贝期间执行了 deleteAll()，放弃写入索引并清理残留文件，避免产生幽灵条目
         guard storeGeneration == expectedGeneration else {
@@ -240,9 +255,10 @@ final class DownloadedSongsStore: ObservableObject {
             }
             pendingSavedRecords.insert(record, at: 0)
         }
-        // 仅在索引更新落盘后再清理旧文件名，防止 deleteAll 或写入失败时丢失唯一有效文件
+        // 仅在索引更新落盘后再清理旧文件名（大小写不敏感比对避免在 APFS 上误删刚替换的同名文件）
         let obsoleteURL: URL? = {
-            guard let previousFileName, previousFileName != fileName else { return nil }
+            guard let previousFileName,
+                  previousFileName.caseInsensitiveCompare(fileName) != .orderedSame else { return nil }
             return Self.resolvedFileURL(for: previousFileName, in: dir)
         }()
         persistIndex(items, removingAfterPersist: obsoleteURL)
@@ -336,20 +352,46 @@ final class DownloadedSongsStore: ObservableObject {
         }
     }
 
-    private static func sanitizedExportName(song: Song) -> String {
-        let raw = "\(song.name) - \(song.artists)"
-        let cleanedScalars = raw.unicodeScalars.map { scalar -> Character in
-            if CharacterSet.controlCharacters.contains(scalar) || scalar == "/" || scalar == ":" || scalar == "\\" {
+    private nonisolated static func sanitizedExportName(song: Song) -> String {
+        sanitizedReadableStem(song: song, albumSuffix: nil)
+    }
+
+    private nonisolated static func sanitizedReadableStem(song: Song, albumSuffix: String? = nil) -> String {
+        let trimmedName = song.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedArtists = song.artists.trimmingCharacters(in: .whitespacesAndNewlines)
+        var raw: String
+        if !trimmedName.isEmpty && !trimmedArtists.isEmpty {
+            raw = "\(trimmedName) - \(trimmedArtists)"
+        } else if !trimmedName.isEmpty {
+            raw = trimmedName
+        } else if !trimmedArtists.isEmpty {
+            raw = trimmedArtists
+        } else {
+            raw = "song-\(song.id)"
+        }
+        if let album = albumSuffix?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
+            raw += " (\(album))"
+        }
+
+        // 多歌手分隔符 `/` 统一转为中文顿号 `、`，其余文件系统保留字符替换为 `-`，避免连续 `..`
+        let normalizedSlash = raw
+            .replacingOccurrences(of: " / ", with: "、")
+            .replacingOccurrences(of: "/", with: "、")
+            .replacingOccurrences(of: "..", with: "…")
+        let forbidden: Set<UnicodeScalar> = [":", "\\", "*", "?", "\"", "<", ">", "|"]
+        let cleanedScalars = normalizedSlash.unicodeScalars.map { scalar -> Character in
+            if CharacterSet.controlCharacters.contains(scalar) || forbidden.contains(scalar) {
                 return "-"
             }
             return Character(scalar)
         }
         var name = String(cleanedScalars)
+            .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
         if name.isEmpty {
             name = "song-\(song.id)"
         }
-        // APFS 单段文件名上限 255 字节，预留扩展名空间截断到 180 UTF-8 字节内
+        // APFS 单段文件名上限 255 字节，预留冲突序号与扩展名空间，截断在 180 UTF-8 字节内
         var result = ""
         var byteCount = 0
         for ch in name {
@@ -358,7 +400,55 @@ final class DownloadedSongsStore: ObservableObject {
             result.append(ch)
             byteCount += chBytes
         }
-        return result.isEmpty ? "song" : result
+        let finalStem = result.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return finalStem.isEmpty ? "song-\(song.id)" : finalStem
+    }
+
+    private nonisolated static func resolveUniqueFileName(
+        for song: Song,
+        extension ext: String,
+        excludingFileName: String?,
+        occupiedLower: Set<String>
+    ) -> String {
+        let excluded = excludingFileName?.lowercased()
+        func isAvailable(_ candidate: String) -> Bool {
+            let lower = candidate.lowercased()
+            if let excluded, lower == excluded {
+                return true
+            }
+            return !occupiedLower.contains(lower)
+        }
+
+        let baseStem = sanitizedReadableStem(song: song)
+        let primary = "\(baseStem).\(ext)"
+        if isAvailable(primary) {
+            return primary
+        }
+
+        let album = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !album.isEmpty {
+            let withAlbum = "\(sanitizedReadableStem(song: song, albumSuffix: album)).\(ext)"
+            if isAvailable(withAlbum) {
+                return withAlbum
+            }
+        }
+
+        for suffix in 2...999 {
+            let candidate = "\(baseStem) (\(suffix)).\(ext)"
+            if isAvailable(candidate) {
+                return candidate
+            }
+        }
+
+        let hashHex = String(fnv1a64("\(song.identityKey)|\(song.name)|\(song.artists)|\(song.album)"), radix: 16)
+        return "\(baseStem)-\(hashHex).\(ext)"
+    }
+
+    private nonisolated static func isLegacyFileName(_ fileName: String) -> Bool {
+        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+        guard stem.hasPrefix("qq_") || stem.hasPrefix("song_") else { return false }
+        let upper = stem.uppercased()
+        return upper.hasSuffix("_F000") || upper.hasSuffix("_M800") || upper.hasSuffix("_M500") || upper.hasSuffix("_C400")
     }
 
     private func loadIndexAsync() {
@@ -426,11 +516,61 @@ final class DownloadedSongsStore: ObservableObject {
                 return
             }
 
-            let valid = saved.filter { entry in
+            var valid = saved.filter { entry in
                 guard let url = Self.resolvedFileURL(for: entry.fileName, in: targetDownloadsDir) else {
                     return false
                 }
                 return fm.fileExists(atPath: url.path)
+            }
+
+            // 自动将旧版 `qq_<mid>_<BR>.ext` / `song_<id>_<hash>_<BR>.ext` 文件平滑重命名为「歌名 - 歌手.ext」
+            var occupiedLower = Set<String>()
+            if let diskNames = try? fm.contentsOfDirectory(atPath: targetDownloadsDir.path) {
+                for name in diskNames {
+                    occupiedLower.insert(name.lowercased())
+                }
+            }
+            for entry in valid {
+                occupiedLower.insert(entry.fileName.lowercased())
+            }
+
+            var renamedCount = 0
+            for idx in valid.indices {
+                let entry = valid[idx]
+                guard Self.isLegacyFileName(entry.fileName) else { continue }
+                let ext = Self.sanitizedExtension(
+                    URL(fileURLWithPath: entry.fileName).pathExtension,
+                    fallback: entry.quality.defaultFileExtension
+                )
+                let newFileName = Self.resolveUniqueFileName(
+                    for: entry.song,
+                    extension: ext,
+                    excludingFileName: entry.fileName,
+                    occupiedLower: occupiedLower
+                )
+                guard newFileName != entry.fileName,
+                      let oldURL = Self.resolvedFileURL(for: entry.fileName, in: targetDownloadsDir),
+                      let newURL = Self.resolvedFileURL(for: newFileName, in: targetDownloadsDir) else {
+                    continue
+                }
+                do {
+                    try fm.moveItem(at: oldURL, to: newURL)
+                    occupiedLower.remove(entry.fileName.lowercased())
+                    occupiedLower.insert(newFileName.lowercased())
+                    valid[idx] = DownloadedSong(
+                        song: entry.song,
+                        fileName: newFileName,
+                        quality: entry.quality,
+                        fileSize: entry.fileSize,
+                        downloadedAt: entry.downloadedAt
+                    )
+                    renamedCount += 1
+                } catch {
+                    // 单个文件重命名失败时保留旧文件名，不影响离线播放与索引完整性
+                }
+            }
+            if renamedCount > 0 {
+                BeansLogger.shared.log("已自动将 \(renamedCount) 首旧版已下载歌曲重命名为「歌名 - 歌手」格式", level: .info)
             }
 
             var migratedSuccessfully = false
@@ -446,7 +586,7 @@ final class DownloadedSongsStore: ObservableObject {
                 }
             }
 
-            let needsPersist = valid.count != saved.count && (!migratingFromLegacy || !migratedSuccessfully)
+            let needsPersist = (renamedCount > 0) || (valid.count != saved.count && (!migratingFromLegacy || !migratedSuccessfully))
             Task { @MainActor [weak self] in
                 self?.finishIndexLoad(
                     loaded: valid,
@@ -521,21 +661,8 @@ final class DownloadedSongsStore: ObservableObject {
         return allowedExtensions.contains(cleanedFallback) ? cleanedFallback : "mp3"
     }
 
-    private static func sanitizedFileStem(song: Song, quality: BeansAudioQuality) -> String {
-        let key: String
-        if let mid = song.qqMid, !mid.isEmpty {
-            key = "qq_\(mid)_\(quality.qqBR)"
-        } else {
-            let hashSource = "\(song.identityKey)|\(song.name)|\(song.artists)|\(song.album)"
-            let hashHex = String(fnv1a64(hashSource), radix: 16)
-            key = "song_\(song.id)_\(hashHex)_\(quality.qqBR)"
-        }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
-        return key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.map(String.init).joined()
-    }
-
-    /// 跨启动稳定的 64 位 FNV-1a 哈希，避免无 `qqMid` 且 `id == 0` 的不同歌曲文件名冲突。
-    private static func fnv1a64(_ string: String) -> UInt64 {
+    /// 跨启动稳定的 64 位 FNV-1a 哈希，作为极端重名冲突时的兜底后缀。
+    private nonisolated static func fnv1a64(_ string: String) -> UInt64 {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in string.utf8 {
             hash ^= UInt64(byte)

@@ -30,6 +30,7 @@ struct RootView: View {
 
     @State private var selection: RootTab = .discover
     @State private var showPlayer = false
+    @State private var isMultiSelectBarActive = false
     @Namespace private var nowPlayingTransition
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage(AppSettings.Key.tabLabelsVisible) private var tabLabelsVisible = true
@@ -61,8 +62,18 @@ struct RootView: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 dockedBottomArea
+                    .offset(y: isMultiSelectBarActive ? 160 : 0)
+                    .opacity(isMultiSelectBarActive ? 0 : 1)
+                    .allowsHitTesting(!isMultiSelectBarActive)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
+            .animation(.easeInOut(duration: 0.22), value: isMultiSelectBarActive)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .beansMultiSelectActiveDidChange)) { note in
+            let active = (note.userInfo?["active"] as? Bool) ?? false
+            if isMultiSelectBarActive != active {
+                isMultiSelectBarActive = active
+            }
         }
         .fullScreenCover(isPresented: $showPlayer) {
             if #available(iOS 18.0, *) {
@@ -80,7 +91,7 @@ struct RootView: View {
         .overlay(alignment: .bottom) {
             ToastView(
                 center: ToastCenter.shared,
-                bottomPadding: player.currentSong != nil ? 124 : 64
+                bottomPadding: isMultiSelectBarActive ? 86 : (player.currentSong != nil ? 124 : 64)
             )
         }
         .onAppear {
