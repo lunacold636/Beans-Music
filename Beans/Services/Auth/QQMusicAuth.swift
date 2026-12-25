@@ -100,28 +100,9 @@ final class QQMusicAuth: ObservableObject {
 
     // MARK: - Keychain 凭证存储
 
-    /// 原子更新或新增 Keychain 条目（避免先删后加在失败时丢失原凭证）
+    /// 原子更新或新增 Keychain 条目（委托统一 KeychainStore）
     func upsertKeychainData(_ data: Data, account: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account,
-        ]
-        let updateAttributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return true
-        }
-        if updateStatus == errSecItemNotFound {
-            var addAttributes = query
-            addAttributes[kSecValueData as String] = data
-            addAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(addAttributes as CFDictionary, nil) == errSecSuccess
-        }
-        return false
+        KeychainStore.upsertData(data, service: keychainService, account: account)
     }
 
     @discardableResult
@@ -131,37 +112,18 @@ final class QQMusicAuth: ObservableObject {
     }
 
     func loadCookiesFromKeychain() -> [String: String]? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        guard let data = KeychainStore.readData(service: keychainService, account: keychainAccount) else { return nil }
         return try? JSONDecoder().decode([String: String].self, from: data)
     }
 
     func deleteCookiesFromKeychain() {
         for account in [keychainAccount, keychainRefreshAccount] {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: keychainService,
-                kSecAttrAccount as String: account,
-            ]
-            SecItemDelete(query as CFDictionary)
+            KeychainStore.delete(service: keychainService, account: account)
         }
     }
 
     func deleteRefreshMetaFromKeychain() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainRefreshAccount,
-        ]
-        SecItemDelete(query as CFDictionary)
+        KeychainStore.delete(service: keychainService, account: keychainRefreshAccount)
     }
 
     struct RefreshCredentialMeta: Codable {
@@ -205,16 +167,7 @@ final class QQMusicAuth: ObservableObject {
     }
 
     func loadRefreshMetaFromKeychain() -> RefreshCredentialMeta? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainRefreshAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        guard let data = KeychainStore.readData(service: keychainService, account: keychainRefreshAccount) else { return nil }
         return try? JSONDecoder().decode(RefreshCredentialMeta.self, from: data)
     }
 
@@ -469,7 +422,7 @@ final class QQMusicAuth: ObservableObject {
 
     // MARK: - 工具
 
-    static let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    static let ua = QQMusicConstants.UserAgent.desktopChrome
 
     /// 对应 wp_MusicApi 的 f()：n 初始 5381，key 取 skey/qqmusic_key —— g_tk 计算用
     static func hash5381(_ t: String) -> Int {

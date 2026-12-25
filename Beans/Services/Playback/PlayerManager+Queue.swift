@@ -40,7 +40,7 @@ extension PlayerManager {
         }
         guard !toInsert.isEmpty else {
             Task { @MainActor in
-                ToastCenter.shared.show("当前正在播放该歌曲")
+                ToastCenter.shared.show(AppCopy.Playback.alreadyPlayingSong)
             }
             return
         }
@@ -78,7 +78,7 @@ extension PlayerManager {
 
         syncLiveProgressFromPlayer()
         savePersistedPlaybackState()
-        let toast = count == 1 ? "已加入下一首播放" : "已将 \(count) 首歌曲加入下一首播放"
+        let toast = count == 1 ? AppCopy.Playback.addedSingleToPlayNext : AppCopy.Playback.addedBatchToPlayNext(count: count)
         Task { @MainActor in
             ToastCenter.shared.show(toast)
         }

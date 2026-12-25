@@ -4,11 +4,11 @@ import CryptoKit
 final class QQMusicAPI {
     static let shared = QQMusicAPI()
     /// QQ「我的喜欢」不是“创建歌单”列表中的普通歌单，使用稳定占位 ID 进入专用加载流程。
-    static let qqLikedPlaylistID = -201
-    static let qqLikedCoverURL = URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png")
+    static let qqLikedPlaylistID = QQMusicConstants.likedPlaylistID
+    static let qqLikedCoverURL = QQMusicConstants.Endpoint.likedCoverURL
 
-    let base = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-    let searchBase = "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"
+    let base = QQMusicConstants.Endpoint.musicu
+    let searchBase = QQMusicConstants.Endpoint.search
     let session: URLSession
     final class CachedLyricEntry: NSObject {
         let lyric: String

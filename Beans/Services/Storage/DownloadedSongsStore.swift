@@ -659,28 +659,16 @@ final class DownloadedSongsStore: ObservableObject {
     }
 
     private nonisolated static func sanitizedExtension(_ raw: String, fallback: String) -> String {
-        let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-        if allowedExtensions.contains(cleaned) {
-            return cleaned
-        }
-        let cleanedFallback = fallback.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-        return allowedExtensions.contains(cleanedFallback) ? cleanedFallback : "mp3"
+        let safeFallback = AudioFileSupport.sanitizedExtension(fallback, fallback: "mp3")
+        return AudioFileSupport.sanitizedExtension(raw, fallback: safeFallback)
     }
 
     /// 跨启动稳定的 64 位 FNV-1a 哈希，作为极端重名冲突时的兜底后缀。
     private nonisolated static func fnv1a64(_ string: String) -> UInt64 {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in string.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 0x100000001b3
-        }
-        return hash
+        AudioFileSupport.fnv1a64(string)
     }
 
     private nonisolated static func excludeFromBackup(_ url: URL) {
-        var mutable = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
+        AudioFileSupport.excludeFromBackup(url)
     }
 }

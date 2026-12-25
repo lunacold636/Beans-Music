@@ -92,9 +92,9 @@ final class FavoritesStore: ObservableObject {
             let expectedGeneration = qqAuth.currentSessionGeneration
             let ok: Bool
             if liked {
-                ok = (try? await QQMusicAPI.shared.addSongsToPlaylist(dirid: 201, tid: 0, songs: validSongs)) ?? false
+                ok = (try? await QQMusicAPI.shared.addSongsToPlaylist(dirid: QQMusicConstants.likedDirID, tid: 0, songs: validSongs)) ?? false
             } else {
-                ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: 201, tid: 0, songs: validSongs)) ?? false
+                ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: QQMusicConstants.likedDirID, tid: 0, songs: validSongs)) ?? false
             }
             guard ok else {
                 BeansLogger.shared.log("QQ 红心云端同步失败：count=\(validSongs.count) liked=\(liked)", level: .warn)
@@ -120,7 +120,7 @@ final class FavoritesStore: ObservableObject {
             // QQ 音乐「我的喜欢」存在 1~2 秒最终一致性延迟，延后通知歌单列表刷新曲目数，避免立刻拉回旧快照。
             delayedPlaylistNotifyTask?.cancel()
             delayedPlaylistNotifyTask = Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: QQMusicConstants.playlistMutationRefreshDelayNs)
                 guard !Task.isCancelled else { return }
                 NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
             }

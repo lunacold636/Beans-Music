@@ -536,21 +536,10 @@ final class AudioCacheManager: ObservableObject {
     }
 
     private nonisolated static func excludeFromBackup(_ url: URL) {
-        var mutable = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
+        AudioFileSupport.excludeFromBackup(url)
     }
 
     private nonisolated static func inferExtension(url: URL, response: URLResponse) -> String {
-        let pathExt = url.pathExtension.lowercased()
-        if ["flac", "mp3", "m4a", "aac", "ogg", "wav"].contains(pathExt) {
-            return pathExt
-        }
-        let mime = (response.mimeType ?? "").lowercased()
-        if mime.contains("flac") { return "flac" }
-        if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return "m4a" }
-        if mime.contains("ogg") { return "ogg" }
-        return "mp3"
+        AudioFileSupport.inferExtension(url: url, response: response, fallback: "mp3")
     }
 }

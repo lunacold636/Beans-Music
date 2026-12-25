@@ -294,12 +294,12 @@ struct Playlist: Identifiable, Hashable, Codable {
     static func defaultQQLiked(trackCount: Int, creatorName: String = "") -> Playlist {
         Playlist(
             id: QQMusicAPI.qqLikedPlaylistID,
-            name: "我的喜欢",
+            name: AppCopy.Playlist.likedName,
             coverURL: QQMusicAPI.qqLikedCoverURL,
             trackCount: trackCount,
             creatorName: creatorName,
             source: .qq,
-            qqDirID: 201,
+            qqDirID: QQMusicConstants.likedDirID,
             qqKind: .liked
         )
     }

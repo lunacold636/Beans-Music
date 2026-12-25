@@ -118,7 +118,7 @@ final class DownloadManager: ObservableObject {
         let key = song.identityKey
         guard inFlightKeys.insert(key).inserted else {
             BeansLogger.shared.log("下载已在进行中，忽略重复请求：\(song.name)", level: .debug)
-            return .failure(BeansAPIError.unknown("正在下载中，请稍候"))
+            return .failure(BeansAPIError.unknown(AppCopy.Download.inProgress))
         }
         defer { inFlightKeys.remove(key) }
         // 1) 若已持久化下载同音质或更高音质（或对应同一 QQ 最高档位如 F000），直接复用
@@ -145,11 +145,11 @@ final class DownloadManager: ObservableObject {
         }
 
         guard let mid = song.qqMid, !mid.isEmpty else {
-            return .failure(BeansAPIError.unknown("缺少 QQ 音乐歌曲标识"))
+            return .failure(BeansAPIError.unknown(AppCopy.Download.missingQQIdentity))
         }
 
         let brChain = QQMusicAPI.downwardBRChain(startingAt: quality.qqBR)
-        var lastError: Error = BeansAPIError.unknown("下载失败")
+        var lastError: Error = BeansAPIError.unknown(AppCopy.Download.failed)
         BeansLogger.shared.log("下载开始：\(song.name) 请求音质=\(quality.rawValue)", level: .info)
 
         for (index, br) in brChain.enumerated() {
@@ -258,17 +258,6 @@ final class DownloadManager: ObservableObject {
     }
 
     private func fileExtension(for url: URL, response: URLResponse, quality: BeansAudioQuality) -> String {
-        if let mimeType = response.mimeType?.lowercased() {
-            if mimeType.contains("flac") { return "flac" }
-            if mimeType.contains("mpeg") || mimeType.contains("mp3") { return "mp3" }
-            if mimeType.contains("mp4") || mimeType.contains("m4a") { return "m4a" }
-            if mimeType.contains("aac") { return "aac" }
-            if mimeType.contains("ogg") { return "ogg" }
-            if mimeType.contains("wav") { return "wav" }
-        }
-        let knownExtensions = Set(["mp3", "m4a", "flac", "aac", "ogg", "wav"])
-        let urlExtension = url.pathExtension.lowercased()
-        if knownExtensions.contains(urlExtension) { return urlExtension }
-        return quality.defaultFileExtension
+        AudioFileSupport.inferExtension(url: url, response: response, fallback: quality.defaultFileExtension)
     }
 }

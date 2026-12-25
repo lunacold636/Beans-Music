@@ -65,58 +65,25 @@ enum BeansDeviceIdentity {
     }
 
     static func readKeychainData(service: String, account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return data
+        KeychainStore.readData(service: service, account: account)
     }
 
     static func readKeychainString(service: String, account: String) -> String? {
-        guard let data = readKeychainData(service: service, account: account) else { return nil }
-        return String(data: data, encoding: .utf8)
+        KeychainStore.readString(service: service, account: account)
     }
 
     @discardableResult
     static func writeKeychainData(_ data: Data, service: String, account: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let updateAttributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
-        if updateStatus == errSecSuccess { return true }
-        if updateStatus == errSecItemNotFound {
-            var attributes = query
-            attributes[kSecValueData as String] = data
-            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
-        }
-        return false
+        KeychainStore.upsertData(data, service: service, account: account)
     }
 
     @discardableResult
     static func writeKeychainString(_ value: String, service: String, account: String) -> Bool {
-        writeKeychainData(Data(value.utf8), service: service, account: account)
+        KeychainStore.upsertString(value, service: service, account: account)
     }
 
     static func deleteKeychain(service: String, account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        KeychainStore.delete(service: service, account: account)
     }
 
     private static func hexDigest(_ input: String) -> String {

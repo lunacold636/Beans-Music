@@ -3,7 +3,7 @@ import Foundation
 extension QQMusicAPI {
     // MARK: - 歌单管理（双向同步：创建 / 删除 / 收藏 / 增删歌曲 / 我喜欢）
 
-    static let androidWriteUserAgent = "QQMusic 20090008(android 13)"
+    static let androidWriteUserAgent = QQMusicConstants.UserAgent.androidWrite
 
     /// Android 客户端风格写接口 comm（与登录/搜索共用同一套设备身份与会话）。
     static func writeComm(qqAuth: QQMusicAuth) -> [String: Any] {
@@ -239,8 +239,8 @@ extension QQMusicAPI {
             return false
         }
 
-        // 单次请求按 50 首分片，避免多选大批量曲目超出 QQ musicu 写接口单次上限
-        let chunkSize = 50
+        // 单次请求按分片上限提交，避免多选大批量曲目超出 QQ musicu 写接口单次上限
+        let chunkSize = QQMusicConstants.playlistWriteChunkSize
         var offset = 0
         while offset < songInfos.count {
             let end = min(offset + chunkSize, songInfos.count)
@@ -959,13 +959,7 @@ extension QQMusicAPI {
 
     /// 跨启动稳定的 64 位 FNV-1a 哈希 ID（避免 Swift 随机 Hasher 导致重启后 ID 漂移）
     static func stableHashID(_ value: String) -> Int {
-        var hash: UInt64 = 14695981039346656037
-        for byte in value.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1099511628211
-        }
-        let positive = Int(bitPattern: UInt(truncatingIfNeeded: hash & 0x7FFF_FFFF_FFFF_FFFF))
-        return positive == 0 ? 1 : positive
+        AudioFileSupport.stablePositiveHashID(value)
     }
 
     static func initialData(from html: String) -> [String: Any]? {
