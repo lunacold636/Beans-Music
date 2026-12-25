@@ -160,7 +160,7 @@ private struct PlaylistSongsListView: View, Equatable {
 
 struct PlaylistView: View {
     @EnvironmentObject private var player: PlayerManager
-    @ObservedObject private var favorites = FavoritesStore.shared
+    @EnvironmentObject private var favorites: FavoritesStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
 
     let playlist: Playlist

@@ -169,97 +169,73 @@ struct SettingsView: View {
     }
 
     private var equalizerSection: some View {
-        Button {
-            BeansHaptics.select()
+        settingsEntryCard(
+            icon: "slider.horizontal.3",
+            iconWeight: .semibold,
+            title: "均衡器",
+            subtitle: "调节低音、人声与高音",
+            trailingText: equalizer.isEnabled ? "已开启" : "已关闭",
+            trailingAccent: equalizer.isEnabled
+        ) {
             activeSheet = .equalizer
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.beansAmber)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("均衡器")
-                        .font(BeansFont.appFont(15))
-                        .foregroundStyle(Color.beansLabel)
-                    Text("调节低音、人声与高音")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                }
-                Spacer()
-                Text(equalizer.isEnabled ? "已开启" : "已关闭")
-                    .font(BeansFont.appFont(12, .medium))
-                    .foregroundStyle(equalizer.isEnabled ? Color.beansAmber : Color.beansComment)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.beansComment.opacity(0.6))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.98))
     }
 
     private var playbackSection: some View {
         let currentQuality = BeansAudioQuality(rawValue: playbackAudioQualityRaw) ?? .hires
-        return Button {
-            BeansHaptics.select()
+        return settingsEntryCard(
+            icon: "play.circle.fill",
+            title: "播放设置",
+            subtitle: "音质、音频缓存与后台播放",
+            trailingText: currentQuality.displayName,
+            trailingAccent: true
+        ) {
             activeSheet = .playbackSettings
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color.beansAmber)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("播放设置")
-                        .font(BeansFont.appFont(15))
-                        .foregroundStyle(Color.beansLabel)
-                    Text("音质、音频缓存与后台播放")
-                        .font(BeansFont.appFont(11))
-                        .foregroundStyle(Color.beansComment)
-                }
-                Spacer()
-                Text(currentQuality.displayName)
-                    .font(BeansFont.appFont(12, .medium))
-                    .foregroundStyle(Color.beansAmber)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.beansComment.opacity(0.6))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background {
-                BeansGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(GlassPressButtonStyle(scale: 0.98))
     }
 
     private var backupSection: some View {
+        settingsEntryCard(
+            icon: "externaldrive.fill",
+            title: "备份与恢复",
+            subtitle: "导出配置或从备份文件恢复"
+        ) {
+            activeSheet = .backupSettings
+        }
+    }
+
+    private func settingsEntryCard(
+        icon: String,
+        iconWeight: Font.Weight = .regular,
+        title: String,
+        subtitle: String,
+        trailingText: String? = nil,
+        trailingAccent: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
             BeansHaptics.select()
-            activeSheet = .backupSettings
+            action()
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "externaldrive.fill")
-                    .font(.system(size: 14))
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: iconWeight))
                     .foregroundStyle(Color.beansAmber)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("备份与恢复")
+                    Text(title)
                         .font(BeansFont.appFont(15))
                         .foregroundStyle(Color.beansLabel)
-                    Text("导出配置或从备份文件恢复")
+                    Text(subtitle)
                         .font(BeansFont.appFont(11))
                         .foregroundStyle(Color.beansComment)
                 }
                 Spacer()
+                if let trailingText {
+                    Text(trailingText)
+                        .font(BeansFont.appFont(12, .medium))
+                        .foregroundStyle(trailingAccent ? Color.beansAmber : Color.beansComment)
+                }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.beansComment.opacity(0.6))

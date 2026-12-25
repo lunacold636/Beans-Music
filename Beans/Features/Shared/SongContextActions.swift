@@ -82,12 +82,19 @@ struct SongContextMenuContent: View {
     }
 
     @MainActor
-    static func downloadSong(_ song: Song) async {
+    static func downloadSong(
+        _ song: Song,
+        quality requestedQuality: BeansAudioQuality? = nil,
+        persistQuality: Bool = false
+    ) async {
         guard !DownloadManager.shared.isDownloading(song) else {
             ToastCenter.shared.show("正在下载：\(song.name)")
             return
         }
-        let quality = BeansAudioQuality.downloadCurrent
+        let quality = requestedQuality ?? BeansAudioQuality.downloadCurrent
+        if persistQuality {
+            UserDefaults.standard.set(quality.rawValue, forKey: BeansAudioQuality.downloadStorageKey)
+        }
         BeansHaptics.medium()
         ToastCenter.shared.show("开始下载：\(song.name)（\(quality.displayName)）")
         let result = await DownloadManager.shared.download(song: song, quality: quality)
@@ -99,7 +106,12 @@ struct SongContextMenuContent: View {
             } else {
                 ToastCenter.shared.show("已保存到「本地歌曲」（\(downloaded.actualQuality.displayName)）", duration: 2.5)
             }
+            BeansLogger.shared.log(
+                "下载完成并持久化到本地歌曲：\(song.name)（请求=\(downloaded.requestedQuality.rawValue) 实际=\(downloaded.actualQuality.rawValue)\(downloaded.downgraded ? "，已自动降级" : "")）",
+                level: .info
+            )
         case .failure(let error):
+            BeansLogger.shared.log("下载失败：\(song.name) - \(error.localizedDescription)", level: .error)
             ToastCenter.shared.show("下载失败：\(error.localizedDescription)", duration: 3)
         }
     }
