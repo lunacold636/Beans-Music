@@ -61,7 +61,6 @@
 		9BA6DD5C67F9F1BCEBBDAD4D /* DiscoverCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27AD69F00372F19B19A41E44 /* DiscoverCache.swift */; };
 		9E57F957BF97490DA40F1753 /* QQMusicAPI+Parsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 157B56F6C1F338261B3F479B /* QQMusicAPI+Parsing.swift */; };
 		9FD7F9E6D5840AEB3BE42798 /* CommentsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57343573D98B8AED11384FCE /* CommentsSheet.swift */; };
-		A08CBE9BEB51FEA63381C511 /* QQMusicAPI+Playlist.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA3239821E5AF40832F8A885 /* QQMusicAPI+Playlist.swift */; };
 		A1DAAAD3E467DA0DE02C13C7 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 473F5DC8C8B08701FACBC73E /* SearchView.swift */; };
 		A225698A061CB4180FEF0CEF /* DownloadedSongsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 538C890F53082E27977A3D0F /* DownloadedSongsStore.swift */; };
 		A53CFCE366A59E5EF118CDA2 /* SleepTimerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EBE09FCDE704E41E1D5A504 /* SleepTimerSheet.swift */; };
@@ -87,6 +86,13 @@
 		79B01775D01A3BB2E771281E /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6586742201EAE194E44DCC9C /* BackupService.swift */; };
 		36A26F2079FD5F7FE331994F /* SongContextActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50B913A76A44A33FF230DED4 /* SongContextActions.swift */; };
 		A9249C7C2F58406E1E60D1FD /* AddToPlaylistSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE2104A14FE1A84F02FE7E7 /* AddToPlaylistSheet.swift */; };
+		9EF036C371F65AD839A7C5CC /* QQMusicAPI+PlaylistWrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF1510FBC85BCDC8A8A15848 /* QQMusicAPI+PlaylistWrite.swift */; };
+		0D88E67F29CB4D7C54909317 /* QQMusicAPI+PlaylistRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71DA2C02E3D412AAA129A9B1 /* QQMusicAPI+PlaylistRead.swift */; };
+		8805F45E5906A179604CDCCF /* QQMusicAPI+Discover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331BFCEFEFD80467DB58A504 /* QQMusicAPI+Discover.swift */; };
+		9B83C82FE261E00AFA97FD62 /* QQMusicAuth+Profile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F1781595C1B89DBC6D2CDC /* QQMusicAuth+Profile.swift */; };
+		AADEE86D07B5CCF3C26CB51A /* LyricsPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FAD230A71491FDF4FA9BAC3 /* LyricsPageView.swift */; };
+		FBF8EEB63B4EF4B19ADD67D0 /* PlaybackScrubberView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16EAF3CE1A14BD5738E9820 /* PlaybackScrubberView.swift */; };
+		79249FEE6E177D2E1AC4B496 /* PlaylistMultiSelectComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708BACA71A28BFE4CF3642C2 /* PlaylistMultiSelectComponents.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -162,7 +168,6 @@
 		E6619A4B19779658755745EB /* CoverImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverImage.swift; sourceTree = "<group>"; };
 		E723B01BEB070DACAF42A1E4 /* QQMusicAuth+Refresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAuth+Refresh.swift"; sourceTree = "<group>"; };
 		E837FA5EF16125D9AE80356D /* BeansEqualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeansEqualizer.swift; sourceTree = "<group>"; };
-		EA3239821E5AF40832F8A885 /* QQMusicAPI+Playlist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAPI+Playlist.swift"; sourceTree = "<group>"; };
 		EB0B1DDDE6FA9CD87334745E /* StateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateViews.swift; sourceTree = "<group>"; };
 		FC14BB7E350D971D9B17D8E9 /* Beans.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Beans.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D5338D99861CA082A5069980 /* AppCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCopy.swift; sourceTree = "<group>"; };
@@ -173,6 +178,13 @@
 		6586742201EAE194E44DCC9C /* BackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupService.swift; sourceTree = "<group>"; };
 		50B913A76A44A33FF230DED4 /* SongContextActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongContextActions.swift; sourceTree = "<group>"; };
 		5EE2104A14FE1A84F02FE7E7 /* AddToPlaylistSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddToPlaylistSheet.swift; sourceTree = "<group>"; };
+		AF1510FBC85BCDC8A8A15848 /* QQMusicAPI+PlaylistWrite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAPI+PlaylistWrite.swift"; sourceTree = "<group>"; };
+		71DA2C02E3D412AAA129A9B1 /* QQMusicAPI+PlaylistRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAPI+PlaylistRead.swift"; sourceTree = "<group>"; };
+		331BFCEFEFD80467DB58A504 /* QQMusicAPI+Discover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAPI+Discover.swift"; sourceTree = "<group>"; };
+		B7F1781595C1B89DBC6D2CDC /* QQMusicAuth+Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAuth+Profile.swift"; sourceTree = "<group>"; };
+		9FAD230A71491FDF4FA9BAC3 /* LyricsPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsPageView.swift; sourceTree = "<group>"; };
+		D16EAF3CE1A14BD5738E9820 /* PlaybackScrubberView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackScrubberView.swift; sourceTree = "<group>"; };
+		708BACA71A28BFE4CF3642C2 /* PlaylistMultiSelectComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistMultiSelectComponents.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -186,6 +198,8 @@
 				B18CBC8B4185DA7C74A24A0C /* QueueView.swift */,
 				7F6B06A8AFBC0D02862DC8BF /* ReferencePlaybackView.swift */,
 				0EBE09FCDE704E41E1D5A504 /* SleepTimerSheet.swift */,
+				9FAD230A71491FDF4FA9BAC3 /* LyricsPageView.swift */,
+				D16EAF3CE1A14BD5738E9820 /* PlaybackScrubberView.swift */,
 			);
 			path = Player;
 			sourceTree = "<group>";
@@ -245,10 +259,12 @@
 				101136932D3A88A751C3C4AB /* QQMusicAPI+Catalog.swift */,
 				157B56F6C1F338261B3F479B /* QQMusicAPI+Parsing.swift */,
 				8296689B00A73EA6736EC2FB /* QQMusicAPI+Playback.swift */,
-				EA3239821E5AF40832F8A885 /* QQMusicAPI+Playlist.swift */,
 				3A946A292686D6B5DAF01361 /* QQMusicAPI+Search.swift */,
 				2E9AABF5961931007A39DB02 /* QQMusicAPI.swift */,
 				B42068D5AFEA34F2FFEBE186 /* QQMusicConstants.swift */,
+				AF1510FBC85BCDC8A8A15848 /* QQMusicAPI+PlaylistWrite.swift */,
+				71DA2C02E3D412AAA129A9B1 /* QQMusicAPI+PlaylistRead.swift */,
+				331BFCEFEFD80467DB58A504 /* QQMusicAPI+Discover.swift */,
 			);
 			path = QQMusic;
 			sourceTree = "<group>";
@@ -276,6 +292,7 @@
 				E723B01BEB070DACAF42A1E4 /* QQMusicAuth+Refresh.swift */,
 				2B7646595EB9CC6392B5768F /* QQMusicAuth.swift */,
 				6CB307EDE39AD6DB051FF98D /* AccountLifecycleCoordinator.swift */,
+				B7F1781595C1B89DBC6D2CDC /* QQMusicAuth+Profile.swift */,
 			);
 			path = Auth;
 			sourceTree = "<group>";
@@ -323,6 +340,7 @@
 				8831B72552ED5E199583ACCD /* PlaylistView.swift */,
 				B78F0200D8366BA399EE2A70 /* SectionOrderSheet.swift */,
 				06F0D125724AE5EB47244548 /* SyncedPlaylistOrderSheet.swift */,
+				708BACA71A28BFE4CF3642C2 /* PlaylistMultiSelectComponents.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -534,7 +552,6 @@
 				48BE936FFEF743A02853737F /* QQMusicAPI+Catalog.swift in Sources */,
 				9E57F957BF97490DA40F1753 /* QQMusicAPI+Parsing.swift in Sources */,
 				F35A40426CD33826A7CEA1DE /* QQMusicAPI+Playback.swift in Sources */,
-				A08CBE9BEB51FEA63381C511 /* QQMusicAPI+Playlist.swift in Sources */,
 				E85A603ABE124A72E79908FF /* QQMusicAPI+Search.swift in Sources */,
 				17CC8A9837070E0531897345 /* QQMusicAPI.swift in Sources */,
 				6D4BC5A52295902F4BA2DCC9 /* BeansEqualizer.swift in Sources */,
@@ -562,6 +579,13 @@
 				79B01775D01A3BB2E771281E /* BackupService.swift in Sources */,
 				36A26F2079FD5F7FE331994F /* SongContextActions.swift in Sources */,
 				A9249C7C2F58406E1E60D1FD /* AddToPlaylistSheet.swift in Sources */,
+				9EF036C371F65AD839A7C5CC /* QQMusicAPI+PlaylistWrite.swift in Sources */,
+				0D88E67F29CB4D7C54909317 /* QQMusicAPI+PlaylistRead.swift in Sources */,
+				8805F45E5906A179604CDCCF /* QQMusicAPI+Discover.swift in Sources */,
+				9B83C82FE261E00AFA97FD62 /* QQMusicAuth+Profile.swift in Sources */,
+				AADEE86D07B5CCF3C26CB51A /* LyricsPageView.swift in Sources */,
+				FBF8EEB63B4EF4B19ADD67D0 /* PlaybackScrubberView.swift in Sources */,
+				79249FEE6E177D2E1AC4B496 /* PlaylistMultiSelectComponents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
