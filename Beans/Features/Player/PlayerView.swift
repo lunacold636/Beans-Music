@@ -10,6 +10,7 @@ struct PlayerView: View {
         case queue
         case sleepTimer
         case comments(Song)
+        case addToPlaylist(Song)
         case artistHome(String)
         case artistPicker([String])
         case album(Album)
@@ -20,6 +21,7 @@ struct PlayerView: View {
             case .queue: return "queue"
             case .sleepTimer: return "sleepTimer"
             case .comments(let song): return "comments-\(song.identityKey)"
+            case .addToPlaylist(let song): return "addToPlaylist-\(song.identityKey)"
             case .artistHome(let name): return "artistHome-\(name)"
             case .artistPicker(let names): return "artistPicker-\(names.joined(separator: ","))"
             case .album(let album): return "album-\(album.id)"
@@ -85,6 +87,18 @@ struct PlayerView: View {
                     BeansHaptics.tap()
                     ToastCenter.shared.show("已删除本地文件")
                 },
+                onAddToPlaylist: {
+                    guard let song else { return }
+                    BeansHaptics.tap()
+                    activeSheet = .addToPlaylist(song)
+                },
+                onCopyTitleAndArtist: {
+                    guard let song else { return }
+                    let text = song.copyTitleAndArtistText
+                    UIPasteboard.general.string = text
+                    BeansHaptics.tap()
+                    ToastCenter.shared.show("已复制：\(text)")
+                },
                 onViewArtist: {
                     openArtistAction()
                 },
@@ -121,6 +135,8 @@ struct PlayerView: View {
                     .environmentObject(player)
             case .comments(let commentSong):
                 CommentsSheet(song: commentSong)
+            case .addToPlaylist(let targetSong):
+                AddToPlaylistSheet(song: targetSong)
             case .artistHome(let artistName):
                 ArtistHomeSheet(artistName: artistName, artistSource: .qq)
                     .environmentObject(player)

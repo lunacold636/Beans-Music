@@ -17,6 +17,8 @@ struct ReferencePlaybackView: View {
     let onSleepTimer: () -> Void
     let onDownloadQuality: (BeansAudioQuality) -> Void
     let onDeleteDownloaded: (DownloadedSong) -> Void
+    let onAddToPlaylist: () -> Void
+    let onCopyTitleAndArtist: () -> Void
     let onViewArtist: () -> Void
     let onViewAlbum: () -> Void
     let onPlayerSettings: () -> Void
@@ -134,20 +136,33 @@ struct ReferencePlaybackView: View {
 
     private var moreActionsMenu: some View {
         Menu {
+            if song != nil {
+                Button {
+                    onAddToPlaylist()
+                } label: {
+                    Label(AppCopy.Action.addToPlaylist, systemImage: "text.badge.plus")
+                }
+                Button {
+                    onCopyTitleAndArtist()
+                } label: {
+                    Label("复制歌名 - 歌手", systemImage: "doc.on.doc")
+                }
+                Button {
+                    onViewArtist()
+                } label: {
+                    Label("查看歌手", systemImage: "person.circle")
+                }
+                Button {
+                    onViewAlbum()
+                } label: {
+                    Label("查看专辑", systemImage: "opticaldisc")
+                }
+                Divider()
+            }
             Button {
                 onPlayerSettings()
             } label: {
                 Label("播放器设置", systemImage: "slider.horizontal.3")
-            }
-            Button {
-                onViewArtist()
-            } label: {
-                Label("查看歌手", systemImage: "person.circle")
-            }
-            Button {
-                onViewAlbum()
-            } label: {
-                Label("查看专辑", systemImage: "opticaldisc")
             }
             Button {
                 onSleepTimer()
