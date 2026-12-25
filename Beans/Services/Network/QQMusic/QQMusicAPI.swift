@@ -55,7 +55,7 @@ final class QQMusicAPI {
         let startedAt = Date()
         BeansLogger.shared.log("QQ HTTP GET 开始 url=\(Self.sanitizedURL(urlString)) referer=\(referer) cookie=\(Self.cookieSummary(cookie))", level: .debug)
         var request = URLRequest(url: url)
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.iosWeb, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue(cookie.isEmpty ? "uin=0; qqmusic_fromtag=66" : cookie, forHTTPHeaderField: "Cookie")
         do {
@@ -87,7 +87,7 @@ final class QQMusicAPI {
         _ payload: [String: Any],
         cookie: String = "",
         timeout: TimeInterval = 6,
-        userAgent: String = "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)"
+        userAgent: String = QQMusicConstants.UserAgent.legacyMusicu
     ) async throws -> [String: Any] {
         try Task.checkCancellation()
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
@@ -144,7 +144,7 @@ final class QQMusicAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.iosWeb, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue(cookie.isEmpty ? "uin=0; qqmusic_fromtag=66" : cookie, forHTTPHeaderField: "Cookie")
         let encoded = body.map { key, value -> String in
@@ -344,7 +344,7 @@ final class QQMusicAPI {
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("QQMusic 20090008(android 13)", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.androidWrite, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.httpBody = body
         guard let (data, response) = try? await session.data(for: request),
@@ -404,7 +404,7 @@ final class QQMusicAPI {
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("QQMusic 20090008(android 13)", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.androidWrite, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         let cookie = QQMusicAuth.shared.cookieHeader
         if !cookie.isEmpty {

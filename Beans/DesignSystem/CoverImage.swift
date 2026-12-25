@@ -81,8 +81,8 @@ enum RemoteCoverCache {
                 }
                 var request = URLRequest(url: url)
                 request.cachePolicy = .returnCacheDataElseLoad
-                request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-                request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+                request.setValue(QQMusicConstants.Referer.home, forHTTPHeaderField: "Referer")
+                request.setValue(QQMusicConstants.UserAgent.iosCover, forHTTPHeaderField: "User-Agent")
 
                 for attempt in 0..<2 {
                     do {

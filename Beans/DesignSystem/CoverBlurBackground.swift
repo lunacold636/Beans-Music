@@ -169,7 +169,7 @@ final class CoverBlurView: UIView {
         var request = URLRequest(url: url)
         request.cachePolicy = .returnCacheDataElseLoad
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.iosCover, forHTTPHeaderField: "User-Agent")
 
         let task = RemoteCoverCache.session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }

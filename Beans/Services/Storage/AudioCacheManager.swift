@@ -527,8 +527,11 @@ final class AudioCacheManager: ObservableObject {
         let raw: String
         if let mid = song.qqMid, !mid.isEmpty {
             raw = mid
-        } else {
+        } else if song.id > 0 {
             raw = "\(song.id)"
+        } else {
+            let hash = String(AudioFileSupport.fnv1a64(song.identityKey), radix: 16)
+            raw = "h\(hash)"
         }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
         let sanitized = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }

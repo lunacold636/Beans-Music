@@ -169,7 +169,7 @@ extension PlayerManager {
     func retryQQAlternateCDNIfNeeded(failedURL: URL) -> Bool {
         guard wantsToPlay,
               !failedURL.isFileURL,
-              isQQAudioHost(failedURL.host),
+              QQMusicAPI.isTrustedQQAudioURL(failedURL),
               let song = currentSong else { return false }
         if playbackRecoveryInFlightSongKey == song.identityKey {
             return true
@@ -317,7 +317,7 @@ extension PlayerManager {
             item = AVPlayerItem(url: url)
         } else if QQMusicAPI.isTrustedQQAudioURL(url) {
             playbackHeaders = [
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0",
+                "User-Agent": QQMusicConstants.UserAgent.audioStream,
                 "Referer": "https://y.qq.com/",
             ]
             let cookie = QQMusicAuth.shared.cookieHeader
@@ -676,18 +676,6 @@ extension PlayerManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: workItem)
     }
 
-
-    func isQQAudioHost(_ host: String?) -> Bool {
-        guard let host = host?.lowercased(), !host.isEmpty else { return false }
-        let allowedDomains = [
-            "qq.com",
-            "ptqqmusic.com",
-            "y.gtimg.cn",
-        ]
-        return allowedDomains.contains { domain in
-            host == domain || host.hasSuffix(".\(domain)")
-        }
-    }
 
     func playbackURLSummary(_ url: URL) -> String {
         let host = url.host ?? "?"

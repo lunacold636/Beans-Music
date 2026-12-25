@@ -93,6 +93,7 @@
 		AADEE86D07B5CCF3C26CB51A /* LyricsPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FAD230A71491FDF4FA9BAC3 /* LyricsPageView.swift */; };
 		FBF8EEB63B4EF4B19ADD67D0 /* PlaybackScrubberView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16EAF3CE1A14BD5738E9820 /* PlaybackScrubberView.swift */; };
 		79249FEE6E177D2E1AC4B496 /* PlaylistMultiSelectComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708BACA71A28BFE4CF3642C2 /* PlaylistMultiSelectComponents.swift */; };
+		7BD33B3B93704D3C84859C45 /* DiskJSONCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08EED51B50764DE10D9A455 /* DiskJSONCache.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -185,6 +186,7 @@
 		9FAD230A71491FDF4FA9BAC3 /* LyricsPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsPageView.swift; sourceTree = "<group>"; };
 		D16EAF3CE1A14BD5738E9820 /* PlaybackScrubberView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackScrubberView.swift; sourceTree = "<group>"; };
 		708BACA71A28BFE4CF3642C2 /* PlaylistMultiSelectComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistMultiSelectComponents.swift; sourceTree = "<group>"; };
+		A08EED51B50764DE10D9A455 /* DiskJSONCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskJSONCache.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -361,6 +363,7 @@
 				D3FF86C03AE11E6587FACC26 /* KeychainStore.swift */,
 				DE71435D7FDF4702733145F2 /* AudioFileSupport.swift */,
 				6586742201EAE194E44DCC9C /* BackupService.swift */,
+				A08EED51B50764DE10D9A455 /* DiskJSONCache.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -586,6 +589,7 @@
 				AADEE86D07B5CCF3C26CB51A /* LyricsPageView.swift in Sources */,
 				FBF8EEB63B4EF4B19ADD67D0 /* PlaybackScrubberView.swift in Sources */,
 				79249FEE6E177D2E1AC4B496 /* PlaylistMultiSelectComponents.swift in Sources */,
+				7BD33B3B93704D3C84859C45 /* DiskJSONCache.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

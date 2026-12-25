@@ -239,7 +239,7 @@ final class DownloadManager: ObservableObject {
     private func downloadRequest(for url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
-        request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.audioStream, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         let cookie = QQMusicAuth.shared.cookieHeader
         if !cookie.isEmpty, QQMusicAPI.isTrustedQQAudioURL(url) {

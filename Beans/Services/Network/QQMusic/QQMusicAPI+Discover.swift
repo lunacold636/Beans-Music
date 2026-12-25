@@ -40,7 +40,7 @@ extension QQMusicAPI {
             throw BeansAPIError.unknown("QQ 音乐官网地址无效")
         }
         var request = URLRequest(url: url)
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.iosWeb, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         let startedAt = Date()
         BeansLogger.shared.log("QQ 官网热门歌单加载开始 limit=\(limit)", level: .info)

@@ -32,25 +32,8 @@ extension QQMusicAPI {
 
     func resolveNumericSongID(for song: Song, qqAuth: QQMusicAuth) async -> Int {
         if song.id > 0 { return song.id }
-        guard let mid = song.qqMid, !mid.isEmpty else { return 0 }
-        let payload: [String: Any] = [
-            "comm": ["ct": 24, "cv": 0, "uin": qqAuth.hasCredentials ? qqAuth.uin : "0"],
-            "songinfo": [
-                "module": "music.pf_song_detail_svr",
-                "method": "get_song_detail_yqq",
-                "param": ["song_mid": mid],
-            ],
-        ]
-        let json: [String: Any]
-        do {
-            json = try await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "")
-        } catch {
-            if Self.isCancellationError(error) || Task.isCancelled { return 0 }
-            return 0
-        }
-        guard let block = json["songinfo"] as? [String: Any],
-              let data = block["data"] as? [String: Any],
-              let track = data["track_info"] as? [String: Any] else { return 0 }
+        guard let mid = song.qqMid, !mid.isEmpty,
+              let track = await fetchSongTrackInfo(songmid: mid, qqAuth: qqAuth) else { return 0 }
         return Self.integerValue(track["id"])
     }
 
@@ -277,7 +260,7 @@ extension QQMusicAPI {
         ]
         let attempts: [(label: String, comm: [String: Any], cookie: String, ua: String)] = [
             ("android", Self.writeComm(qqAuth: qqAuth), qqAuth.playlistCookieHeader, Self.androidWriteUserAgent),
-            ("web", Self.webWriteComm(qqAuth: qqAuth), qqAuth.cookieHeader, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+            ("web", Self.webWriteComm(qqAuth: qqAuth), qqAuth.cookieHeader, QQMusicConstants.UserAgent.desktopChrome),
         ]
         var lastError: Error?
         for attempt in attempts {

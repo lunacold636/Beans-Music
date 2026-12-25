@@ -62,9 +62,8 @@ extension QQMusicAPI {
         }
     }
 
-    /// 搜索接口经常不返回 file.media_mid；独家 VIP 歌曲的 media_mid 又常与 songmid 不同，必须补拉详情。
-    func resolveMediaMid(songmid: String, provided: String?, qqAuth: QQMusicAuth) async -> String {
-        if let provided, !provided.isEmpty { return provided }
+    /// 查询单曲详情 `track_info`（供 `resolveMediaMid` 与 `resolveNumericSongID` 共用，避免重复拼装 musicu 请求）。
+    func fetchSongTrackInfo(songmid: String, qqAuth: QQMusicAuth) async -> [String: Any]? {
         let payload: [String: Any] = [
             "comm": ["ct": 24, "cv": 0, "uin": qqAuth.hasCredentials ? qqAuth.uin : "0"],
             "songinfo": [
@@ -77,15 +76,22 @@ extension QQMusicAPI {
         do {
             json = try await musicu(payload, cookie: qqAuth.hasCredentials ? qqAuth.cookieHeader : "")
         } catch {
-            if Self.isCancellationError(error) || Task.isCancelled {
-                return songmid
-            }
-            BeansLogger.shared.log("QQ 歌曲详情拉取失败，回退 songmid：\(error.localizedDescription)", level: .debug)
-            return songmid
+            if Self.isCancellationError(error) || Task.isCancelled { return nil }
+            BeansLogger.shared.log("QQ 歌曲详情拉取失败：\(error.localizedDescription)", level: .debug)
+            return nil
         }
         guard let block = json["songinfo"] as? [String: Any],
               let data = block["data"] as? [String: Any],
-              let track = data["track_info"] as? [String: Any],
+              let track = data["track_info"] as? [String: Any] else {
+            return nil
+        }
+        return track
+    }
+
+    /// 搜索接口经常不返回 file.media_mid；独家 VIP 歌曲的 media_mid 又常与 songmid 不同，必须补拉详情。
+    func resolveMediaMid(songmid: String, provided: String?, qqAuth: QQMusicAuth) async -> String {
+        if let provided, !provided.isEmpty { return provided }
+        guard let track = await fetchSongTrackInfo(songmid: songmid, qqAuth: qqAuth),
               let file = track["file"] as? [String: Any],
               let mediaMid = file["media_mid"] as? String,
               !mediaMid.isEmpty else {
@@ -171,7 +177,7 @@ extension QQMusicAPI {
         request.httpMethod = "POST"
         request.timeoutInterval = 12
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.audioStream, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
         request.setValue(qqAuth.hasCredentials ? qqAuth.cookieHeader : "uin=0; qqmusic_fromtag=66", forHTTPHeaderField: "Cookie")
@@ -295,7 +301,7 @@ extension QQMusicAPI {
         var request = URLRequest(url: url)
         request.timeoutInterval = 3.5
         request.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
-        request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:80.0) Gecko/20100101 Firefox/80.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.audioStream, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
         if !cookie.isEmpty, Self.isTrustedQQAudioURL(url) {

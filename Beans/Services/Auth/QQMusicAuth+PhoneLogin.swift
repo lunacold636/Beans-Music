@@ -206,7 +206,7 @@ extension QQMusicAuth {
         request.httpMethod = "POST"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("QQMusic 20090008(android 13)", forHTTPHeaderField: "User-Agent")
+        request.setValue(QQMusicConstants.UserAgent.androidWrite, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         request.httpBody = body
         let (data, response) = try await session.data(for: request)
