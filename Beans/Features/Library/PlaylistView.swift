@@ -102,7 +102,7 @@ private struct PlaylistSongsListView: View, Equatable {
                                         onRemoveSong(row.song, row.index)
                                     } label: {
                                         Label(
-                                            playlist.id == QQMusicAPI.qqLikedPlaylistID ? "取消喜欢" : "移出歌单",
+                                            playlist.isQQLikedPlaylist ? "取消喜欢" : "移出歌单",
                                             systemImage: "trash"
                                         )
                                     }
@@ -198,12 +198,12 @@ struct PlaylistView: View {
     }
 
     private var isLikedPlaylist: Bool {
-        playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked
+        playlist.isQQLikedPlaylist
     }
 
     private var canRemoveCloudSongs: Bool {
         guard qqAuth.isLoggedIn else { return false }
-        if playlist.qqKind == .liked || playlist.id == QQMusicAPI.qqLikedPlaylistID { return true }
+        if playlist.isQQLikedPlaylist { return true }
         return playlist.qqKind == .created && (playlist.qqDirID ?? 0) > 0
     }
 
@@ -533,6 +533,10 @@ struct PlaylistView: View {
 
         displayedSongs = list
         displayedRows = rows
+        if isSelecting && !selectedRowIDs.isEmpty {
+            let visibleIDs = Set(rows.map(\.id))
+            selectedRowIDs.formIntersection(visibleIDs)
+        }
         listRevision &+= 1
     }
 

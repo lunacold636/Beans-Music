@@ -65,74 +65,30 @@ final class FavoritesStore: ObservableObject {
     /// 显式设置红心状态并返回真实同步结果（已登录时严格以 QQ 云端返回为准；未登录时写入独立本地收藏）。
     @discardableResult
     func setLiked(_ song: Song, liked: Bool) async -> Bool {
-        let key = song.identityKey
-        guard inFlightKeys.insert(key).inserted else { return false }
-        defer { inFlightKeys.remove(key) }
-
-        let qqAuth = QQMusicAuth.shared
-        if qqAuth.hasCredentials {
-            guard song.id > 0 || (song.qqMid?.isEmpty == false) else {
-                BeansLogger.shared.log("QQ 红心缺少歌曲标识，无法同步：\(song.name) liked=\(liked)", level: .warn)
-                return false
-            }
-            let expectedGeneration = qqAuth.currentSessionGeneration
-            let ok = (try? await QQMusicAPI.shared.like(song: song, liked: liked)) ?? false
-            guard ok else {
-                BeansLogger.shared.log("QQ 红心云端同步失败：\(song.name) liked=\(liked)", level: .warn)
-                return false
-            }
-            guard qqAuth.hasCredentials, qqAuth.currentSessionGeneration == expectedGeneration else {
-                return false
-            }
-            let accountID = qqAuth.cacheAccountID
-            SyncedPlaylistCache.shared.invalidateSongs(
-                playlistID: QQMusicAPI.qqLikedPlaylistID,
-                source: .qq,
-                accountID: accountID
-            )
-            lastMutationAt = Date()
-            updateSongs(&cloudFavoriteSongs, persistKey: qqKey, song: song, liked: liked)
-            refreshVisibleFavorites()
-            NotificationCenter.default.post(
-                name: .beansQQFavoritesDidMutate,
-                object: nil,
-                userInfo: ["song": song, "liked": liked]
-            )
-            // QQ 音乐「我的喜欢」存在 1~2 秒最终一致性延迟，延后通知歌单列表刷新曲目数，避免立刻拉回旧快照。
-            delayedPlaylistNotifyTask?.cancel()
-            delayedPlaylistNotifyTask = Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled else { return }
-                NotificationCenter.default.post(name: .beansQQPlaylistsDidUpdate, object: nil)
-            }
-            return true
-        }
-
-        updateSongs(&guestFavoriteSongs, persistKey: localKey, song: song, liked: liked)
-        refreshVisibleFavorites()
-        NotificationCenter.default.post(
-            name: .beansQQFavoritesDidMutate,
-            object: nil,
-            userInfo: ["song": song, "liked": liked]
-        )
-        return true
+        await setLikedBatch([song], liked: liked)
     }
 
-    /// 批量设置红心状态（多选批量加入/移出「我的喜欢」专用，走单次批量分片接口）。
+    /// 批量设置红心状态（单曲/多选统一入口，走分片写接口，仅跳过当前正在同步中的单曲而非整批中止）。
     @discardableResult
     func setLikedBatch(_ songs: [Song], liked: Bool) async -> Bool {
         guard !songs.isEmpty else { return false }
         var seen = Set<String>()
-        let uniqueSongs = songs.filter { seen.insert($0.identityKey).inserted }
+        let uniqueSongs = songs.filter {
+            let key = $0.identityKey
+            return !inFlightKeys.contains(key) && seen.insert(key).inserted
+        }
+        guard !uniqueSongs.isEmpty else { return false }
         let keys = uniqueSongs.map(\.identityKey)
-        guard keys.allSatisfy({ !inFlightKeys.contains($0) }) else { return false }
         for key in keys { inFlightKeys.insert(key) }
         defer { for key in keys { inFlightKeys.remove(key) } }
 
         let qqAuth = QQMusicAuth.shared
         if qqAuth.hasCredentials {
             let validSongs = uniqueSongs.filter { $0.id > 0 || ($0.qqMid?.isEmpty == false) }
-            guard !validSongs.isEmpty else { return false }
+            guard !validSongs.isEmpty else {
+                BeansLogger.shared.log("QQ 红心缺少歌曲标识，无法同步：count=\(uniqueSongs.count) liked=\(liked)", level: .warn)
+                return false
+            }
             let expectedGeneration = qqAuth.currentSessionGeneration
             let ok: Bool
             if liked {
@@ -141,7 +97,7 @@ final class FavoritesStore: ObservableObject {
                 ok = (try? await QQMusicAPI.shared.removeSongsFromPlaylist(dirid: 201, tid: 0, songs: validSongs)) ?? false
             }
             guard ok else {
-                BeansLogger.shared.log("QQ 红心批量同步失败：count=\(validSongs.count) liked=\(liked)", level: .warn)
+                BeansLogger.shared.log("QQ 红心云端同步失败：count=\(validSongs.count) liked=\(liked)", level: .warn)
                 return false
             }
             guard qqAuth.hasCredentials, qqAuth.currentSessionGeneration == expectedGeneration else {
@@ -161,6 +117,7 @@ final class FavoritesStore: ObservableObject {
                 object: nil,
                 userInfo: ["songs": validSongs, "liked": liked]
             )
+            // QQ 音乐「我的喜欢」存在 1~2 秒最终一致性延迟，延后通知歌单列表刷新曲目数，避免立刻拉回旧快照。
             delayedPlaylistNotifyTask?.cancel()
             delayedPlaylistNotifyTask = Task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -196,9 +153,9 @@ final class FavoritesStore: ObservableObject {
     func removeQQFavorite(_ song: Song) {
         if QQMusicAuth.shared.hasCredentials {
             lastMutationAt = Date()
-            updateSongs(&cloudFavoriteSongs, persistKey: qqKey, song: song, liked: false)
+            updateSongsBatch(&cloudFavoriteSongs, persistKey: qqKey, songs: [song], liked: false)
         } else {
-            updateSongs(&guestFavoriteSongs, persistKey: localKey, song: song, liked: false)
+            updateSongsBatch(&guestFavoriteSongs, persistKey: localKey, songs: [song], liked: false)
         }
         refreshVisibleFavorites()
     }
@@ -266,17 +223,6 @@ final class FavoritesStore: ObservableObject {
         if cloudSyncTask == task {
             cloudSyncTask = nil
         }
-    }
-
-    private func updateSongs(_ list: inout [Song], persistKey: String, song: Song, liked: Bool) {
-        list.removeAll { existing in
-            existing.identityKey == song.identityKey
-                || (existing.qqMid != nil && song.qqMid != nil && existing.qqMid == song.qqMid)
-        }
-        if liked {
-            list.insert(song, at: 0)
-        }
-        saveSongs(list, key: persistKey)
     }
 
     private static func loadSongs(_ key: String) -> [Song] {

@@ -265,26 +265,30 @@ final class DownloadedSongsStore: ObservableObject {
         return record
     }
 
+    /// 检查是否已存在满足目标音质（同档位或更高，或对应同一 QQ 最高 BR）的本地持久化文件。
+    func satisfyingDownload(for song: Song, quality: BeansAudioQuality) -> (item: DownloadedSong, url: URL)? {
+        guard let existing = match(song),
+              let url = fileURL(for: existing),
+              existing.quality.qualityRank >= quality.qualityRank || existing.quality.qqBR == quality.qqBR else {
+            return nil
+        }
+        return (existing, url)
+    }
+
     func delete(_ item: DownloadedSong) {
         let url = resolvedFileURL(for: item.fileName)
         items.removeAll { $0.id == item.id }
         if !isIndexLoaded {
             pendingSavedRecords.removeAll { $0.id == item.id }
             pendingDeletedIDs.insert(item.id)
-        }
-        let snapshot = items
-        let shouldPersist = isIndexLoaded
-        let targetIndexDir = indexDirectory
-        let targetIndexURL = indexFileURL
-        ioQueue.async {
             if let url {
-                try? FileManager.default.removeItem(at: url)
+                ioQueue.async {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
-            if shouldPersist, let data = try? JSONEncoder().encode(snapshot) {
-                try? FileManager.default.createDirectory(at: targetIndexDir, withIntermediateDirectories: true)
-                try? data.write(to: targetIndexURL, options: .atomic)
-            }
+            return
         }
+        persistIndex(items, removingAfterPersist: url)
     }
 
     func deleteAll() {
@@ -386,7 +390,9 @@ final class DownloadedSongsStore: ObservableObject {
             return Character(scalar)
         }
         var name = String(cleanedScalars)
-            .replacingOccurrences(of: "  ", with: " ")
+            .components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
         if name.isEmpty {
             name = "song-\(song.id)"

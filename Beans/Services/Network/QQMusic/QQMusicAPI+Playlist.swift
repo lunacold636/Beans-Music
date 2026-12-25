@@ -858,27 +858,28 @@ extension QQMusicAPI {
         return playlists
     }
 
+    private static let defaultPlaylistCoverMarkers = [
+        "cover_playlist",
+        "cover_qzone",
+        "playlist_300",
+        "album_300",
+        "default_cover",
+        "default_pic",
+        "default_300",
+        "default_song",
+        "default_album",
+        "albumpic_0_0",
+        "00000000000000",
+        "t002r300x300m000.jpg",
+        "t002r500x500m000.jpg",
+    ]
+
     /// 判断 URL 是否为 QQ 音乐歌单默认占位封面（排除「我的喜欢」专用红心封面）。
     /// 当接口返回默认占位图时应视为无自定义封面，回退到歌单首曲专辑封面。
     static func isDefaultPlaylistCoverURL(_ url: URL) -> Bool {
         let lower = url.absoluteString.lowercased()
         if lower.contains("cover_like") { return false }
-        let defaultMarkers = [
-            "cover_playlist",
-            "cover_qzone",
-            "playlist_300",
-            "album_300",
-            "default_cover",
-            "default_pic",
-            "default_300",
-            "default_song",
-            "default_album",
-            "albumpic_0_0",
-            "00000000000000",
-            "t002r300x300m000.jpg",
-            "t002r500x500m000.jpg",
-        ]
-        return defaultMarkers.contains { lower.contains($0) }
+        return defaultPlaylistCoverMarkers.contains { lower.contains($0) }
     }
 
     /// 判断 URL 是否为 QQ 歌曲专辑图（而非用户上传的自定义歌单封面）。
@@ -901,15 +902,9 @@ extension QQMusicAPI {
 
         let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         if dirid == 201 || trimmedName == "我喜欢" || trimmedName == "我的喜欢" || trimmedName == "喜欢的音乐" {
-            return Playlist(
-                id: Self.qqLikedPlaylistID,
-                name: "我的喜欢",
-                coverURL: URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png"),
+            return Playlist.defaultQQLiked(
                 trackCount: integerValue(item["song_cnt"] ?? item["songnum"] ?? item["total_song_num"]),
-                creatorName: creator,
-                source: .qq,
-                qqDirID: 201,
-                qqKind: .liked
+                creatorName: creator
             )
         }
 

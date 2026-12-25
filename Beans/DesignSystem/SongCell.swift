@@ -534,7 +534,7 @@ struct AddToPlaylistSheet: View {
 
     private func playlistRow(_ playlist: Playlist) -> some View {
         let isSubmitting = submittingPlaylistID == playlist.id
-        let isLikedPlaylist = playlist.id == QQMusicAPI.qqLikedPlaylistID || playlist.qqKind == .liked
+        let isLikedPlaylist = playlist.isQQLikedPlaylist
         return Button {
             addSong(to: playlist)
         } label: {
@@ -617,17 +617,9 @@ struct AddToPlaylistSheet: View {
     }
 
     private func buildWritablePlaylists(from raw: [Playlist]) -> [Playlist] {
-        let liked = raw.first(where: { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked })
-            ?? Playlist(
-                id: QQMusicAPI.qqLikedPlaylistID,
-                name: "我的喜欢",
-                coverURL: URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png"),
-                trackCount: favorites.qqFavoriteSongs.count,
-                source: .qq,
-                qqDirID: 201,
-                qqKind: .liked
-            )
-        let created = raw.filter { $0.qqKind == .created && $0.id != QQMusicAPI.qqLikedPlaylistID }
+        let liked = raw.first(where: \.isQQLikedPlaylist)
+            ?? Playlist.defaultQQLiked(trackCount: favorites.qqFavoriteSongs.count)
+        let created = raw.filter { $0.qqKind == .created && !$0.isQQLikedPlaylist }
         let orderedCreated = SyncedPlaylistOrderStore.shared.ordered(created, source: .qq)
         return [liked] + orderedCreated
     }
@@ -639,7 +631,7 @@ struct AddToPlaylistSheet: View {
         BeansHaptics.tap()
         Task { @MainActor in
             defer { submittingPlaylistID = nil }
-            let isLikedTarget = target.id == QQMusicAPI.qqLikedPlaylistID || target.qqKind == .liked
+            let isLikedTarget = target.isQQLikedPlaylist
             if isLikedTarget {
                 let ok: Bool
                 if songs.count == 1, let single = songs.first {

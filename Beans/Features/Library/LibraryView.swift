@@ -45,27 +45,19 @@ struct LibraryView: View {
 
     /// 「我的歌单」列表：排除已单独提取到顶部「收藏」入口的「我的喜欢」歌单。
     private var orderedQQPlaylists: [Playlist] {
-        let regular = qqPlaylists.filter { $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked }
+        let regular = qqPlaylists.filter { !$0.isQQLikedPlaylist }
         return SyncedPlaylistOrderStore.shared.ordered(regular, source: .qq)
     }
 
     private var resolvedLikedPlaylist: Playlist {
-        if let existing = qqPlaylists.first(where: { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked }) {
+        if let existing = qqPlaylists.first(where: \.isQQLikedPlaylist) {
             return existing
         }
-        return Playlist(
-            id: QQMusicAPI.qqLikedPlaylistID,
-            name: "我的喜欢",
-            coverURL: URL(string: "https://y.gtimg.cn/mediastyle/global/img/cover_like.png"),
-            trackCount: favorites.qqFavoriteSongs.count,
-            source: .qq,
-            qqDirID: 201,
-            qqKind: .liked
-        )
+        return Playlist.defaultQQLiked(trackCount: favorites.qqFavoriteSongs.count)
     }
 
     private var likedSongCount: Int {
-        let cloudCount = qqPlaylists.first(where: { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked })?.trackCount ?? 0
+        let cloudCount = qqPlaylists.first(where: \.isQQLikedPlaylist)?.trackCount ?? 0
         let localCount = favorites.qqFavoriteSongs.count
         return max(cloudCount, localCount)
     }
@@ -79,7 +71,7 @@ struct LibraryView: View {
             get: { orderedQQPlaylists },
             set: { value in
                 // 保留「我的喜欢」歌单条目，避免排序普通歌单时将其从 qqPlaylists 丢弃导致曲目数归零
-                let likedItems = qqPlaylists.filter { $0.id == QQMusicAPI.qqLikedPlaylistID || $0.qqKind == .liked }
+                let likedItems = qqPlaylists.filter(\.isQQLikedPlaylist)
                 qqPlaylists = likedItems + value
                 SyncedPlaylistOrderStore.shared.save(value, source: .qq)
             }
@@ -438,9 +430,7 @@ struct LibraryView: View {
         if !force, !qqPlaylists.isEmpty,
            Date().timeIntervalSince(qqSavedAt) < cache.playlistTTL,
            !qqPlaylists.contains(where: { $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind == .discover }) {
-            let missingFromCache = qqPlaylists.filter {
-                $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked && $0.coverURL == nil
-            }
+            let missingFromCache = qqPlaylists.filter { !$0.isQQLikedPlaylist && $0.coverURL == nil }
             if !missingFromCache.isEmpty {
                 await fillQQPlaylistCovers(missingFromCache, generation: generation)
                 guard generation == qqLoadGeneration, qqAuth.isLoggedIn else { return }
@@ -466,9 +456,7 @@ struct LibraryView: View {
             if generation == qqLoadGeneration { qqLoading = false }
             return
         }
-        let missingCoverPlaylists = list.filter {
-            $0.id != QQMusicAPI.qqLikedPlaylistID && $0.qqKind != .liked && $0.coverURL == nil
-        }
+        let missingCoverPlaylists = list.filter { !$0.isQQLikedPlaylist && $0.coverURL == nil }
         if !list.isEmpty {
             let previousCovers = Dictionary(
                 uniqueKeysWithValues: qqPlaylists.compactMap { item -> (Int, URL)? in
@@ -498,8 +486,7 @@ struct LibraryView: View {
     }
 
     private static func sanitizingDefaultCover(_ playlist: Playlist) -> Playlist {
-        guard playlist.id != QQMusicAPI.qqLikedPlaylistID,
-              playlist.qqKind != .liked,
+        guard !playlist.isQQLikedPlaylist,
               let url = playlist.coverURL,
               QQMusicAPI.isDefaultPlaylistCoverURL(url) else {
             return playlist

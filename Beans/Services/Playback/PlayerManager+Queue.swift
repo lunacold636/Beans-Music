@@ -18,69 +18,16 @@ extension PlayerManager {
         play(songs: context, startAt: context.firstIndex(where: { $0.matches(song) }) ?? 0)
     }
 
-    /// 插队播放：把歌曲放到当前歌曲之后，不打断当前播放（若已在队列中则移动而非重复插入，避免队列重复 ID）
+    /// 插队播放：把歌曲放到当前歌曲之后，不打断当前播放（若已在队列中则移动而非重复插入）。
     func playNext(_ song: Song) {
-        guard !queue.isEmpty else {
-            play(songs: [song], startAt: 0)
-            return
-        }
-        if let existingIdx = queue.firstIndex(where: { $0.matches(song) }) {
-            if existingIdx == currentIndex {
-                Task { @MainActor in
-                    ToastCenter.shared.show("当前正在播放该歌曲")
-                }
-                return
-            }
-            let moved = queue.remove(at: existingIdx)
-            if existingIdx < currentIndex {
-                currentIndex -= 1
-            }
-            if playMode == .shuffle {
-                if let pos = playOrder.firstIndex(of: existingIdx) {
-                    playOrder.remove(at: pos)
-                    if pos < orderPosition {
-                        orderPosition -= 1
-                    }
-                }
-                playOrder = playOrder.map { $0 > existingIdx ? $0 - 1 : $0 }
-            }
-            let insertAt = min(currentIndex + 1, queue.count)
-            queue.insert(moved, at: insertAt)
-            if playMode == .shuffle {
-                playOrder = playOrder.map { $0 >= insertAt ? $0 + 1 : $0 }
-                let nextOrderPosition = min(orderPosition + 1, playOrder.count)
-                playOrder.insert(insertAt, at: nextOrderPosition)
-            } else {
-                buildPlayOrder()
-            }
-        } else {
-            let insertAt = min(currentIndex + 1, queue.count)
-            queue.insert(song, at: insertAt)
-            switch playMode {
-            case .shuffle:
-                playOrder = playOrder.map { $0 >= insertAt ? $0 + 1 : $0 }
-                let nextOrderPosition = min(orderPosition + 1, playOrder.count)
-                playOrder.insert(insertAt, at: nextOrderPosition)
-            default:
-                buildPlayOrder()
-            }
-        }
-        syncLiveProgressFromPlayer()
-        savePersistedPlaybackState()
-        Task { @MainActor in
-            ToastCenter.shared.show("已加入下一首播放")
-        }
+        playNext([song])
     }
 
-    /// 批量插队播放：将多首歌曲按传入顺序依次插入当前歌曲之后（保留选中顺序，去重且不打断当前播放）。
+    /// 单曲/批量插队播放：将歌曲按传入顺序紧接当前歌曲之后插入（去重且不打断当前播放）。
     func playNext(_ songs: [Song]) {
         var seen = Set<String>()
         let uniqueSongs = songs.filter { seen.insert($0.identityKey).inserted }
         guard !uniqueSongs.isEmpty else { return }
-        if uniqueSongs.count == 1, let single = uniqueSongs.first {
-            playNext(single)
-            return
-        }
         guard !queue.isEmpty else {
             play(songs: uniqueSongs, startAt: 0)
             return
@@ -98,9 +45,9 @@ extension PlayerManager {
             return
         }
 
-        // 先移除队列中已存在的同曲目（跳过正在播放的 currentIndex），再按顺序紧接 currentIndex 后插入
+        // 先移除队列中所有已存在的非当前同曲目，再按顺序紧接 currentIndex 后插入
         for song in toInsert {
-            if let existingIdx = queue.firstIndex(where: { $0.matches(song) }), existingIdx != currentIndex {
+            while let existingIdx = queue.enumerated().first(where: { $0.offset != currentIndex && $0.element.matches(song) })?.offset {
                 queue.remove(at: existingIdx)
                 if existingIdx < currentIndex {
                     currentIndex -= 1
@@ -131,8 +78,9 @@ extension PlayerManager {
 
         syncLiveProgressFromPlayer()
         savePersistedPlaybackState()
+        let toast = count == 1 ? "已加入下一首播放" : "已将 \(count) 首歌曲加入下一首播放"
         Task { @MainActor in
-            ToastCenter.shared.show("已将 \(count) 首歌曲加入下一首播放")
+            ToastCenter.shared.show(toast)
         }
     }
 

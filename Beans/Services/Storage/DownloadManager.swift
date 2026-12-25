@@ -35,7 +35,13 @@ final class DownloadManager: ObservableObject {
         let failed: Int
     }
 
-    /// 限并发批量下载（默认最多 3 并发），已持久化同音质或更高音质的曲目自动跳过。
+    private enum BatchItemOutcome {
+        case succeeded
+        case skipped
+        case failed
+    }
+
+    /// 限并发批量下载（默认最多 3 并发），已持久化同音质/更高音质或已在下载中的曲目自动跳过。
     func downloadBatch(
         songs: [Song],
         quality: BeansAudioQuality,
@@ -51,9 +57,8 @@ final class DownloadManager: ObservableObject {
         var pending: [Song] = []
         var skipped = 0
         for song in uniqueSongs {
-            if let existing = DownloadedSongsStore.shared.match(song),
-               DownloadedSongsStore.shared.fileURL(for: existing) != nil,
-               (existing.quality.qualityRank >= quality.qualityRank || existing.quality.qqBR == quality.qqBR) {
+            if DownloadedSongsStore.shared.satisfyingDownload(for: song, quality: quality) != nil
+                || inFlightKeys.contains(song.identityKey) {
                 skipped += 1
             } else {
                 pending.append(song)
@@ -68,34 +73,44 @@ final class DownloadManager: ObservableObject {
         var failed = 0
         var nextIndex = 0
 
-        await withTaskGroup(of: Bool.self) { group in
+        await withTaskGroup(of: BatchItemOutcome.self) { group in
             for _ in 0..<limit {
                 let song = pending[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    let result = await DownloadManager.shared.download(song: song, quality: quality)
-                    if case .success = result { return true }
-                    return false
+                    await Self.runBatchItem(song: song, quality: quality)
                 }
             }
-            for await ok in group {
-                if ok {
-                    succeeded += 1
-                } else {
-                    failed += 1
+            for await outcome in group {
+                switch outcome {
+                case .succeeded: succeeded += 1
+                case .skipped: skipped += 1
+                case .failed: failed += 1
                 }
                 if nextIndex < pending.count, !Task.isCancelled {
                     let song = pending[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        let result = await DownloadManager.shared.download(song: song, quality: quality)
-                        if case .success = result { return true }
-                        return false
+                        await Self.runBatchItem(song: song, quality: quality)
                     }
                 }
             }
         }
         return BatchDownloadSummary(succeeded: succeeded, skipped: skipped, failed: failed)
+    }
+
+    private static func runBatchItem(song: Song, quality: BeansAudioQuality) async -> BatchItemOutcome {
+        if Task.isCancelled { return .skipped }
+        let result = await DownloadManager.shared.download(song: song, quality: quality)
+        switch result {
+        case .success:
+            return .succeeded
+        case .failure(let error):
+            if error is CancellationError || Task.isCancelled {
+                return .skipped
+            }
+            return .failed
+        }
     }
 
     @discardableResult
@@ -107,13 +122,10 @@ final class DownloadManager: ObservableObject {
         }
         defer { inFlightKeys.remove(key) }
         // 1) 若已持久化下载同音质或更高音质（或对应同一 QQ 最高档位如 F000），直接复用
-        let existing = DownloadedSongsStore.shared.match(song)
-        let existingURL = existing.flatMap { DownloadedSongsStore.shared.fileURL(for: $0) }
-        if let existing, let existingURL,
-           existing.quality.qualityRank >= quality.qualityRank || existing.quality.qqBR == quality.qqBR {
-            let downgraded = existing.quality.qualityRank < quality.qualityRank
-            BeansLogger.shared.log("下载命中已持久化本地歌曲：\(song.name) [\(existing.quality.qqBR)]", level: .info)
-            return .success(DownloadResult(url: existingURL, requestedQuality: quality, actualQuality: existing.quality, downgraded: downgraded))
+        if let hit = DownloadedSongsStore.shared.satisfyingDownload(for: song, quality: quality) {
+            let downgraded = hit.item.quality.qualityRank < quality.qualityRank
+            BeansLogger.shared.log("下载命中已持久化本地歌曲：\(song.name) [\(hit.item.quality.qqBR)]", level: .info)
+            return .success(DownloadResult(url: hit.url, requestedQuality: quality, actualQuality: hit.item.quality, downgraded: downgraded))
         }
 
         // 2) 仅当播放缓存精确命中目标音质档位时直接持久化复制，避免低音质缓存冒充无损
@@ -146,14 +158,13 @@ final class DownloadManager: ObservableObject {
             }
             let actualQuality = Self.downloadQuality(forQQBR: br)
             // 严禁降级覆盖本机已存在的同等或更高音质离线文件
-            if let existing, let existingURL,
-               actualQuality.qualityRank <= existing.quality.qualityRank {
-                BeansLogger.shared.log("目标高音质暂不可用，保留本地已有音质：\(song.name) [\(existing.quality.qqBR)]", level: .info)
+            if let hit = DownloadedSongsStore.shared.satisfyingDownload(for: song, quality: actualQuality) {
+                BeansLogger.shared.log("目标高音质暂不可用，保留本地已有音质：\(song.name) [\(hit.item.quality.qqBR)]", level: .info)
                 return .success(DownloadResult(
-                    url: existingURL,
+                    url: hit.url,
                     requestedQuality: quality,
-                    actualQuality: existing.quality,
-                    downgraded: existing.quality.qualityRank < quality.qualityRank
+                    actualQuality: hit.item.quality,
+                    downgraded: hit.item.quality.qualityRank < quality.qualityRank
                 ))
             }
             let urlString: String?
