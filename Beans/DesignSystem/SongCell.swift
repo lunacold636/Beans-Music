@@ -12,7 +12,6 @@ extension EnvironmentValues {
 }
 
 struct SongCell: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var highlight: PlaybackHighlightState
     @Environment(\.beansSongContextAction) private var presentContextSheet
     @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
@@ -96,7 +95,6 @@ struct SongCell: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         Group {
             if glassRow || !suppressNativeCleanRowGlass {
                 rowContent
@@ -240,13 +238,10 @@ private struct SongContextSheetModifier: ViewModifier {
                 switch item {
                 case .info(let song):
                     SongInfoSheet(song: song)
-                        .environmentObject(ThemeStore.shared)
                 case .addToPlaylist(let song):
                     AddToPlaylistSheet(song: song)
-                        .environmentObject(ThemeStore.shared)
                 case .addToPlaylistBatch(let songs, let onComplete):
                     AddToPlaylistSheet(songs: songs, onComplete: onComplete)
-                        .environmentObject(ThemeStore.shared)
                 }
             }
     }
@@ -263,13 +258,11 @@ extension View {
 struct SongInfoSheet: View {
     let song: Song
 
-    @ObservedObject private var theme = ThemeStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var copiedFieldID: String?
     @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()
@@ -431,7 +424,6 @@ struct AddToPlaylistSheet: View {
         self.onComplete = onComplete
     }
 
-    @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var favorites = FavoritesStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -445,7 +437,6 @@ struct AddToPlaylistSheet: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()

@@ -3,7 +3,6 @@ import WebKit
 
 /// QQ 音乐登录页：支持手机号验证码登录（Android 协议 + 滑块安全验证）与粘贴 Cookie / cred.json 导入
 struct QQLoginSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
     private enum LoginMode: String, CaseIterable {
@@ -14,7 +13,6 @@ struct QQLoginSheet: View {
     @State private var mode: LoginMode = .phone
 
     var body: some View {
-        let _ = theme.accent
         ZStack {
             GlassBackdrop()
             VStack(spacing: 14) {

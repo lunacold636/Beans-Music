@@ -1,12 +1,10 @@
 import Combine
 import Foundation
 
-typealias DownloadQuality = BeansAudioQuality
-
 struct DownloadResult {
     let url: URL
-    let requestedQuality: DownloadQuality
-    let actualQuality: DownloadQuality
+    let requestedQuality: BeansAudioQuality
+    let actualQuality: BeansAudioQuality
     let downgraded: Bool
 }
 
@@ -40,7 +38,7 @@ final class DownloadManager: ObservableObject {
     /// 限并发批量下载（默认最多 3 并发），已持久化同音质或更高音质的曲目自动跳过。
     func downloadBatch(
         songs: [Song],
-        quality: DownloadQuality,
+        quality: BeansAudioQuality,
         maxConcurrency: Int = 3
     ) async -> BatchDownloadSummary {
         var seen = Set<String>()
@@ -101,7 +99,7 @@ final class DownloadManager: ObservableObject {
     }
 
     @discardableResult
-    func download(song: Song, quality: DownloadQuality) async -> Result<DownloadResult, Error> {
+    func download(song: Song, quality: BeansAudioQuality) async -> Result<DownloadResult, Error> {
         let key = song.identityKey
         guard inFlightKeys.insert(key).inserted else {
             BeansLogger.shared.log("下载已在进行中，忽略重复请求：\(song.name)", level: .debug)
@@ -138,7 +136,7 @@ final class DownloadManager: ObservableObject {
             return .failure(BeansAPIError.unknown("缺少 QQ 音乐歌曲标识"))
         }
 
-        let brChain = Self.brFallbackChain(for: quality)
+        let brChain = QQMusicAPI.downwardBRChain(startingAt: quality.qqBR)
         var lastError: Error = BeansAPIError.unknown("下载失败")
         BeansLogger.shared.log("下载开始：\(song.name) 请求音质=\(quality.rawValue)", level: .info)
 
@@ -239,16 +237,7 @@ final class DownloadManager: ObservableObject {
         return request
     }
 
-    private static func brFallbackChain(for quality: DownloadQuality) -> [String] {
-        switch quality.qqBR {
-        case "F000": return ["F000", "M800", "M500", "C400"]
-        case "M800": return ["M800", "M500", "C400"]
-        case "M500": return ["M500", "C400"]
-        default: return ["C400"]
-        }
-    }
-
-    private static func downloadQuality(forQQBR br: String) -> DownloadQuality {
+    private static func downloadQuality(forQQBR br: String) -> BeansAudioQuality {
         switch br.uppercased() {
         case "M500", "C400": return .standard
         case "M800": return .exhigh
@@ -257,7 +246,7 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    private func fileExtension(for url: URL, response: URLResponse, quality: DownloadQuality) -> String {
+    private func fileExtension(for url: URL, response: URLResponse, quality: BeansAudioQuality) -> String {
         if let mimeType = response.mimeType?.lowercased() {
             if mimeType.contains("flac") { return "flac" }
             if mimeType.contains("mpeg") || mimeType.contains("mp3") { return "mp3" }

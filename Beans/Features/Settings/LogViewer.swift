@@ -4,7 +4,6 @@ import UIKit
 
 /// 日志查看器：展示内存日志（可按级别筛选）或导入的日志文件原文
 struct LogViewerSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     let importedText: String?
 
@@ -13,7 +12,6 @@ struct LogViewerSheet: View {
     @State private var exportedTempURL: URL?
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()

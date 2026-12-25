@@ -9,9 +9,7 @@ enum SearchResultType: String, CaseIterable, Identifiable {
 }
 
 struct SearchView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
-    @Environment(\.colorScheme) private var colorScheme
 
     private let pageSize = 30
 
@@ -62,7 +60,6 @@ struct SearchView: View {
     @State private var searchController = SearchFieldController()
 
     var body: some View {
-        let _ = theme.accent
         ZStack(alignment: .top) {
             GlassBackdrop()
             VStack(spacing: 0) {
@@ -129,23 +126,18 @@ struct SearchView: View {
                 ArtistHomeSheet(artist: artist)
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
-                    .environmentObject(theme)
             case .album(let album):
                 AlbumDetailView(album: album)
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
-                    .environmentObject(theme)
             case .songContext(let context):
                 switch context {
                 case .info(let song):
                     SongInfoSheet(song: song)
-                        .environmentObject(theme)
                 case .addToPlaylist(let song):
                     AddToPlaylistSheet(song: song)
-                        .environmentObject(theme)
                 case .addToPlaylistBatch(let songs, let onComplete):
                     AddToPlaylistSheet(songs: songs, onComplete: onComplete)
-                        .environmentObject(theme)
                 }
             }
         }

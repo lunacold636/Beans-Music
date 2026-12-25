@@ -17,7 +17,6 @@ struct BeansApp: App {
         defaults.register(defaults: [
             AppSettings.Key.tabLabelsVisible: true,
             AppSettings.Key.showSongVIPBadge: true,
-            AccentTheme.key: BeansAccent.emerald.rawValue,
             AppSettings.Key.hapticsEnabled: true,
             AppSettings.Key.autoResumeLast: false,
             AppSettings.Key.autoSkipOnFailure: true,
@@ -36,7 +35,6 @@ struct BeansApp: App {
                 RootView()
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
-                    .environmentObject(ThemeStore.shared)
                     .environmentObject(FavoritesStore.shared)
             }
             .environment(\.locale, Locale(identifier: "zh-Hans"))

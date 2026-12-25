@@ -19,16 +19,6 @@ extension QQMusicAPI {
         let attemptedBRs: [String]
     }
 
-    /// 通过 vkey 获取 QQ 音乐播放地址（对齐 wp_MusicApi：POST JSON body + filename + CDN 分发）。
-    /// 优先请求当前官方音质；会员歌曲在目标档位不可用时，继续尝试兼容档位。
-    func songURL(
-        songmid: String,
-        mediaMid: String? = nil,
-        quality: BeansAudioQuality = .current
-    ) async throws -> String? {
-        try await songURLResult(songmid: songmid, mediaMid: mediaMid, quality: quality)?.url
-    }
-
     /// 返回 QQ 实际命中的 BR，供播放器在 AVPlayer 真正失败时继续向下切换。
     func songURLResult(
         songmid: String,
@@ -41,7 +31,7 @@ extension QQMusicAPI {
         let guid = Self.deviceGuid
         let resolvedMediaMid = await resolveMediaMid(songmid: songmid, provided: mediaMid, qqAuth: qqAuth)
         try Task.checkCancellation()
-        let preferredBR = Self.qqBR(for: quality)
+        let preferredBR = quality.qqBR
         let fallbackBRs = Self.downwardBRChain(startingAt: preferredBR)
         var attemptedBRs: [String] = []
         for br in fallbackBRs {
@@ -70,11 +60,6 @@ extension QQMusicAPI {
         case "C400": return ["C400"]
         default: return [br, "M800", "M500", "C400"]
         }
-    }
-
-    /// 兼容旧调用方：使用当前官方播放音质。
-    func songURL(songmid: String, mediaMid: String? = nil) async throws -> String? {
-        try await songURL(songmid: songmid, mediaMid: mediaMid, quality: .current)
     }
 
     /// 搜索接口经常不返回 file.media_mid；独家 VIP 歌曲的 media_mid 又常与 songmid 不同，必须补拉详情。
@@ -387,14 +372,6 @@ extension QQMusicAPI {
         }
     }
 
-    static func qqBR(for quality: BeansAudioQuality) -> String {
-        switch quality {
-        case .standard: return "M500"
-        case .higher, .exhigh: return "M800"
-        case .lossless, .hires: return "F000"
-        }
-    }
-
     /// 常见官方音频 CDN 域名列表，供 AVPlayer 单节点连接失败时同音质切节点重试。
     static let qqAudioFallbackHosts: [String] = [
         "isure.stream.qqmusic.qq.com",
@@ -559,10 +536,5 @@ extension QQMusicAPI {
         }
         output.append(contentsOf: text[cursor...])
         return output
-    }
-
-    /// QQ 音乐歌词（LRC 文本，兼容旧调用）
-    func lyric(songmid: String) async throws -> String? {
-        try await lyricWithTranslation(songmid: songmid)?.lyric
     }
 }

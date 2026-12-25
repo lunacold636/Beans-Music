@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct DiscoverView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
 
     @State private var dailySongs: [Song] = []
@@ -17,7 +16,6 @@ struct DiscoverView: View {
     @State private var activeContextSheet: SongContextSheet?
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()

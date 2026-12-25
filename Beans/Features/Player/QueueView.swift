@@ -7,7 +7,6 @@ private struct QueueSongRow: Identifiable {
 }
 
 struct QueueView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @State private var activeContextSheet: SongContextSheet?
     @State private var confirmClearQueue = false
@@ -24,7 +23,6 @@ struct QueueView: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()

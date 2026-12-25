@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct PlaybackSettingsSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppSettings.Key.mixesWithOthers) private var mixesWithOthers = false
     @AppStorage(AppSettings.Key.audioQuality) private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue

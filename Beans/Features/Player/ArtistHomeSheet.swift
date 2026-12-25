@@ -3,7 +3,6 @@ import SwiftUI
 // MARK: - 歌手主页（点击播放器顶部歌手名跳转：热门歌曲 + 专辑）
 
 struct ArtistHomeSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @Environment(\.dismiss) private var dismiss
     let artistName: String
@@ -100,7 +99,6 @@ struct ArtistHomeSheet: View {
             AlbumDetailView(album: album)
                 .environmentObject(player)
                 .environmentObject(player.highlightState)
-                .environmentObject(theme)
         }
         .task { await load() }
         .onDisappear {

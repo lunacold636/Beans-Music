@@ -90,10 +90,8 @@ struct ErrorStateView: View {
 }
 
 struct LoadingStateView: View {
-    @EnvironmentObject private var theme: ThemeStore
 
     var body: some View {
-        let _ = theme.accent
         ProgressView()
             .controlSize(.large)
             .tint(Color.beansAmber)
@@ -105,11 +103,9 @@ struct LoadingStateView: View {
 // MARK: - 当前播放指示（均衡器动效）
 
 struct NowPlayingIndicator: View {
-    @EnvironmentObject private var theme: ThemeStore
 
     // 静态「正在播放」标识：长列表里不做持续动画，避免占用渲染管线拖慢滚动。
     var body: some View {
-        let _ = theme.accent
         HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<3, id: \.self) { index in
                 let heights: [CGFloat] = [14, 8, 11]

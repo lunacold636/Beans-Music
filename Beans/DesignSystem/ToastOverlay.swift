@@ -24,11 +24,9 @@ final class ToastCenter: ObservableObject {
 
 struct ToastView: View {
     @ObservedObject var center: ToastCenter
-    @EnvironmentObject private var theme: ThemeStore
     var bottomPadding: CGFloat = 24
 
     var body: some View {
-        let _ = theme.accent
         Group {
             if let message = center.message {
                 Text(message)

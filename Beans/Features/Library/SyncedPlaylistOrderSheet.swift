@@ -5,12 +5,10 @@ struct SyncedPlaylistOrderSheet: View {
     let title: String
     @Binding var playlists: [Playlist]
 
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .active
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             List {
                 if playlists.isEmpty {

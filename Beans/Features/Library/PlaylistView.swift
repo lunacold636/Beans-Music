@@ -32,7 +32,6 @@ private struct PlaylistSongsListView: View, Equatable {
     let canToggleCollect: Bool
     let isCollectedState: Bool
     let collectInFlight: Bool
-    let accentToken: String
     let onRefresh: () async -> Void
     let onPlayAt: (Int) -> Void
     let onRemoveSong: (Song, Int) -> Void
@@ -51,7 +50,6 @@ private struct PlaylistSongsListView: View, Equatable {
             && lhs.canToggleCollect == rhs.canToggleCollect
             && lhs.isCollectedState == rhs.isCollectedState
             && lhs.collectInFlight == rhs.collectInFlight
-            && lhs.accentToken == rhs.accentToken
             && lhs.playlist.id == rhs.playlist.id
             && lhs.playlist.name == rhs.playlist.name
             && lhs.resolvedCoverURL == rhs.resolvedCoverURL
@@ -162,7 +160,6 @@ private struct PlaylistSongsListView: View, Equatable {
 
 struct PlaylistView: View {
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
     @ObservedObject private var favorites = FavoritesStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
 
@@ -220,10 +217,6 @@ struct PlaylistView: View {
         QQMusicAuth.shared.cacheAccountID
     }
 
-    private var accentToken: String {
-        "\(theme.accent.rawValue)#\(theme.customAccentHex ?? "")"
-    }
-
     private var hasCurrentSongInPlaylist: Bool {
         guard let current = player.currentSong else { return false }
         let hasMidHit = current.qqMid.map { !$0.isEmpty && trackMids.contains($0) } ?? false
@@ -250,7 +243,6 @@ struct PlaylistView: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectedCount = activeSelectedRows.count
         let showsLocateButton = !isSelecting && !loading && errorMessage == nil && !isSearchExpanded && hasCurrentSongInPlaylist
@@ -280,7 +272,6 @@ struct PlaylistView: View {
                             canToggleCollect: canToggleCollect,
                             isCollectedState: isCollectedState,
                             collectInFlight: collectInFlight,
-                            accentToken: accentToken,
                             onRefresh: { await load(force: true) },
                             onPlayAt: { index in
                                 player.play(songs: displayedSongs, startAt: index)
@@ -831,7 +822,6 @@ struct PlaylistView: View {
 // MARK: - 多选行与底部批量操作栏
 
 private struct PlaylistSelectableSongRow: View {
-    @EnvironmentObject private var theme: ThemeStore
     @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
     let song: Song
@@ -839,7 +829,6 @@ private struct PlaylistSelectableSongRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        let _ = theme.accent
         Button(action: onToggle) {
             HStack(spacing: 12) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -890,7 +879,6 @@ private struct PlaylistSelectableSongRow: View {
 }
 
 private struct PlaylistMultiSelectActionBar: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.colorScheme) private var colorScheme
 
     let selectedCount: Int
@@ -907,7 +895,6 @@ private struct PlaylistMultiSelectActionBar: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         HStack(spacing: 0) {
             actionItem(
                 title: "下一首播放",

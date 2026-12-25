@@ -81,7 +81,6 @@ struct PlayPauseMorphIcon: View {
 // MARK: - 玻璃图标按钮（清透 + 按压动效）
 
 struct GlassIconButton: View {
-    @EnvironmentObject private var theme: ThemeStore
     let systemName: String
     var size: CGFloat = 44
     var active = false
@@ -90,7 +89,6 @@ struct GlassIconButton: View {
     let action: () -> Void
 
     var body: some View {
-        let _ = theme.accent
         let button = Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: size * 0.42, weight: .semibold))
@@ -98,7 +96,7 @@ struct GlassIconButton: View {
                 .frame(width: size, height: size)
                 .background {
                     if forceLiquid {
-                        BeansGlass(shape: Circle())
+                        BeansGlass(shape: Circle(), forceLiquid: true)
                     } else {
                         Circle().fill(active ? Color.beansAmber.opacity(0.12) : .clear)
                     }
@@ -118,11 +116,9 @@ struct GlassIconButton: View {
 
 /// 歌单/本地歌曲列表右下角悬浮定位按钮（点击滚动至当前正在播放的歌曲）
 struct LocateCurrentSongButton: View {
-    @EnvironmentObject private var theme: ThemeStore
     let action: () -> Void
 
     var body: some View {
-        let _ = theme.accent
         Button(action: action) {
             Image(systemName: "scope")
                 .font(.system(size: 19, weight: .semibold))
@@ -147,7 +143,6 @@ struct LocateCurrentSongButton: View {
 // MARK: - 玻璃按钮（清透 + 按压动效）
 
 struct GlassButton: View {
-    @EnvironmentObject private var theme: ThemeStore
     let title: String
     var systemName: String?
     var iconTint: Color? = nil
@@ -155,7 +150,6 @@ struct GlassButton: View {
     let action: () -> Void
 
     var body: some View {
-        let _ = theme.accent
         Button(action: action) {
             HStack(spacing: 8) {
                 if let systemName {
@@ -193,7 +187,6 @@ struct GlassButton: View {
 
 /// 歌单/本地/歌手页复用搜索框。
 struct CollectionSearchBar<Trailing: View>: View {
-    @EnvironmentObject private var theme: ThemeStore
     let placeholder: String
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
@@ -201,7 +194,6 @@ struct CollectionSearchBar<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        let _ = theme.accent
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -284,7 +276,6 @@ extension CollectionSearchBar where Trailing == EmptyView {
 /// 固定高度布局（左侧封面即「播放全部」按钮并带右下角播放小角标，右侧充分留给标题/副标题/统计）。
 struct CollectionHeaderCard<Cover: View, Actions: View>: View {
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
     let title: String
     var subtitle: String? = nil
     let metaText: String
@@ -299,7 +290,6 @@ struct CollectionHeaderCard<Cover: View, Actions: View>: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 14) {
                 Button {
@@ -396,7 +386,6 @@ extension CollectionHeaderCard where Actions == EmptyView {
 
 /// 导航栏右上角搜索开关按钮（供歌单 / 本地歌曲 / 专辑页共用）。
 struct CollectionSearchToolbarButton: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Binding var isPresented: Bool
     @Binding var searchText: String
 
@@ -405,7 +394,6 @@ struct CollectionSearchToolbarButton: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         Button {
             BeansHaptics.tap()
             if isActive {

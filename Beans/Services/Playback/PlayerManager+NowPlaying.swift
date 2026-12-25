@@ -288,7 +288,6 @@ extension PlayerManager {
             guard let self else { return .commandFailed }
             self.performOnMain { [weak self] in
                 guard let self else { return }
-                guard self.ensurePlaybackAllowed() else { return }
                 self.clearExpiredSleepTimerIfIdle()
                 if let player = self.player,
                    let item = player.currentItem,

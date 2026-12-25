@@ -4,7 +4,6 @@ import UIKit
 // MARK: - 手动粘贴 Cookie（浏览器 F12 复制 / cred.json 导入）
 
 struct QQCookieImportPanel: View {
-    @EnvironmentObject private var theme: ThemeStore
     @State private var cookieText = ""
     @State private var message = ""
     @State private var didImport = false
@@ -13,7 +12,6 @@ struct QQCookieImportPanel: View {
     let onSuccess: () -> Void
 
     var body: some View {
-        let _ = theme.accent
         ScrollView {
             VStack(spacing: 12) {
                 Text("支持直接粘贴浏览器 y.qq.com 复制的 Cookie 字符串，或导出的 cred.json 内容")

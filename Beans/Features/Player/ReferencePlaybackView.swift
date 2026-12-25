@@ -9,7 +9,6 @@ private struct ReferenceLyricCenterKey: PreferenceKey {
 }
 
 struct ReferencePlaybackView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.colorScheme) private var colorScheme
@@ -24,7 +23,7 @@ struct ReferencePlaybackView: View {
     let onQueue: () -> Void
     let onComments: () -> Void
     let onSleepTimer: () -> Void
-    let onDownloadQuality: (DownloadQuality) -> Void
+    let onDownloadQuality: (BeansAudioQuality) -> Void
     let onDeleteDownloaded: (DownloadedSong) -> Void
     let onViewArtist: () -> Void
     let onViewAlbum: () -> Void
@@ -374,7 +373,7 @@ struct ReferencePlaybackView: View {
             Menu {
                 Section("已下载（\(record.quality.displayName)）") {
                     Menu("切换音质重新下载") {
-                        ForEach(DownloadQuality.allCases) { quality in
+                        ForEach(BeansAudioQuality.allCases) { quality in
                             Button(quality.displayName) {
                                 onDownloadQuality(quality)
                             }
@@ -402,7 +401,7 @@ struct ReferencePlaybackView: View {
         } else {
             Menu {
                 Section("选择下载音质") {
-                    ForEach(DownloadQuality.allCases) { quality in
+                    ForEach(BeansAudioQuality.allCases) { quality in
                         Button(quality.displayName) {
                             onDownloadQuality(quality)
                         }
@@ -459,8 +458,7 @@ struct ReferencePlaybackView: View {
     }
 
     private var accentColor: Color {
-        _ = theme.accent
-        return Color.beansHighlight
+        Color.beansHighlight
     }
 }
 /// 非发布引用容器：保存歌词行位置而不触发 SwiftUI 每帧重绘

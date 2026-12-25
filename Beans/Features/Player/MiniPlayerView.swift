@@ -8,7 +8,6 @@ struct MiniPlayerView: View {
         var showsCardSurface: Bool { self == .dock }
     }
 
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @Binding var showPlayer: Bool
     var presentation: Presentation = .dock
@@ -23,7 +22,6 @@ struct MiniPlayerView: View {
     private var verticalPadding: CGFloat { 6 }
 
     var body: some View {
-        let _ = theme.accent
         HStack(spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {

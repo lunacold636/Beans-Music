@@ -3,7 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct BackupSettingsSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var backupIncludeAccounts = false
@@ -181,8 +180,6 @@ struct BackupSettingsSheet: View {
         AppSettings.Key.tabLabelsVisible,
         AppSettings.Key.lyricTranslation,
         AppSettings.Key.lyricOffset,
-        AppSettings.Key.accent,
-        AppSettings.Key.customAccent,
         AppSettings.Key.librarySectionOrder,
         AppSettings.Key.syncedPlaylistOrder,
         AppSettings.Key.playMode,
@@ -294,12 +291,8 @@ struct BackupSettingsSheet: View {
             defaults.set(restored, forKey: key)
             count += 1
         }
-        if json[AppSettings.Key.accent] != nil && json[AppSettings.Key.customAccent] == nil {
-            defaults.removeObject(forKey: AppSettings.Key.customAccent)
-        }
         defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
         defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
-        ThemeStore.shared.reloadFromDefaults()
         BeansEqualizer.shared.reloadFromDefaults()
         PlayerManager.active?.reloadPreferencesFromDefaults()
         AudioCacheManager.shared.enforceLimit()

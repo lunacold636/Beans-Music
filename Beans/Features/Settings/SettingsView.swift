@@ -22,7 +22,6 @@ struct SettingsView: View {
         }
     }
 
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppSettings.Key.audioQuality) private var playbackAudioQualityRaw = BeansAudioQuality.hires.rawValue
     @ObservedObject private var equalizer = BeansEqualizer.shared
@@ -73,25 +72,19 @@ struct SettingsView: View {
             switch sheet {
             case .qqLogin:
                 QQLoginSheet()
-                    .environmentObject(theme)
             case .qqAccountDetail:
                 QQAccountDetailSheet {
                     pendingOpenQQLogin = true
                     activeSheet = nil
                 }
-                .environmentObject(theme)
             case .logViewer:
                 LogViewerSheet(importedText: nil)
-                    .environmentObject(theme)
             case .equalizer:
                 EqualizerSettingsView()
-                    .environmentObject(theme)
             case .playbackSettings:
                 PlaybackSettingsSheet()
-                    .environmentObject(theme)
             case .backupSettings:
                 BackupSettingsSheet()
-                    .environmentObject(theme)
             }
         }
         .confirmationDialog("确定清空全部运行日志与本地日志文件吗？", isPresented: $confirmClearLogs, titleVisibility: .visible) {

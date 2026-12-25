@@ -2,10 +2,8 @@ import SwiftUI
 import UIKit
 
 struct PlayerView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
-    @Environment(\.colorScheme) private var colorScheme
     @Binding var isPresented: Bool
 
     private enum ActiveSheet: Identifiable {
@@ -41,7 +39,6 @@ struct PlayerView: View {
     private var song: Song? { player.currentSong }
 
     var body: some View {
-        let _ = theme.accent
         ZStack {
             ReferencePlaybackView(
                 song: song,
@@ -119,33 +116,26 @@ struct PlayerView: View {
             case .queue:
                 QueueView()
                     .environmentObject(player)
-                    .environmentObject(theme)
             case .sleepTimer:
                 SleepTimerSheet(timerState: player.sleepTimerState)
                     .environmentObject(player)
-                    .environmentObject(theme)
             case .comments(let commentSong):
                 CommentsSheet(song: commentSong)
-                    .environmentObject(theme)
             case .artistHome(let artistName):
                 ArtistHomeSheet(artistName: artistName, artistSource: .qq)
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
-                    .environmentObject(theme)
             case .artistPicker(let names):
                 ArtistPickerSheet(artists: names) { name in
                     pendingArtistHomeName = name
                     activeSheet = nil
                 }
-                .environmentObject(theme)
             case .album(let album):
                 AlbumDetailView(album: album)
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
-                    .environmentObject(theme)
             case .playerSettings:
                 PlayerSettingsSheet()
-                    .environmentObject(theme)
                     .environmentObject(player)
             }
         }
@@ -163,7 +153,7 @@ struct PlayerView: View {
 
     // MARK: - 下载
 
-    private func downloadCurrent(_ quality: DownloadQuality) async {
+    private func downloadCurrent(_ quality: BeansAudioQuality) async {
         guard let song else { return }
         guard !DownloadManager.shared.isDownloading(song) else {
             ToastCenter.shared.show("正在下载：\(song.name)")
@@ -269,7 +259,6 @@ struct PlayerView: View {
 }
 
 private struct ArtistPickerSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     let artists: [String]
     let onSelect: (String) -> Void
@@ -328,7 +317,6 @@ private struct ArtistPickerSheet: View {
 // MARK: - 播放器设置（仅保留对当前播放页生效的真实设置项）
 
 struct PlayerSettingsSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @Environment(\.dismiss) private var dismiss
     private let onDismiss: (() -> Void)?
@@ -358,7 +346,6 @@ struct PlayerSettingsSheet: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()

@@ -6,7 +6,6 @@ extension PlayerManager {
 
     func play(songs: [Song], startAt index: Int = 0) {
         guard !songs.isEmpty else { return }
-        guard ensurePlaybackAllowed() else { return }
         consecutiveFailureCount = 0
         let clamped = min(max(index, 0), songs.count - 1)
         queue = songs
@@ -147,7 +146,6 @@ extension PlayerManager {
     }
 
     func togglePlayPause() {
-        guard ensurePlaybackAllowed() else { return }
         if failureAutoSkipWorkItem != nil && !isPlaying {
             // 处于失败 10s 自动切歌倒计时期间点击播放键：重置熔断计数并立即重试当前歌曲
             cancelPendingPlaybackWorkItems()
@@ -186,7 +184,6 @@ extension PlayerManager {
     }
 
     func next(manual: Bool = true) {
-        guard ensurePlaybackAllowed() else { return }
         guard !queue.isEmpty else { return }
         if manual {
             consecutiveFailureCount = 0
@@ -200,7 +197,6 @@ extension PlayerManager {
     }
 
     func previous() {
-        guard ensurePlaybackAllowed() else { return }
         guard !queue.isEmpty else { return }
         consecutiveFailureCount = 0
         // 直接切换到上一首（不再做“播放超过 3 秒先重头播放”的判断）
@@ -283,7 +279,6 @@ extension PlayerManager {
     }
 
     func playQueueIndex(_ index: Int) {
-        guard ensurePlaybackAllowed() else { return }
         guard queue.indices.contains(index) else { return }
         consecutiveFailureCount = 0
         jumpToOrderPosition(index)
@@ -349,7 +344,6 @@ extension PlayerManager {
     }
 
     func retryCurrent() {
-        guard ensurePlaybackAllowed() else { return }
         consecutiveFailureCount = 0
         loadFailed = false
         loadCurrent()

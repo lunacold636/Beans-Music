@@ -5,11 +5,9 @@ struct SectionOrderSheet: View {
     let title: String
     let sections: [String]
     @Binding var order: [String]
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let _ = theme.accent
         listView
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)

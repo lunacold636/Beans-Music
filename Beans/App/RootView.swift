@@ -25,7 +25,6 @@ enum RootTab: String, CaseIterable, Identifiable {
     }
 }
 struct RootView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
 
     @State private var selection: RootTab = .discover
@@ -41,7 +40,6 @@ struct RootView: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         let rootTabs = TabView(selection: $selection) {
             DiscoverView()
                 .tabItem { Label(tabLabelsVisible ? "主页" : "", systemImage: "house.fill") }
@@ -138,7 +136,6 @@ struct RootView: View {
             usesSystemInteractiveDismissal: usesSystemPlayerDismissal
         ) {
             PlayerView(isPresented: $showPlayer)
-                .environmentObject(theme)
                 .environmentObject(FavoritesStore.shared)
                 .environmentObject(player)
                 .environmentObject(player.highlightState)

@@ -19,8 +19,6 @@ enum AppSettings {
         static let tabLabelsVisible = "beans.tabLabelsVisible"
         static let lyricTranslation = "beans.lyricTranslation"
         static let lyricOffset = "beans.lyricOffset"
-        static let accent = "beans.accent"
-        static let customAccent = "beans.accent.custom"
         static let librarySectionOrder = "beans.library.sectionOrder"
         static let qqFavorites = "beans.fav.qq.v1"
         static let localFavorites = "beans.fav.local.v1"

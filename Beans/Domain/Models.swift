@@ -49,17 +49,6 @@ enum BeansAudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// 从高到低的降级链。
-    var fallbackChain: [BeansAudioQuality] {
-        switch self {
-        case .standard: return [.standard]
-        case .higher: return [.higher, .standard]
-        case .exhigh: return [.exhigh, .standard]
-        case .lossless: return [.lossless, .exhigh, .standard]
-        case .hires: return [.hires, .lossless, .exhigh, .standard]
-        }
-    }
-
     /// 当前官方播放音质（默认 Hi-Res；不可用时由 QQ 接口自动降级）。
     static var current: BeansAudioQuality {
         let raw = UserDefaults.standard.string(forKey: AppSettings.Key.audioQuality) ?? Self.hires.rawValue
@@ -290,12 +279,30 @@ struct Playlist: Identifiable, Hashable, Codable {
     var coverURL: URL?
     let trackCount: Int
     let creatorName: String
-    let specialType: Int
     let source: SongSource
     /// QQ 音乐自建歌单目录 ID（dirid，如 1/2/201；删除歌单与增删歌曲接口必需）
     let qqDirID: Int?
     /// QQ 音乐歌单归属类型（自建 / 收藏 / 我喜欢 / 外部发现）
     let qqKind: QQPlaylistKind
+
+    /// 是否为 QQ 音乐「我的喜欢」歌单（统一判断入口，避免散落硬编码）。
+    var isQQLikedPlaylist: Bool {
+        id == QQMusicAPI.qqLikedPlaylistID || qqKind == .liked
+    }
+
+    /// 构建默认「我的喜欢」歌单占位模型。
+    static func defaultQQLiked(trackCount: Int, creatorName: String = "") -> Playlist {
+        Playlist(
+            id: QQMusicAPI.qqLikedPlaylistID,
+            name: "我的喜欢",
+            coverURL: QQMusicAPI.qqLikedCoverURL,
+            trackCount: trackCount,
+            creatorName: creatorName,
+            source: .qq,
+            qqDirID: 201,
+            qqKind: .liked
+        )
+    }
 
     init(
         id: Int,
@@ -312,14 +319,13 @@ struct Playlist: Identifiable, Hashable, Codable {
         self.coverURL = coverURL
         self.trackCount = trackCount
         self.creatorName = creatorName
-        self.specialType = 0
         self.source = source
         self.qqDirID = qqDirID
         self.qqKind = qqKind
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, coverURL, trackCount, creatorName, specialType, source, qqDirID, qqKind
+        case id, name, coverURL, trackCount, creatorName, source, qqDirID, qqKind
     }
 
     init(from decoder: Decoder) throws {
@@ -330,12 +336,11 @@ struct Playlist: Identifiable, Hashable, Codable {
             ?? (try? c.decodeIfPresent(String.self, forKey: .coverURL)).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         trackCount = (try? c.decodeIfPresent(Int.self, forKey: .trackCount)) ?? 0
         creatorName = (try? c.decodeIfPresent(String.self, forKey: .creatorName)) ?? ""
-        specialType = (try? c.decodeIfPresent(Int.self, forKey: .specialType)) ?? 0
         source = (try? c.decodeIfPresent(SongSource.self, forKey: .source)) ?? .qq
         qqDirID = try? c.decodeIfPresent(Int.self, forKey: .qqDirID)
         if let savedKind = try? c.decodeIfPresent(QQPlaylistKind.self, forKey: .qqKind) {
             qqKind = savedKind
-        } else if id == -201 {
+        } else if id == QQMusicAPI.qqLikedPlaylistID {
             qqKind = .liked
         } else {
             qqKind = .discover

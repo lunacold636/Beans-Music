@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct SleepTimerSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @ObservedObject private var timerState: SleepTimerState
     @Environment(\.dismiss) private var dismiss
@@ -22,7 +21,6 @@ struct SleepTimerSheet: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             List {
                 if timerState.remaining > 0 {

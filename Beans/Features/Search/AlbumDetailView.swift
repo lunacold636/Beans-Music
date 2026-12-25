@@ -15,7 +15,6 @@ private struct AlbumSongsListView: View, Equatable {
     let isSearchBarVisible: Bool
     let rows: [AlbumSongRow]
     let displayedSongs: [Song]
-    let accentToken: String
     let listRevision: Int
     let onPlayAt: (Int) -> Void
 
@@ -24,7 +23,6 @@ private struct AlbumSongsListView: View, Equatable {
             && lhs.totalTrackCount == rhs.totalTrackCount
             && lhs.trimmedSearchText == rhs.trimmedSearchText
             && lhs.isSearchBarVisible == rhs.isSearchBarVisible
-            && lhs.accentToken == rhs.accentToken
             && lhs.album.id == rhs.album.id
             && lhs.album.name == rhs.album.name
             && lhs.album.coverURL == rhs.album.coverURL
@@ -74,7 +72,6 @@ private struct AlbumSongsListView: View, Equatable {
 struct AlbumDetailView: View {
     let album: Album
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @State private var tracks: [Song] = []
     @State private var displayedSongs: [Song] = []
@@ -85,10 +82,6 @@ struct AlbumDetailView: View {
     @State private var searchText = ""
     @State private var isSearchExpanded = false
     @State private var activeContextSheet: SongContextSheet?
-
-    private var accentToken: String {
-        "\(theme.accent.rawValue)#\(theme.customAccentHex ?? "")"
-    }
 
     var body: some View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,7 +100,6 @@ struct AlbumDetailView: View {
                         isSearchBarVisible: isSearchExpanded || !trimmed.isEmpty,
                         rows: displayedRows,
                         displayedSongs: displayedSongs,
-                        accentToken: accentToken,
                         listRevision: listRevision,
                         onPlayAt: { index in
                             player.play(songs: displayedSongs, startAt: index)

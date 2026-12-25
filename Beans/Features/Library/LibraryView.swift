@@ -6,7 +6,6 @@ private enum LibraryRoute: Hashable {
 }
 
 struct LibraryView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var player: PlayerManager
     @EnvironmentObject private var favorites: FavoritesStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
@@ -88,7 +87,6 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack(path: $navigationPath) {
             ZStack {
                 GlassBackdrop()
@@ -143,35 +141,28 @@ struct LibraryView: View {
                     HistoryView()
                         .environmentObject(player)
                         .environmentObject(player.highlightState)
-                        .environmentObject(theme)
                 case .sectionSort:
                     SectionOrderSheet(
                         title: "音乐库板块排序",
                         sections: SectionOrderStore.libraryDefaults,
                         order: $libraryOrder
                     )
-                    .environmentObject(theme)
                     .onDisappear { SectionOrderStore.save(SectionOrderStore.libraryKey, libraryOrder) }
                 case .syncedPlaylistSort:
                     SyncedPlaylistOrderSheet(
                         title: "QQ 音乐歌单排序",
                         playlists: syncedPlaylistBinding
                     )
-                    .environmentObject(theme)
                 case .settings:
                     SettingsView()
-                        .environmentObject(theme)
                 case .songContext(let context):
                     switch context {
                     case .info(let song):
                         SongInfoSheet(song: song)
-                            .environmentObject(theme)
                     case .addToPlaylist(let song):
                         AddToPlaylistSheet(song: song)
-                            .environmentObject(theme)
                     case .addToPlaylistBatch(let songs, let onComplete):
                         AddToPlaylistSheet(songs: songs, onComplete: onComplete)
-                            .environmentObject(theme)
                     }
                 }
             }
@@ -210,12 +201,10 @@ struct LibraryView: View {
             PlaylistView(playlist: playlist)
                 .environmentObject(player)
                 .environmentObject(player.highlightState)
-                .environmentObject(theme)
         case .localSongs:
             LocalSongsView()
                 .environmentObject(player)
                 .environmentObject(player.highlightState)
-                .environmentObject(theme)
         }
     }
 
@@ -361,7 +350,8 @@ struct LibraryView: View {
                 EmptyStateView(icon: "music.note.list", text: "暂无歌单，下拉刷新试试")
             } else {
                 VStack(spacing: 0) {
-                    ForEach(orderedQQPlaylists) { playlist in
+                    let playlists = orderedQQPlaylists
+                    ForEach(Array(playlists.enumerated()), id: \.element.id) { idx, playlist in
                         Button {
                             openRoute(LibraryRoute.playlist(playlist))
                         } label: {
@@ -405,7 +395,9 @@ struct LibraryView: View {
                                 }
                             }
                         }
-                        Divider().overlay(Color.beansComment.opacity(0.12))
+                        if idx < playlists.count - 1 {
+                            Divider().overlay(Color.beansComment.opacity(0.12))
+                        }
                     }
                 }
                 .padding(.vertical, 6)

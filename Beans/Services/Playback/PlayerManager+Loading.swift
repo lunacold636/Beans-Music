@@ -6,7 +6,6 @@ extension PlayerManager {
     // MARK: - 播放
 
     func restartCurrent() {
-        guard ensurePlaybackAllowed() else { return }
         clearExpiredSleepTimerIfIdle()
         guard let player,
               let item = player.currentItem,
@@ -50,7 +49,6 @@ extension PlayerManager {
     }
 
     func loadCurrent(resumeAt: Double? = nil) {
-        guard ensurePlaybackAllowed() else { return }
         guard let song = currentSong else { return }
         clearExpiredSleepTimerIfIdle()
         cancelPendingPlaybackWorkItems()
@@ -296,7 +294,7 @@ extension PlayerManager {
         qqOfficialBR: String? = nil,
         attemptedQQOfficialBRs: [String] = []
     ) {
-        guard ensurePlaybackAllowed(), wantsToPlay, let loadedSong = currentSong else { return }
+        guard wantsToPlay, let loadedSong = currentSong else { return }
         activeQQOfficialBR = qqOfficialBR
         if !url.isFileURL, let host = url.host?.lowercased() {
             attemptedQQCDNHostsForCurrentAttempt.insert(host)
@@ -678,9 +676,6 @@ extension PlayerManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: workItem)
     }
 
-    func ensurePlaybackAllowed() -> Bool {
-        return true
-    }
 
     func isQQAudioHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased(), !host.isEmpty else { return false }

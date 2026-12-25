@@ -2,7 +2,6 @@ import SwiftUI
 
 struct HistoryView: View {
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
     @State private var activeContextSheet: SongContextSheet?
     @State private var confirmClearHistory = false
 

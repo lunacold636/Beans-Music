@@ -15,7 +15,6 @@ private struct LocalSongsListView: View, Equatable {
     let displayedSongs: [Song]
     let currentSongKey: String?
     let isExporting: Bool
-    let accentToken: String
     let listRevision: Int
     let onPlayAt: (Int) -> Void
     let onDelete: (DownloadedSong) -> Void
@@ -31,7 +30,6 @@ private struct LocalSongsListView: View, Equatable {
             && lhs.isSearchBarVisible == rhs.isSearchBarVisible
             && lhs.currentSongKey == rhs.currentSongKey
             && lhs.isExporting == rhs.isExporting
-            && lhs.accentToken == rhs.accentToken
     }
 
     var body: some View {
@@ -183,7 +181,6 @@ private struct LocalSongsListView: View, Equatable {
 /// 「本地歌曲」页面：整合持久化已下载歌曲（断网可播、可导出到系统文件）与本机歌单。
 struct LocalSongsView: View {
     @EnvironmentObject private var player: PlayerManager
-    @EnvironmentObject private var theme: ThemeStore
     @ObservedObject private var downloads = DownloadedSongsStore.shared
 
     @State private var searchText = ""
@@ -197,17 +194,12 @@ struct LocalSongsView: View {
     @State private var showClearAllConfirm = false
     @State private var activeContextSheet: SongContextSheet?
 
-    private var accentToken: String {
-        "\(theme.accent.rawValue)#\(theme.customAccentHex ?? "")"
-    }
-
     private var currentItemInDownloads: DownloadedSong? {
         guard let current = player.currentSong else { return nil }
         return downloads.items.first(where: { $0.song.matches(current) })
     }
 
     var body: some View {
-        let _ = theme.accent
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let showsLocateButton = !isSearchExpanded && currentItemInDownloads != nil
         ScrollViewReader { scrollProxy in
@@ -222,7 +214,6 @@ struct LocalSongsView: View {
                     displayedSongs: displayedSongs,
                     currentSongKey: player.currentSong?.identityKey,
                     isExporting: isExporting,
-                    accentToken: accentToken,
                     listRevision: listRevision,
                     onPlayAt: { index in
                         player.play(songs: displayedSongs, startAt: index)

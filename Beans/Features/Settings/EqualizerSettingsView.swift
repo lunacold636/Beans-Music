@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct EqualizerSettingsView: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var equalizer = BeansEqualizer.shared
     @State private var newPresetName = ""

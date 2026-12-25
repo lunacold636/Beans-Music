@@ -16,7 +16,6 @@ func beansRelativeTime(_ date: Date) -> String {
 }
 
 struct CommentsSheet: View {
-    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
     let song: Song
 
@@ -33,7 +32,6 @@ struct CommentsSheet: View {
     private let pageSize = 25
 
     var body: some View {
-        let _ = theme.accent
         NavigationStack {
             ZStack {
                 GlassBackdrop()
@@ -171,11 +169,9 @@ struct CommentsSheet: View {
 }
 
 struct CommentRow: View {
-    @EnvironmentObject private var theme: ThemeStore
     let comment: SongComment
 
     var body: some View {
-        let _ = theme.accent
         HStack(alignment: .top, spacing: 12) {
             Group {
                 if let url = comment.avatarURL {
