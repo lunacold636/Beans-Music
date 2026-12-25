@@ -1,6 +1,6 @@
 import AVFoundation
+import Combine
 import MediaPlayer
-import SwiftUI
 import UIKit
 
 final class PlayerManager: NSObject, ObservableObject {

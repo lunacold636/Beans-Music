@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import SwiftUI
 
 enum PlayMode: String, CaseIterable, Identifiable {
     case sequential

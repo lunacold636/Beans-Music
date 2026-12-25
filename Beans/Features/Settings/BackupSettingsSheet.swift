@@ -63,7 +63,7 @@ struct BackupSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(AppCopy.Action.done) { dismiss() }
                 }
             }
             .beansToastOverlay()
@@ -72,7 +72,7 @@ struct BackupSettingsSheet: View {
             isPresented: $showExportBackup,
             document: backupDoc,
             contentType: .json,
-            defaultFilename: "Beans设置备份-\(Self.backupDateString())"
+            defaultFilename: BackupService.defaultFilename()
         ) { result in
             switch result {
             case .success:
@@ -110,7 +110,7 @@ struct BackupSettingsSheet: View {
                 pendingRestore = nil
                 applyRestore(snapshot)
             }
-            Button("取消", role: .cancel) {
+            Button(AppCopy.Action.cancel, role: .cancel) {
                 pendingRestore = nil
             }
         } message: {
@@ -119,14 +119,7 @@ struct BackupSettingsSheet: View {
     }
 
     private var pendingRestoreContainsCredentials: Bool {
-        guard let pendingRestore else { return false }
-        if let rawCookies = pendingRestore["beans.qqmusic.cookie.v1"] as? [String: Any], !rawCookies.isEmpty {
-            return true
-        }
-        if pendingRestore["beans.qqmusic.refresh.v1"] != nil {
-            return true
-        }
-        return false
+        BackupService.containsCredentials(pendingRestore)
     }
 
     private var restoreConfirmTitle: String {
@@ -158,233 +151,58 @@ struct BackupSettingsSheet: View {
         .buttonStyle(GlassPressButtonStyle(scale: 0.95))
     }
 
-    private static let maxPerKeyDataBytes = 2 * 1024 * 1024
-    private static let maxTotalDecodedBytes = 10 * 1024 * 1024
-
-    private static let isoFormatter: ISO8601DateFormatter = ISO8601DateFormatter()
-    private static let backupDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
-
-    /// 显式白名单：仅允许备份/恢复非凭据、非隐私、非缓存的应用设置键。
-    private static let safeBackupKeys: Set<String> = [
-        AppSettings.Key.audioQuality,
-        AppSettings.Key.downloadAudioQuality,
-        AppSettings.Key.autoResumeLast,
-        AppSettings.Key.autoSkipOnFailure,
-        AppSettings.Key.mixesWithOthers,
-        AppSettings.Key.hapticsEnabled,
-        AppSettings.Key.showSongVIPBadge,
-        AppSettings.Key.tabLabelsVisible,
-        AppSettings.Key.lyricTranslation,
-        AppSettings.Key.lyricOffset,
-        AppSettings.Key.librarySectionOrder,
-        AppSettings.Key.syncedPlaylistOrder,
-        AppSettings.Key.playMode,
-        AppSettings.Key.lastLyricsPage,
-        AppSettings.Key.audioCacheMaxSizeMB,
-        AppSettings.Key.audioCacheWifiOnly,
-        AppSettings.Key.equalizerEnabled,
-        AppSettings.Key.equalizerBandGains,
-        AppSettings.Key.equalizerPreset,
-        AppSettings.Key.equalizerCustomPresetName,
-        AppSettings.Key.equalizerCustomPresets,
-        AppSettings.Key.equalizerPreampGain,
-    ]
-
-    /// 导出：收集白名单内本 App 设置，按需附带登录凭证（写入独立字段），交给系统原生导出面板
     private func exportBackup(includeAccounts: Bool) {
-        let defaults = UserDefaults.standard
-        var payload: [String: Any] = [:]
-        for key in Self.safeBackupKeys {
-            guard let value = defaults.object(forKey: key) else { continue }
-            if let data = value as? Data, data.count > Self.maxPerKeyDataBytes { continue }
-            let safe = backupJSONSafe(value)
-            guard JSONSerialization.isValidJSONObject([key: safe]) else { continue }
-            payload[key] = safe
-        }
-        if includeAccounts {
-            let cookies = QQMusicAuth.shared.backupCookiesSnapshot
-            if !cookies.isEmpty {
-                payload["beans.qqmusic.cookie.v1"] = cookies
-            }
-            if !QQMusicAuth.shared.nickname.isEmpty {
-                payload["beans.qqmusic.nickname.v1"] = QQMusicAuth.shared.nickname
-            }
-            if let meta = QQMusicAuth.shared.loadRefreshMetaFromKeychain(),
-               let metaData = try? JSONEncoder().encode(meta),
-               let metaObj = try? JSONSerialization.jsonObject(with: metaData) {
-                payload["beans.qqmusic.refresh.v1"] = metaObj
-            }
-        }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        payload["beans.backup.meta"] = [
-            "app": "Beans Music",
-            "created": Self.isoFormatter.string(from: Date()),
-            "version": version,
-            "includedAccounts": includeAccounts,
-            "excluded": [
-                includeAccounts ? nil : "account",
-                "search history",
-                "logs",
-            ].compactMap { $0 }.joined(separator: ", "),
-        ] as [String: Any]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else {
+        guard let result = BackupService.makeBackupData(includeAccounts: includeAccounts) else {
             backupMessage = "备份生成失败：存在无法序列化的设置项"
             ToastCenter.shared.show("备份生成失败")
             return
         }
-        backupDoc = BackupDocument(data: data)
+        backupDoc = BackupDocument(data: result.data)
         backupMessage = nil
-        BeansLogger.shared.log("导出配置备份（\(payload.count) 项，账号=\(includeAccounts ? "包含" : "排除")）", level: .info)
         showExportBackup = true
     }
 
-    private static func backupDateString() -> String {
-        backupDateFormatter.string(from: Date())
-    }
-
-    /// 读取用户选择的备份文件并解析（后台线程读取 + 15MB 大小限制 + 常规文件校验 + 清理临时副本），弹确认后恢复
     private func handleBackupImport(_ url: URL) {
-        let maxBackupBytes = 15 * 1024 * 1024
-        Task.detached(priority: .userInitiated) {
-            defer { try? FileManager.default.removeItem(at: url) }
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true,
-                  let fileSize = values.fileSize,
-                  fileSize > 0,
-                  fileSize <= maxBackupBytes else {
-                await MainActor.run {
-                    backupMessage = "导入失败：备份文件过大或不可读取"
-                    ToastCenter.shared.show("备份文件过大或不可读取")
-                }
-                return
-            }
-            guard let data = try? Data(contentsOf: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                await MainActor.run {
-                    backupMessage = "导入失败：备份文件解析失败"
-                    ToastCenter.shared.show("备份文件解析失败")
-                }
-                return
-            }
+        Task {
+            let result = await BackupService.readBackupJSON(at: url)
             await MainActor.run {
-                pendingRestore = json
-                showRestoreConfirm = true
+                switch result {
+                case .success(let json):
+                    pendingRestore = json
+                    showRestoreConfirm = true
+                case .failure(let error):
+                    let message = error.localizedDescription
+                    backupMessage = "导入失败：\(message)"
+                    ToastCenter.shared.show(message)
+                }
             }
         }
     }
 
-    /// 恢复：仅把白名单内的本 App 设置写回 UserDefaults；
-    /// 登录凭据绝不落盘到明文 UserDefaults，仅在通过有效性校验后经由 QQMusicAuth 写入 Keychain。
     private func applyRestore(_ json: [String: Any]?) {
         defer { pendingRestore = nil }
         guard let json else { return }
-        let defaults = UserDefaults.standard
-        var count = 0
-        var totalDecodedBytes = 0
-        for (key, value) in json {
-            guard Self.safeBackupKeys.contains(key) else { continue }
-            guard let restored = backupPlistSafe(value, totalDecodedBytes: &totalDecodedBytes) else { continue }
-            defaults.set(restored, forKey: key)
-            count += 1
-        }
-        defaults.removeObject(forKey: "beans.qqmusic.cookie.v1")
-        defaults.removeObject(forKey: "beans.qqmusic.refresh.v1")
-        BeansEqualizer.shared.reloadFromDefaults()
-        PlayerManager.active?.reloadPreferencesFromDefaults()
-        AudioCacheManager.shared.enforceLimit()
-        NotificationCenter.default.post(name: .beansLibrarySectionOrderDidUpdate, object: nil)
-        var credentialRejected = false
-        if let rawCookies = json["beans.qqmusic.cookie.v1"] as? [String: Any] {
-            let cookies = rawCookies.reduce(into: [String: String]()) { result, pair in
-                if let val = pair.value as? String, !val.isEmpty {
-                    result[pair.key] = val
-                }
-            }
-            if QQMusicAuth.shared.hasValidLogin(cookies) {
-                var restoredMeta: QQMusicAuth.RefreshCredentialMeta?
-                if let rawMeta = json["beans.qqmusic.refresh.v1"],
-                   JSONSerialization.isValidJSONObject(rawMeta),
-                   let metaData = try? JSONSerialization.data(withJSONObject: rawMeta) {
-                    restoredMeta = try? JSONDecoder().decode(QQMusicAuth.RefreshCredentialMeta.self, from: metaData)
-                }
-                let nick = json["beans.qqmusic.nickname.v1"] as? String
-                QQMusicAuth.shared.importCookies(cookies, nickname: nick, refreshMeta: restoredMeta)
-                count += 1
-            } else if !cookies.isEmpty {
-                credentialRejected = true
-            }
-        }
-        BeansLogger.shared.log("恢复配置备份：\(count) 项设置", level: .info)
+        let summary = BackupService.restore(from: json)
+        let count = summary.restoredCount
         if count > 0 {
             BeansHaptics.success()
-            if credentialRejected {
+            if summary.credentialRejected {
                 backupMessage = "已恢复 \(count) 项设置；备份中的账号凭证无效，已跳过导入"
                 ToastCenter.shared.show("已恢复 \(count) 项设置（凭证无效已跳过）")
             } else {
                 backupMessage = "已恢复 \(count) 项设置，部分设置需重启应用后完全生效"
                 ToastCenter.shared.show("已恢复 \(count) 项设置")
             }
-        } else if credentialRejected {
+        } else if summary.credentialRejected {
             backupMessage = "备份中的账号凭证无效，未恢复任何设置"
             ToastCenter.shared.show("备份中的账号凭证无效")
         } else {
             backupMessage = "备份中未找到可恢复的设置"
         }
     }
-
-    private func backupJSONSafe(_ value: Any) -> Any {
-        if let data = value as? Data {
-            return ["__beansData__": data.base64EncodedString()]
-        }
-        if let date = value as? Date { return date.timeIntervalSince1970 }
-        if let dict = value as? [String: Any] { return dict.mapValues { backupJSONSafe($0) } }
-        if let array = value as? [Any] { return array.map { backupJSONSafe($0) } }
-        if let dict = value as? [String: String] { return dict }
-        if let array = value as? [String] { return array }
-        return value
-    }
-
-    private func backupPlistSafe(_ value: Any, totalDecodedBytes: inout Int) -> Any? {
-        if let dict = value as? [String: Any], dict.count == 1,
-           let b64 = dict["__beansData__"] as? String {
-            // 先按 base64 长度预估上限，避免先分配超大缓冲再丢弃
-            let maxEncodedLength = ((Self.maxPerKeyDataBytes + 2) / 3) * 4 + 4
-            guard b64.utf8.count <= maxEncodedLength,
-                  let data = Data(base64Encoded: b64),
-                  data.count <= Self.maxPerKeyDataBytes,
-                  totalDecodedBytes + data.count <= Self.maxTotalDecodedBytes else {
-                return nil
-            }
-            totalDecodedBytes += data.count
-            return data
-        }
-        if value is String || value is NSNumber { return value }
-        if let array = value as? [Any] {
-            var mapped: [Any] = []
-            mapped.reserveCapacity(array.count)
-            for item in array {
-                guard let mv = backupPlistSafe(item, totalDecodedBytes: &totalDecodedBytes) else { return nil }
-                mapped.append(mv)
-            }
-            return mapped
-        }
-        if let dict = value as? [String: Any] {
-            var result: [String: Any] = [:]
-            for (k, v) in dict {
-                guard let mv = backupPlistSafe(v, totalDecodedBytes: &totalDecodedBytes) else { return nil }
-                result[k] = mv
-            }
-            return result
-        }
-        return nil
-    }
 }
 
-// MARK: - 配置备份文档（SwiftUI 原生 fileExporter 导出，稳定可靠）
+// MARK: - 配置备份文档（SwiftUI 原生 fileExporter 导出）
 
 struct BackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
@@ -400,7 +218,8 @@ struct BackupDocument: FileDocument {
         FileWrapper(regularFileWithContents: data)
     }
 }
-// MARK: - 配置备份文件选择器（UIDocumentPicker 封装：比 SwiftUI fileImporter 稳定，所有文件可选）
+
+// MARK: - 配置备份文件选择器（UIDocumentPicker 封装）
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
     let onPick: (URL) -> Void

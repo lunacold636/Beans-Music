@@ -1,6 +1,16 @@
 import SwiftUI
 import UIKit
 
+private extension BeansLogLevel {
+    var tint: Color {
+        switch self {
+        case .debug: return .secondary
+        case .info: return .blue
+        case .warn: return .orange
+        case .error: return .red
+        }
+    }
+}
 
 /// 日志查看器：展示内存日志（可按级别筛选）或导入的日志文件原文
 struct LogViewerSheet: View {

@@ -131,14 +131,7 @@ struct SearchView: View {
                     .environmentObject(player)
                     .environmentObject(player.highlightState)
             case .songContext(let context):
-                switch context {
-                case .info(let song):
-                    SongInfoSheet(song: song)
-                case .addToPlaylist(let song):
-                    AddToPlaylistSheet(song: song)
-                case .addToPlaylistBatch(let songs, let onComplete):
-                    AddToPlaylistSheet(songs: songs, onComplete: onComplete)
-                }
+                SongContextSheetContent(sheet: context)
             }
         }
     }

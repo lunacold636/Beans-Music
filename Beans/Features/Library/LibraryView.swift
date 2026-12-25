@@ -148,14 +148,7 @@ struct LibraryView: View {
                 case .settings:
                     SettingsView()
                 case .songContext(let context):
-                    switch context {
-                    case .info(let song):
-                        SongInfoSheet(song: song)
-                    case .addToPlaylist(let song):
-                        AddToPlaylistSheet(song: song)
-                    case .addToPlaylistBatch(let songs, let onComplete):
-                        AddToPlaylistSheet(songs: songs, onComplete: onComplete)
-                    }
+                    SongContextSheetContent(sheet: context)
                 }
             }
             .alert("新建 QQ 云端歌单", isPresented: $showCreatePlaylist) {

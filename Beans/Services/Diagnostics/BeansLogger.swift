@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import SwiftUI
 
 // MARK: - 日志级别
 
@@ -8,15 +8,6 @@ enum BeansLogLevel: String, CaseIterable {
     case info = "INFO"
     case warn = "WARN"
     case error = "ERROR"
-
-    var tint: Color {
-        switch self {
-        case .debug: return .secondary
-        case .info: return .blue
-        case .warn: return .orange
-        case .error: return .red
-        }
-    }
 }
 
 // MARK: - 单条日志
