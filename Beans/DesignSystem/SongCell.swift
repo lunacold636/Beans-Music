@@ -23,7 +23,12 @@ struct SongCell: View {
     var glassRow = false
     /// 需要整体玻璃容器时，单行保持纯净背景
     var suppressNativeCleanRowGlass = false
-    var onEnterMultiSelect: (() -> Void)? = nil
+    var showViewArtist = true
+    var showViewAlbum = true
+    var showFavoriteButton = false
+    var isLiked = false
+    var isFavoriteInFlight = false
+    var onToggleFavorite: (() -> Void)? = nil
     var playbackContext: [Song] = []
     var playbackIndex: Int?
     var onTap: (() -> Void)?
@@ -33,66 +38,65 @@ struct SongCell: View {
     }
 
     private var rowContent: some View {
-        HStack(spacing: 12) {
-            if showCover {
-                CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(song.name)
-                        .font(BeansFont.appFont(15, isCurrent ? .semibold : .regular))
-                        .foregroundStyle(isCurrent ? Color.beansAmber : Color.beansLabel)
+        HStack(spacing: 2) {
+            HStack(spacing: 12) {
+                if showCover {
+                    CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(song.name)
+                            .font(BeansFont.appFont(15, isCurrent ? .semibold : .regular))
+                            .foregroundStyle(isCurrent ? Color.beansAmber : Color.beansLabel)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        if showSongVIPBadge, song.isVIP {
+                            VIPBadgeView(text: "VIP")
+                        }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    Text(song.artists.isEmpty ? song.album : song.artists)
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    if showSongVIPBadge, song.isVIP {
-                        VIPBadgeView(text: "VIP")
-                    }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Text(song.artists.isEmpty ? song.album : song.artists)
-                    .font(BeansFont.appFont(12))
-                    .foregroundStyle(Color.beansComment)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if isCurrent && highlight.isPlaying {
+                    NowPlayingIndicator()
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 0)
-            if isCurrent && highlight.isPlaying {
-                NowPlayingIndicator()
-            } else {
-                Text(song.formattedDuration)
-                    .font(BeansFont.appFont(12, .regular, .monospaced))
-                    .foregroundStyle(Color.beansComment)
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(.isButton)
+            .onTapGesture {
+                onTap?()
             }
+
+            if showFavoriteButton {
+                SongFavoriteButton(
+                    isLiked: isLiked,
+                    isInFlight: isFavoriteInFlight
+                ) {
+                    onToggleFavorite?()
+                }
+            }
+
+            SongMoreMenuButton(
+                song: song,
+                showViewArtist: showViewArtist,
+                showViewAlbum: showViewAlbum,
+                onAddToPlaylist: { presentContextSheet(.addToPlaylist(song)) },
+                onViewArtist: { presentContextSheet(.viewArtist(song)) },
+                onViewAlbum: { presentContextSheet(.viewAlbum(song)) },
+                onShowInfo: { presentContextSheet(.info(song)) }
+            )
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(.isButton)
-        .onTapGesture {
-            onTap?()
-        }
-        .contextMenu {
-            SongContextMenuContent(
-                song: song,
-                showPlayNow: !isCurrent,
-                onPlayNow: {
-                    guard let player = PlayerManager.active else { return }
-                    if let playbackIndex, !playbackContext.isEmpty {
-                        player.play(songs: playbackContext, startAt: playbackIndex)
-                    } else if let index = player.queue.firstIndex(where: { $0.matches(song) }) {
-                        player.playQueueIndex(index)
-                    } else {
-                        player.play(songs: [song], startAt: 0)
-                    }
-                },
-                onAddToPlaylist: { presentContextSheet(.addToPlaylist(song)) },
-                onShowInfo: { presentContextSheet(.info(song)) },
-                onEnterMultiSelect: onEnterMultiSelect
-            )
-        }
     }
 
     var body: some View {

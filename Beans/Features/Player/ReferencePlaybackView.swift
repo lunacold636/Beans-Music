@@ -19,6 +19,7 @@ struct ReferencePlaybackView: View {
     let onDeleteDownloaded: (DownloadedSong) -> Void
     let onAddToPlaylist: () -> Void
     let onCopyTitleAndArtist: () -> Void
+    let onSongInfo: () -> Void
     let onViewArtist: () -> Void
     let onViewAlbum: () -> Void
     let onPlayerSettings: () -> Void
@@ -137,16 +138,14 @@ struct ReferencePlaybackView: View {
     private var moreActionsMenu: some View {
         Menu {
             if song != nil {
+                // 组 1：歌曲操作
                 Button {
                     onAddToPlaylist()
                 } label: {
                     Label(AppCopy.Action.addToPlaylist, systemImage: "text.badge.plus")
                 }
-                Button {
-                    onCopyTitleAndArtist()
-                } label: {
-                    Label("复制歌名 - 歌手", systemImage: "doc.on.doc")
-                }
+                Divider()
+                // 组 2：查看与信息
                 Button {
                     onViewArtist()
                 } label: {
@@ -157,17 +156,28 @@ struct ReferencePlaybackView: View {
                 } label: {
                     Label("查看专辑", systemImage: "opticaldisc")
                 }
+                Button {
+                    onSongInfo()
+                } label: {
+                    Label("歌曲信息", systemImage: "info.circle")
+                }
+                Button {
+                    onCopyTitleAndArtist()
+                } label: {
+                    Label("复制歌名 - 歌手", systemImage: "doc.on.doc")
+                }
                 Divider()
+            }
+            // 组 3：播放页专属
+            Button {
+                onSleepTimer()
+            } label: {
+                Label("定时关闭", systemImage: "moon.zzz")
             }
             Button {
                 onPlayerSettings()
             } label: {
                 Label("播放器设置", systemImage: "slider.horizontal.3")
-            }
-            Button {
-                onSleepTimer()
-            } label: {
-                Label("定时关闭", systemImage: "moon.zzz")
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -176,6 +186,7 @@ struct ReferencePlaybackView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("更多操作")
     }
 

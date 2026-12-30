@@ -49,12 +49,20 @@ private struct PagedSearchState<Item> {
 
 struct SearchView: View {
     @EnvironmentObject private var player: PlayerManager
+    @ObservedObject private var favorites = FavoritesStore.shared
 
+    let initialKeyword: String
     private let pageSize = 30
 
-    @State private var keyword = ""
+    @State private var keyword: String
     @State private var activeQuery = ""
+    @State private var didRunInitialSearch = false
     @State private var resultType: SearchResultType = .song
+
+    init(initialKeyword: String = "") {
+        self.initialKeyword = initialKeyword
+        _keyword = State(initialValue: initialKeyword)
+    }
 
     @State private var songsState = PagedSearchState<Song>()
     @State private var artistsState = PagedSearchState<Artist>()
@@ -89,13 +97,9 @@ struct SearchView: View {
         ZStack(alignment: .top) {
             GlassBackdrop()
             VStack(spacing: 0) {
-                headerTitle
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-
                 searchField
                     .padding(.horizontal, 20)
+                    .padding(.top, 8)
                     .padding(.bottom, 10)
 
                 contentArea
@@ -134,7 +138,19 @@ struct SearchView: View {
                 Task { await startSearch(trimmed) }
             }
         }
+        .navigationTitle("搜索")
+        .navigationBarTitleDisplayMode(.inline)
         .beansHideSystemTabBar()
+        .task {
+            guard !didRunInitialSearch else { return }
+            didRunInitialSearch = true
+            let trimmed = initialKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            suppressNextDebounce = true
+            debounceTask?.cancel()
+            historyStore.record(trimmed)
+            await startSearch(trimmed)
+        }
         .onDisappear {
             debounceTask?.cancel()
             searchTask?.cancel()
@@ -156,17 +172,6 @@ struct SearchView: View {
             case .songContext(let context):
                 SongContextSheetContent(sheet: context)
             }
-        }
-    }
-
-    // MARK: - 顶部标题
-
-    private var headerTitle: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text("搜索")
-                .font(BeansFont.appFont(32, .bold))
-                .foregroundStyle(Color.beansLabel)
-            Spacer(minLength: 0)
         }
     }
 
@@ -337,33 +342,21 @@ struct SearchView: View {
                 showsTopRefreshSpinner: true,
                 onLoadMore: { triggerLoadMore(for: .song) },
                 header: {
-                    HStack(spacing: 8) {
-                        Text("已加载 \(songsState.items.count) 首")
-                            .font(BeansFont.appFont(12))
-                            .foregroundStyle(Color.beansComment)
-                            .lineLimit(1)
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            BeansHaptics.tap()
-                            player.play(songs: songsState.items, startAt: 0)
-                        } label: {
-                            Label("播放全部", systemImage: "play.fill")
-                                .font(BeansFont.appFont(12, .semibold))
-                                .foregroundStyle(Color.beansAmber)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background { BeansSurface(shape: Capsule()) }
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
+                    Text("已加载 \(songsState.items.count) 首")
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6)
                 },
                 row: { index, song in
                     SongCell(
                         song: song,
                         suppressNativeCleanRowGlass: true,
+                        showFavoriteButton: true,
+                        isLiked: favorites.isLiked(song),
+                        isFavoriteInFlight: favorites.isInFlight(song),
+                        onToggleFavorite: { SongContextMenuContent.toggleFavorite(song) },
                         playbackContext: songsState.items,
                         playbackIndex: index
                     ) {

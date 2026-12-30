@@ -55,10 +55,13 @@ struct DownloadedSong: Identifiable, Codable, Hashable {
 final class DownloadedSongsStore: ObservableObject {
     static let shared = DownloadedSongsStore()
 
-    @Published private(set) var items: [DownloadedSong] = []
+    @Published private(set) var items: [DownloadedSong] = [] {
+        didSet { rebuildMatchIndex() }
+    }
 
+    private var itemsByMid: [String: DownloadedSong] = [:]
+    private var itemsByIdentityKey: [String: DownloadedSong] = [:]
     private let ioQueue = DispatchQueue(label: "Beans.DownloadedSongsStore.io", qos: .utility)
-    let exportQueue = DispatchQueue(label: "Beans.DownloadedSongsStore.export", qos: .userInitiated)
     private var storeGeneration: UInt64 = 0
     private var isIndexLoaded = false
     private var indexLoadContinuations: [CheckedContinuation<Void, Never>] = []
@@ -70,7 +73,6 @@ final class DownloadedSongsStore: ObservableObject {
     private let legacyIndexFileURL: URL
 
     private nonisolated static let allowedExtensions: Set<String> = ["flac", "mp3", "m4a", "aac", "ogg", "wav"]
-    nonisolated static let exportRetentionSeconds: TimeInterval = 3600
 
     var songs: [Song] {
         items.map(\.song)
@@ -162,12 +164,28 @@ final class DownloadedSongsStore: ObservableObject {
         fileURL(for: song) != nil
     }
 
+    private func rebuildMatchIndex() {
+        var byMid: [String: DownloadedSong] = [:]
+        var byKey: [String: DownloadedSong] = [:]
+        byMid.reserveCapacity(items.count)
+        byKey.reserveCapacity(items.count)
+        for item in items {
+            if let mid = item.song.qqMid, !mid.isEmpty, byMid[mid] == nil {
+                byMid[mid] = item
+            }
+            if byKey[item.song.identityKey] == nil {
+                byKey[item.song.identityKey] = item
+            }
+        }
+        itemsByMid = byMid
+        itemsByIdentityKey = byKey
+    }
+
     func match(_ song: Song) -> DownloadedSong? {
-        if let mid = song.qqMid, !mid.isEmpty,
-           let byMid = items.first(where: { $0.song.qqMid == mid }) {
+        if let mid = song.qqMid, !mid.isEmpty, let byMid = itemsByMid[mid] {
             return byMid
         }
-        return items.first(where: { $0.song.identityKey == song.identityKey })
+        return itemsByIdentityKey[song.identityKey]
     }
 
     /// 将临时下载完成的音频在后台串行队列中原子持久化到 `Documents/Downloads/` 并更新索引（不阻塞主线程，且与 delete/迁移串行避免竞态）。

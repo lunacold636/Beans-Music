@@ -84,62 +84,57 @@ struct QueueView: View {
     @ViewBuilder
     private func row(_ song: Song, index: Int) -> some View {
         let isCurrent = index == player.currentIndex
-        HStack(spacing: 12) {
-            CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.name)
-                    .font(BeansFont.appFont(15, isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.beansAmber : Color.beansLabel)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Text(song.artists)
-                    .font(BeansFont.appFont(12))
-                    .foregroundStyle(Color.beansComment)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 6) {
+            HStack(spacing: 12) {
+                CoverImage(url: song.coverURL, size: 42, cornerRadius: 9)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(song.name)
+                        .font(BeansFont.appFont(15, isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? Color.beansAmber : Color.beansLabel)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    Text(song.artists)
+                        .font(BeansFont.appFont(12))
+                        .foregroundStyle(Color.beansComment)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if isCurrent {
+                    if player.isPlaying {
+                        NowPlayingIndicator()
+                    } else {
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.beansAmber)
+                    }
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 0)
-            if isCurrent {
-                if player.isPlaying {
-                    NowPlayingIndicator()
-                } else {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.beansAmber)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if player.queue.indices.contains(index) {
+                    player.playQueueIndex(index)
                 }
-            } else {
-                Text(song.formattedDuration)
-                    .font(BeansFont.appFont(12, .regular, .monospaced))
-                    .foregroundStyle(Color.beansComment)
             }
-        }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .contentShape(Rectangle())
-        .background {
-                        BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .onTapGesture {
-            if player.queue.indices.contains(index) {
-                player.playQueueIndex(index)
-            }
-        }
-        .contextMenu {
-            SongContextMenuContent(
+
+            SongMoreMenuButton(
                 song: song,
-                showPlayNow: !isCurrent,
-                onPlayNow: {
-                    if player.queue.indices.contains(index) {
-                        player.playQueueIndex(index)
-                    }
-                },
                 onAddToPlaylist: { activeContextSheet = .addToPlaylist(song) },
+                onViewArtist: { activeContextSheet = .viewArtist(song) },
+                onViewAlbum: { activeContextSheet = .viewAlbum(song) },
                 onShowInfo: { activeContextSheet = .info(song) }
             )
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 5)
+        .background {
+            BeansGlass(shape: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 }

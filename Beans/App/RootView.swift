@@ -3,7 +3,6 @@ import UIKit
 
 enum RootTab: String, CaseIterable, Identifiable {
     case discover
-    case search
     case library
 
     var id: String { rawValue }
@@ -11,7 +10,6 @@ enum RootTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .discover: return "主页"
-        case .search: return "搜索"
         case .library: return "音乐库"
         }
     }
@@ -19,7 +17,6 @@ enum RootTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .discover: return "house.fill"
-        case .search: return "magnifyingglass"
         case .library: return "music.note.list"
         }
     }
@@ -28,11 +25,17 @@ struct RootView: View {
     @EnvironmentObject private var player: PlayerManager
 
     @State private var selection: RootTab = .discover
+    @State private var isLibraryPushed = false
     @State private var showPlayer = false
     @State private var isMultiSelectBarActive = false
     @Namespace private var nowPlayingTransition
     /// 底栏是否显示文字（关闭后只显示图标）
     @AppStorage(AppSettings.Key.tabLabelsVisible) private var tabLabelsVisible = true
+
+    private let tabBarHeight: CGFloat = 44
+    private let tabBarBottomTuck: CGFloat = 8
+    private var tabBarVisibleHeight: CGFloat { tabBarHeight - tabBarBottomTuck }
+    private var isTabBarHidden: Bool { selection == .library && isLibraryPushed }
 
     private var usesSystemPlayerDismissal: Bool {
         if #available(iOS 18.0, *) { return true }
@@ -44,10 +47,7 @@ struct RootView: View {
             DiscoverView()
                 .tabItem { Label(tabLabelsVisible ? "主页" : "", systemImage: "house.fill") }
                 .tag(RootTab.discover)
-            SearchView()
-                .tabItem { Label(tabLabelsVisible ? "搜索" : "", systemImage: "magnifyingglass") }
-                .tag(RootTab.search)
-            LibraryView()
+            LibraryView(isPushed: $isLibraryPushed)
                 .tabItem { Label(tabLabelsVisible ? "音乐库" : "", systemImage: "music.note.list") }
                 .tag(RootTab.library)
         }
@@ -89,7 +89,11 @@ struct RootView: View {
         .overlay(alignment: .bottom) {
             ToastView(
                 center: ToastCenter.shared,
-                bottomPadding: isMultiSelectBarActive ? 86 : (player.currentSong != nil ? 124 : 64)
+                bottomPadding: isMultiSelectBarActive
+                    ? 86
+                    : (player.currentSong != nil
+                        ? (isTabBarHidden ? 76 : 112)
+                        : (isTabBarHidden ? 24 : 56))
             )
         }
         .onAppear {
@@ -99,24 +103,14 @@ struct RootView: View {
     }
 
     private var dockedBottomArea: some View {
-        VStack(spacing: 0) {
-            if player.currentSong != nil {
-                MiniPlayerView(
-                    showPlayer: $showPlayer,
-                    presentation: .dock,
-                    transitionNamespace: nowPlayingTransition
-                )
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
+        ZStack(alignment: .bottom) {
             DockedBottomTabBar(
                 items: RootTab.allCases.map {
                     DockedBottomTabBar.Item(tab: $0, title: $0.title, icon: $0.icon)
                 },
                 selection: $selection,
-                labelsVisible: tabLabelsVisible
+                labelsVisible: tabLabelsVisible,
+                barHeight: tabBarHeight
             ) { tab in
                 guard selection != tab else { return }
                 BeansHaptics.select()
@@ -124,7 +118,25 @@ struct RootView: View {
                     selection = tab
                 }
             }
+            .padding(.bottom, -tabBarBottomTuck)
+            .offset(y: isTabBarHidden ? 96 : 0)
+            .opacity(isTabBarHidden ? 0 : 1)
+            .allowsHitTesting(!isTabBarHidden)
+            .accessibilityHidden(isTabBarHidden)
+
+            if player.currentSong != nil {
+                MiniPlayerView(
+                    showPlayer: $showPlayer,
+                    presentation: .dock,
+                    transitionNamespace: nowPlayingTransition
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, tabBarVisibleHeight + 4)
+                .offset(y: isTabBarHidden ? tabBarVisibleHeight : 0)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.easeOut(duration: 0.26), value: isTabBarHidden)
         .animation(.spring(response: 0.4, dampingFraction: 0.86), value: player.currentSong?.identityKey)
         .animation(.easeInOut(duration: 0.22), value: selection)
     }
@@ -249,11 +261,10 @@ private struct DockedBottomTabBar: View {
     let items: [Item]
     @Binding var selection: RootTab
     var labelsVisible: Bool
+    var barHeight: CGFloat = 44
     var onSelect: (RootTab) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-
-    private let barHeight: CGFloat = 49
 
     var body: some View {
         HStack(spacing: 0) {
@@ -279,6 +290,7 @@ private struct DockedBottomTabBar: View {
                 .buttonStyle(.plain)
             }
         }
+        .padding(.top, 8)
         .frame(maxWidth: .infinity)
         .frame(height: barHeight)
         .contentShape(Rectangle())

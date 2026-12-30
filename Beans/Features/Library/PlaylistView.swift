@@ -22,7 +22,6 @@ private struct PlaylistSongsListView: View, Equatable {
     let resolvedCoverURL: URL?
     let totalTrackCount: Int
     let trimmedSearchText: String
-    let isSearchBarVisible: Bool
     let isSelecting: Bool
     let selectedRowIDs: Set<String>
     let rows: [PlaylistSongRow]
@@ -32,24 +31,29 @@ private struct PlaylistSongsListView: View, Equatable {
     let canToggleCollect: Bool
     let isCollectedState: Bool
     let collectInFlight: Bool
+    let showFavoriteHeart: Bool
+    let favoritesRevision: UInt64
+    let favoriteInFlightKeys: Set<String>
+    let isSongLiked: (Song) -> Bool
     let onRefresh: () async -> Void
     let onPlayAt: (Int) -> Void
     let onRemoveSong: (Song, Int) -> Void
     let onToggleCollect: () -> Void
+    let onToggleFavorite: (Song) -> Void
     let onToggleSelect: (String) -> Void
-    let onEnterMultiSelect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.listRevision == rhs.listRevision
             && lhs.totalTrackCount == rhs.totalTrackCount
             && lhs.trimmedSearchText == rhs.trimmedSearchText
-            && lhs.isSearchBarVisible == rhs.isSearchBarVisible
             && lhs.isSelecting == rhs.isSelecting
             && lhs.selectedRowIDs == rhs.selectedRowIDs
             && lhs.canRemoveCloudSongs == rhs.canRemoveCloudSongs
             && lhs.canToggleCollect == rhs.canToggleCollect
             && lhs.isCollectedState == rhs.isCollectedState
             && lhs.collectInFlight == rhs.collectInFlight
+            && lhs.showFavoriteHeart == rhs.showFavoriteHeart
+            && (!lhs.showFavoriteHeart || (lhs.favoritesRevision == rhs.favoritesRevision && lhs.favoriteInFlightKeys == rhs.favoriteInFlightKeys))
             && lhs.playlist.id == rhs.playlist.id
             && lhs.playlist.name == rhs.playlist.name
             && lhs.resolvedCoverURL == rhs.resolvedCoverURL
@@ -60,14 +64,7 @@ private struct PlaylistSongsListView: View, Equatable {
         List {
             if !isSelecting {
                 header
-                    .padding(.top, isSearchBarVisible ? 60 : 0)
                     .beansCollectionHeaderRowInsets()
-            } else if isSearchBarVisible {
-                Color.clear
-                    .frame(height: 60)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
             }
             if totalTrackCount > 0 && rows.isEmpty {
                 EmptyStateView(icon: "magnifyingglass", text: "未找到匹配的歌曲")
@@ -89,7 +86,10 @@ private struct PlaylistSongsListView: View, Equatable {
                             SongCell(
                                 song: row.song,
                                 glassRow: true,
-                                onEnterMultiSelect: { onEnterMultiSelect(row.id) },
+                                showFavoriteButton: showFavoriteHeart,
+                                isLiked: showFavoriteHeart && isSongLiked(row.song),
+                                isFavoriteInFlight: favoriteInFlightKeys.contains(row.song.identityKey),
+                                onToggleFavorite: showFavoriteHeart ? { onToggleFavorite(row.song) } : nil,
                                 playbackContext: displayedSongs,
                                 playbackIndex: row.index
                             ) {
@@ -262,7 +262,6 @@ struct PlaylistView: View {
                             resolvedCoverURL: resolvedCoverURL,
                             totalTrackCount: tracks.count,
                             trimmedSearchText: trimmedSearch,
-                            isSearchBarVisible: isSearchExpanded || !trimmedSearch.isEmpty,
                             isSelecting: isSelecting,
                             selectedRowIDs: selectedRowIDs,
                             rows: displayedRows,
@@ -272,6 +271,10 @@ struct PlaylistView: View {
                             canToggleCollect: canToggleCollect,
                             isCollectedState: isCollectedState,
                             collectInFlight: collectInFlight,
+                            showFavoriteHeart: !isLikedPlaylist,
+                            favoritesRevision: favorites.likedRevision,
+                            favoriteInFlightKeys: favorites.inFlightIdentityKeys,
+                            isSongLiked: { favorites.isLiked($0) },
                             onRefresh: { await load(force: true) },
                             onPlayAt: { index in
                                 player.play(songs: displayedSongs, startAt: index)
@@ -282,11 +285,11 @@ struct PlaylistView: View {
                             onToggleCollect: {
                                 toggleCollectPlaylist()
                             },
+                            onToggleFavorite: { song in
+                                SongContextMenuContent.toggleFavorite(song)
+                            },
                             onToggleSelect: { rowID in
                                 toggleRowSelection(rowID)
-                            },
-                            onEnterMultiSelect: { rowID in
-                                enterSelectionMode(initialRowID: rowID)
                             }
                         )
                         .equatable()
@@ -299,7 +302,7 @@ struct PlaylistView: View {
                         scrollToCurrentSong(with: scrollProxy)
                     }
                     .padding(.trailing, 18)
-                    .padding(.bottom, 128)
+                    .padding(.bottom, 92)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity)
                 }
@@ -416,7 +419,12 @@ struct PlaylistView: View {
         .onChange(of: sortMode) { newMode in
             rebuildDisplayedTracks(sortMode: newMode)
         }
-        .task { await load() }
+        .task {
+            if !isLikedPlaylist && qqAuth.isLoggedIn {
+                Task { await favorites.syncQQFromCloud(force: false) }
+            }
+            await load()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .beansQQFavoritesDidMutate)) { note in
             guard playlist.id == QQMusicAPI.qqLikedPlaylistID,
                   let liked = note.userInfo?["liked"] as? Bool else { return }
@@ -699,6 +707,7 @@ struct PlaylistView: View {
 
     private func enterSelectionMode(initialRowID: String? = nil) {
         BeansHaptics.tap()
+        isSearchExpanded = false
         selectedRowIDs = initialRowID.map { [$0] } ?? []
         isSelecting = true
         notifyRootMultiSelect(active: true)

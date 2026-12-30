@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ArtistHomeSheet: View {
     @EnvironmentObject private var player: PlayerManager
+    @ObservedObject private var favorites = FavoritesStore.shared
     @Environment(\.dismiss) private var dismiss
     let artistName: String
     var artistSource: SongSource = .qq
@@ -289,46 +290,57 @@ struct ArtistHomeSheet: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(currentDisplayed.enumerated()), id: \.offset) { index, song in
-                            Button {
-                                BeansHaptics.tap()
-                                player.play(songs: currentDisplayed, startAt: index)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text("\(index + 1)")
-                                        .font(BeansFont.appFont(13, .semibold, .rounded))
-                                        .foregroundStyle(index < 3 ? Color.beansAmber : Color.beansComment)
-                                        .frame(width: 22)
-                                    CoverImage(url: song.coverURL, size: 40, cornerRadius: 8)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(song.name)
-                                            .font(BeansFont.appFont(14, .medium))
-                                            .foregroundStyle(Color.beansLabel)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                        Text(song.album)
-                                            .font(BeansFont.appFont(11))
-                                            .foregroundStyle(Color.beansComment)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            HStack(spacing: 2) {
+                                Button {
+                                    BeansHaptics.tap()
+                                    player.play(songs: currentDisplayed, startAt: index)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Text("\(index + 1)")
+                                            .font(BeansFont.appFont(13, .semibold, .rounded))
+                                            .foregroundStyle(index < 3 ? Color.beansAmber : Color.beansComment)
+                                            .frame(width: 22)
+                                        CoverImage(url: song.coverURL, size: 40, cornerRadius: 8)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(song.name)
+                                                .font(BeansFont.appFont(14, .medium))
+                                                .foregroundStyle(Color.beansLabel)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                            Text(song.album)
+                                                .font(BeansFont.appFont(11))
+                                                .foregroundStyle(Color.beansComment)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                        Spacer(minLength: 0)
                                     }
-                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                    Spacer(minLength: 0)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 16)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                SongContextMenuContent(
+                                .buttonStyle(.plain)
+
+                                SongFavoriteButton(
+                                    isLiked: favorites.isLiked(song),
+                                    isInFlight: favorites.isInFlight(song)
+                                ) {
+                                    SongContextMenuContent.toggleFavorite(song)
+                                }
+
+                                SongMoreMenuButton(
                                     song: song,
-                                    onPlayNow: { player.play(songs: currentDisplayed, startAt: index) },
+                                    showViewArtist: false,
                                     onAddToPlaylist: { activeContextSheet = .addToPlaylist(song) },
+                                    onViewArtist: {},
+                                    onViewAlbum: { activeContextSheet = .viewAlbum(song) },
                                     onShowInfo: { activeContextSheet = .info(song) }
                                 )
                             }
+                            .padding(.vertical, 6)
+                            .padding(.leading, 16)
+                            .padding(.trailing, 8)
                         }
                     }
                 }

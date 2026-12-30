@@ -16,10 +16,10 @@ struct MiniPlayerView: View {
     @State private var swipeResetWorkItem: DispatchWorkItem?
     @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
-    private var coverSize: CGFloat { 40 }
-    private var controlSize: CGFloat { 36 }
-    private var containerRadius: CGFloat { 18 }
-    private var verticalPadding: CGFloat { 6 }
+    private var coverSize: CGFloat { 46 }
+    private var controlSize: CGFloat { 42 }
+    private var containerRadius: CGFloat { 22 }
+    private var verticalPadding: CGFloat { 10 }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -38,14 +38,14 @@ struct MiniPlayerView: View {
                                 endRadius: 26
                             )
                         )
-                        .frame(width: 52, height: 52)
-                    CoverImage(url: player.currentSong?.coverURL, size: coverSize, cornerRadius: 9)
+                        .frame(width: 58, height: 58)
+                    CoverImage(url: player.currentSong?.coverURL, size: coverSize, cornerRadius: 10)
                 }
-                .frame(width: 48, height: 48)
+                .frame(width: 54, height: 54)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(player.currentSong?.name ?? "")
-                            .font(BeansFont.appFont(14, .semibold))
+                            .font(BeansFont.appFont(15, .semibold))
                             .foregroundStyle(Color.beansLabel)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -96,7 +96,7 @@ struct MiniPlayerView: View {
                 BeansHaptics.tap()
                 player.togglePlayPause()
             } label: {
-                PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 18)
+                PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 20)
                     .foregroundStyle(Color.beansLabel)
                     .frame(width: controlSize, height: controlSize)
                     .contentShape(Circle())
@@ -107,7 +107,7 @@ struct MiniPlayerView: View {
         .padding(.leading, 10)
         .padding(.trailing, 8)
         .padding(.vertical, verticalPadding)
-        .frame(minHeight: 54)
+        .frame(minHeight: 72)
         .background {
             if presentation.showsCardSurface {
                 BeansGlass(
@@ -117,7 +117,7 @@ struct MiniPlayerView: View {
                 .overlay {
                     // 半透明底色兜底：避免胶囊过于通透导致下方文字透上来、影响可读性。
                     RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
-                        .fill(Color(UIColor.systemBackground).opacity(0.55))
+                        .fill(Color(UIColor.systemBackground).opacity(0.72))
                 }
                 .overlay {
                     LinearGradient(
@@ -141,7 +141,7 @@ struct MiniPlayerView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: containerRadius, style: .continuous))
-        .shadow(color: presentation.showsCardSurface ? .black.opacity(0.16) : .clear, radius: 12, y: 6)
+        .shadow(color: presentation.showsCardSurface ? .black.opacity(0.22) : .clear, radius: 16, y: 8)
         .scaleEffect(showPlayer ? 0.985 : 1)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showPlayer)
         .transitionSource(in: transitionNamespace)

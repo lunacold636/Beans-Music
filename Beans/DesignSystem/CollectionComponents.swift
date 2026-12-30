@@ -35,6 +35,7 @@ struct CollectionSearchBar<Trailing: View>: View {
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
     var onCollapse: (() -> Void)? = nil
+    var onSubmit: ((String) -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
@@ -48,7 +49,13 @@ struct CollectionSearchBar<Trailing: View>: View {
                     .autocorrectionDisabled()
                     .focused(isFocused)
                     .submitLabel(.search)
-                    .onSubmit { isFocused.wrappedValue = false }
+                    .onSubmit {
+                        if let onSubmit {
+                            onSubmit(text)
+                        } else {
+                            isFocused.wrappedValue = false
+                        }
+                    }
                 if !text.isEmpty {
                     Button {
                         text = ""
@@ -104,13 +111,15 @@ extension CollectionSearchBar where Trailing == EmptyView {
         placeholder: String,
         text: Binding<String>,
         isFocused: FocusState<Bool>.Binding,
-        onCollapse: (() -> Void)? = nil
+        onCollapse: (() -> Void)? = nil,
+        onSubmit: ((String) -> Void)? = nil
     ) {
         self.init(
             placeholder: placeholder,
             text: text,
             isFocused: isFocused,
             onCollapse: onCollapse,
+            onSubmit: onSubmit,
             trailing: { EmptyView() }
         )
     }
@@ -265,69 +274,114 @@ private struct CollectionSearchBarOverlay: View {
     @Binding var isPresented: Bool
     @Binding var text: String
     let placeholder: String
+    var collapseOnDismissKeyboard: Bool = false
+    var showsDismissBackdrop: Bool = false
+    var onSubmitSearch: ((String) -> Void)? = nil
     @FocusState private var isFocused: Bool
     @State private var focusTask: Task<Void, Never>?
+    @State private var hasEverFocused = false
     @State private var barHeight: CGFloat = 68
 
     private var isVisible: Bool {
-        isPresented || !text.isEmpty
+        isPresented || (!collapseOnDismissKeyboard && !text.isEmpty)
+    }
+
+    private func collapseOverlay(clearText: Bool) {
+        focusTask?.cancel()
+        focusTask = nil
+        hasEverFocused = false
+        if clearText {
+            text = ""
+        }
+        isFocused = false
+        isPresented = false
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                CollectionSearchBar(
-                    placeholder: placeholder,
-                    text: $text,
-                    isFocused: $isFocused,
-                    onCollapse: {
-                        focusTask?.cancel()
-                        focusTask = nil
-                        isFocused = false
-                        isPresented = false
+        ZStack(alignment: .top) {
+            if showsDismissBackdrop && isVisible {
+                Color.black.opacity(colorScheme == .dark ? 0.25 : 0.08)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        collapseOverlay(clearText: true)
                     }
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                Divider().opacity(0.45)
+                    .transition(.opacity)
             }
-            .background(Color(UIColor.systemBackground))
 
-            LinearGradient(
-                colors: [Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 6)
-            .allowsHitTesting(false)
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    CollectionSearchBar(
+                        placeholder: placeholder,
+                        text: $text,
+                        isFocused: $isFocused,
+                        onCollapse: {
+                            collapseOverlay(clearText: true)
+                        },
+                        onSubmit: onSubmitSearch.map { handler in
+                            { raw in
+                                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                                collapseOverlay(clearText: true)
+                                guard !trimmed.isEmpty else { return }
+                                handler(trimmed)
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    Divider().opacity(0.45)
+                }
+                .background(Color(UIColor.systemBackground))
+
+                LinearGradient(
+                    colors: [Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 6)
+                .allowsHitTesting(false)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear {
+                            let height = proxy.size.height
+                            if height > 1, abs(height - barHeight) > 0.5 {
+                                barHeight = height
+                            }
+                        }
+                        .onChange(of: proxy.size.height) { height in
+                            if height > 1, abs(height - barHeight) > 0.5 {
+                                barHeight = height
+                            }
+                        }
+                }
+            }
+            .disabled(!isVisible)
+            .offset(y: isVisible ? 0 : -barHeight)
+            .opacity(isVisible ? 1 : 0)
+            .clipped()
+            .allowsHitTesting(isVisible)
+            .accessibilityHidden(!isVisible)
         }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear {
-                        let height = proxy.size.height
-                        if height > 1, abs(height - barHeight) > 0.5 {
-                            barHeight = height
-                        }
-                    }
-                    .onChange(of: proxy.size.height) { height in
-                        if height > 1, abs(height - barHeight) > 0.5 {
-                            barHeight = height
-                        }
-                    }
+        .animation(.easeOut(duration: 0.2), value: isVisible)
+        .onChange(of: isFocused) { focused in
+            if focused {
+                hasEverFocused = true
+                return
+            }
+            guard hasEverFocused, isPresented else { return }
+            if collapseOnDismissKeyboard {
+                collapseOverlay(clearText: true)
+            } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                collapseOverlay(clearText: false)
             }
         }
-        .disabled(!isVisible)
-        .offset(y: isVisible ? 0 : -barHeight)
-        .opacity(isVisible ? 1 : 0)
-        .clipped()
-        .allowsHitTesting(isVisible)
-        .accessibilityHidden(!isVisible)
-        .animation(.easeOut(duration: 0.2), value: isVisible)
         .onChange(of: isPresented) { presented in
             focusTask?.cancel()
             focusTask = nil
             if presented {
+                hasEverFocused = false
                 // 等 0.2s 滑入动画落地后再拉起系统键盘，避免首次唤醒输入法阻塞主线程卡死弹出动画。
                 focusTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 220_000_000)
@@ -335,12 +389,14 @@ private struct CollectionSearchBarOverlay: View {
                     isFocused = true
                 }
             } else {
+                hasEverFocused = false
                 isFocused = false
             }
         }
         .onDisappear {
             focusTask?.cancel()
             focusTask = nil
+            hasEverFocused = false
         }
     }
 }
@@ -350,6 +406,9 @@ private struct CollectionSearchBarInsetModifier: ViewModifier {
     @Binding var isPresented: Bool
     @Binding var text: String
     let placeholder: String
+    var collapseOnDismissKeyboard: Bool = false
+    var showsDismissBackdrop: Bool = false
+    var onSubmitSearch: ((String) -> Void)? = nil
 
     func body(content: Content) -> some View {
         content
@@ -357,7 +416,10 @@ private struct CollectionSearchBarInsetModifier: ViewModifier {
                 CollectionSearchBarOverlay(
                     isPresented: $isPresented,
                     text: $text,
-                    placeholder: placeholder
+                    placeholder: placeholder,
+                    collapseOnDismissKeyboard: collapseOnDismissKeyboard,
+                    showsDismissBackdrop: showsDismissBackdrop,
+                    onSubmitSearch: onSubmitSearch
                 )
             }
     }
@@ -368,13 +430,19 @@ extension View {
     func beansCollectionSearchBar(
         isPresented: Binding<Bool>,
         text: Binding<String>,
-        placeholder: String
+        placeholder: String,
+        collapseOnDismissKeyboard: Bool = false,
+        showsDismissBackdrop: Bool = false,
+        onSubmitSearch: ((String) -> Void)? = nil
     ) -> some View {
         modifier(
             CollectionSearchBarInsetModifier(
                 isPresented: isPresented,
                 text: text,
-                placeholder: placeholder
+                placeholder: placeholder,
+                collapseOnDismissKeyboard: collapseOnDismissKeyboard,
+                showsDismissBackdrop: showsDismissBackdrop,
+                onSubmitSearch: onSubmitSearch
             )
         )
     }

@@ -10,16 +10,15 @@ private struct LocalSongsListView: View, Equatable {
     let totalCount: Int
     let formattedTotalSize: String
     let trimmedSearchText: String
-    let isSearchBarVisible: Bool
     let rows: [LocalSongRowItem]
     let displayedSongs: [Song]
     let currentSongKey: String?
-    let isExporting: Bool
     let listRevision: Int
     let onPlayAt: (Int) -> Void
     let onDelete: (DownloadedSong) -> Void
-    let onExport: (DownloadedSong) -> Void
     let onAddToPlaylist: (Song) -> Void
+    let onViewArtist: (Song) -> Void
+    let onViewAlbum: (Song) -> Void
     let onShowInfo: (Song) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -27,15 +26,12 @@ private struct LocalSongsListView: View, Equatable {
             && lhs.totalCount == rhs.totalCount
             && lhs.formattedTotalSize == rhs.formattedTotalSize
             && lhs.trimmedSearchText == rhs.trimmedSearchText
-            && lhs.isSearchBarVisible == rhs.isSearchBarVisible
             && lhs.currentSongKey == rhs.currentSongKey
-            && lhs.isExporting == rhs.isExporting
     }
 
     var body: some View {
         List {
             headerCard
-                .padding(.top, isSearchBarVisible ? 60 : 0)
                 .beansCollectionHeaderRowInsets()
 
             if totalCount == 0 {
@@ -63,26 +59,6 @@ private struct LocalSongsListView: View, Equatable {
                                     onDelete(row.item)
                                 } label: {
                                     Label("删除", systemImage: "trash")
-                                }
-                            }
-                            .contextMenu {
-                                SongContextMenuContent(
-                                    song: row.item.song,
-                                    showDownload: false,
-                                    onPlayNow: { onPlayAt(row.index) },
-                                    onAddToPlaylist: { onAddToPlaylist(row.item.song) },
-                                    onShowInfo: { onShowInfo(row.item.song) }
-                                )
-                                Divider()
-                                Button {
-                                    onExport(row.item)
-                                } label: {
-                                    Label("导出到「文件」", systemImage: "square.and.arrow.up")
-                                }
-                                Button(role: .destructive) {
-                                    onDelete(row.item)
-                                } label: {
-                                    Label("删除本地文件", systemImage: "trash")
                                 }
                             }
                             .beansCollectionSongRowInsets()
@@ -130,7 +106,7 @@ private struct LocalSongsListView: View, Equatable {
 
     private func downloadedRow(_ item: DownloadedSong, index: Int) -> some View {
         let isCurrent = currentSongKey == item.song.identityKey
-        return HStack(spacing: 12) {
+        return HStack(spacing: 6) {
             HStack(spacing: 12) {
                 CoverImage(url: item.song.coverURL, size: 46, cornerRadius: 9)
                 VStack(alignment: .leading, spacing: 3) {
@@ -146,7 +122,7 @@ private struct LocalSongsListView: View, Equatable {
                             .padding(.vertical, 1.5)
                             .background(Color.beansAmber.opacity(0.14), in: Capsule())
                     }
-                    Text("\(item.song.artists) · \(item.formattedSize)")
+                    Text(item.song.artists.isEmpty ? item.song.album : item.song.artists)
                         .font(BeansFont.appFont(12))
                         .foregroundStyle(Color.beansComment)
                         .lineLimit(1)
@@ -159,26 +135,30 @@ private struct LocalSongsListView: View, Equatable {
                 onPlayAt(index)
             }
 
-            Button {
-                onExport(item)
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.beansComment)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            SongMoreMenuButton(
+                song: item.song,
+                showDownload: false,
+                onAddToPlaylist: { onAddToPlaylist(item.song) },
+                onViewArtist: { onViewArtist(item.song) },
+                onViewAlbum: { onViewAlbum(item.song) },
+                onShowInfo: { onShowInfo(item.song) }
+            ) {
+                Divider()
+                Button(role: .destructive) {
+                    onDelete(item)
+                } label: {
+                    Label("删除本地文件", systemImage: "trash")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(isExporting)
-            .accessibilityLabel("导出 \(item.song.name)")
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
         .padding(.vertical, 8)
         .background { BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)) }
     }
 }
 
-/// 「本地歌曲」页面：整合持久化已下载歌曲（断网可播、可导出到系统文件）与本机歌单。
+/// 「本地歌曲」页面：整合持久化已下载歌曲（断网可播，文件位于「文件」App 可见的 Documents/Downloads/）。
 struct LocalSongsView: View {
     @EnvironmentObject private var player: PlayerManager
     @ObservedObject private var downloads = DownloadedSongsStore.shared
@@ -188,9 +168,6 @@ struct LocalSongsView: View {
     @State private var displayedRows: [LocalSongRowItem] = []
     @State private var displayedSongs: [Song] = []
     @State private var listRevision = 0
-    @State private var exportItem: ShareFileItem?
-    @State private var exportTempURL: URL?
-    @State private var isExporting = false
     @State private var showClearAllConfirm = false
     @State private var activeContextSheet: SongContextSheet?
 
@@ -209,11 +186,9 @@ struct LocalSongsView: View {
                     totalCount: downloads.items.count,
                     formattedTotalSize: downloads.formattedTotalSize,
                     trimmedSearchText: trimmedSearch,
-                    isSearchBarVisible: isSearchExpanded || !trimmedSearch.isEmpty,
                     rows: displayedRows,
                     displayedSongs: displayedSongs,
                     currentSongKey: player.currentSong?.identityKey,
-                    isExporting: isExporting,
                     listRevision: listRevision,
                     onPlayAt: { index in
                         player.play(songs: displayedSongs, startAt: index)
@@ -222,11 +197,14 @@ struct LocalSongsView: View {
                         downloads.delete(item)
                         ToastCenter.shared.show("已删除本地文件「\(item.song.name)」")
                     },
-                    onExport: { item in
-                        exportToFiles(item)
-                    },
                     onAddToPlaylist: { song in
                         activeContextSheet = .addToPlaylist(song)
+                    },
+                    onViewArtist: { song in
+                        activeContextSheet = .viewArtist(song)
+                    },
+                    onViewAlbum: { song in
+                        activeContextSheet = .viewAlbum(song)
                     },
                     onShowInfo: { song in
                         activeContextSheet = .info(song)
@@ -241,7 +219,7 @@ struct LocalSongsView: View {
                         scrollToCurrentSong(with: scrollProxy)
                     }
                     .padding(.trailing, 18)
-                    .padding(.bottom, 128)
+                    .padding(.bottom, 92)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity)
                 }
@@ -296,9 +274,6 @@ struct LocalSongsView: View {
             }
             Button("取消", role: .cancel) {}
         }
-        .sheet(item: $exportItem, onDismiss: cleanupExportTempFile) { item in
-            ShareSheet(items: [item.url])
-        }
     }
 
     private func rebuildDisplayedItems(
@@ -341,33 +316,5 @@ struct LocalSongsView: View {
                 proxy.scrollTo(target.id, anchor: .center)
             }
         }
-    }
-
-    private func exportToFiles(_ item: DownloadedSong) {
-        guard !isExporting else { return }
-        isExporting = true
-        BeansHaptics.tap()
-        Task {
-            let copy = await downloads.makeExportCopyAsync(for: item)
-            await MainActor.run {
-                isExporting = false
-                guard let copy else {
-                    ToastCenter.shared.show("导出失败：本地文件读取或复制失败")
-                    return
-                }
-                if let previous = exportTempURL, previous != copy {
-                    try? FileManager.default.removeItem(at: previous)
-                }
-                exportTempURL = copy
-                exportItem = ShareFileItem(url: copy)
-            }
-        }
-    }
-
-    private func cleanupExportTempFile() {
-        if let url = exportTempURL {
-            try? FileManager.default.removeItem(at: url)
-        }
-        exportTempURL = nil
     }
 }

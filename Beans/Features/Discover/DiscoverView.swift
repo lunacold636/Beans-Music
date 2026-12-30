@@ -145,9 +145,9 @@ struct DiscoverView: View {
                     .contextMenu {
                         SongContextMenuContent(
                             song: song,
-                            showPlayNow: !isCurrent,
-                            onPlayNow: { player.play(songs: dailySongs, startAt: index) },
                             onAddToPlaylist: { activeContextSheet = .addToPlaylist(song) },
+                            onViewArtist: { activeContextSheet = .viewArtist(song) },
+                            onViewAlbum: { activeContextSheet = .viewAlbum(song) },
                             onShowInfo: { activeContextSheet = .info(song) }
                         )
                     }

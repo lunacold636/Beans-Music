@@ -12,17 +12,21 @@ private struct AlbumSongsListView: View, Equatable {
     let album: Album
     let totalTrackCount: Int
     let trimmedSearchText: String
-    let isSearchBarVisible: Bool
     let rows: [AlbumSongRow]
     let displayedSongs: [Song]
     let listRevision: Int
+    let favoritesRevision: UInt64
+    let favoriteInFlightKeys: Set<String>
+    let isSongLiked: (Song) -> Bool
+    let onToggleFavorite: (Song) -> Void
     let onPlayAt: (Int) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.listRevision == rhs.listRevision
             && lhs.totalTrackCount == rhs.totalTrackCount
             && lhs.trimmedSearchText == rhs.trimmedSearchText
-            && lhs.isSearchBarVisible == rhs.isSearchBarVisible
+            && lhs.favoritesRevision == rhs.favoritesRevision
+            && lhs.favoriteInFlightKeys == rhs.favoriteInFlightKeys
             && lhs.album.id == rhs.album.id
             && lhs.album.name == rhs.album.name
             && lhs.album.coverURL == rhs.album.coverURL
@@ -42,7 +46,6 @@ private struct AlbumSongsListView: View, Equatable {
             ) {
                 CoverImage(url: album.coverURL, size: 92, cornerRadius: 18)
             }
-            .padding(.top, isSearchBarVisible ? 60 : 0)
             .beansCollectionHeaderRowInsets()
 
             if totalTrackCount > 0 && rows.isEmpty {
@@ -54,6 +57,11 @@ private struct AlbumSongsListView: View, Equatable {
                     SongCell(
                         song: row.song,
                         glassRow: true,
+                        showViewAlbum: false,
+                        showFavoriteButton: true,
+                        isLiked: isSongLiked(row.song),
+                        isFavoriteInFlight: favoriteInFlightKeys.contains(row.song.identityKey),
+                        onToggleFavorite: { onToggleFavorite(row.song) },
                         playbackContext: displayedSongs,
                         playbackIndex: row.index
                     ) {
@@ -82,6 +90,7 @@ struct AlbumDetailView: View {
     @State private var searchText = ""
     @State private var isSearchExpanded = false
     @State private var activeContextSheet: SongContextSheet?
+    @ObservedObject private var favorites = FavoritesStore.shared
 
     var body: some View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,10 +106,13 @@ struct AlbumDetailView: View {
                         album: album,
                         totalTrackCount: tracks.count,
                         trimmedSearchText: trimmed,
-                        isSearchBarVisible: isSearchExpanded || !trimmed.isEmpty,
                         rows: displayedRows,
                         displayedSongs: displayedSongs,
                         listRevision: listRevision,
+                        favoritesRevision: favorites.likedRevision,
+                        favoriteInFlightKeys: favorites.inFlightIdentityKeys,
+                        isSongLiked: { favorites.isLiked($0) },
+                        onToggleFavorite: { SongContextMenuContent.toggleFavorite($0) },
                         onPlayAt: { index in
                             player.play(songs: displayedSongs, startAt: index)
                         }

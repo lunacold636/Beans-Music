@@ -8,12 +8,15 @@ final class FavoritesStore: ObservableObject {
     static let shared = FavoritesStore()
 
     @Published private(set) var qqFavoriteSongs: [Song] = []
+    @Published private(set) var likedRevision: UInt64 = 0
+    @Published private(set) var inFlightIdentityKeys: Set<String> = []
 
     private let qqKey = AppSettings.Key.qqFavorites
     private let localKey = AppSettings.Key.localFavorites
     private var cloudFavoriteSongs: [Song] = []
     private var guestFavoriteSongs: [Song] = []
-    private var inFlightKeys: Set<String> = []
+    private var likedMids: Set<String> = []
+    private var likedIdentityKeys: Set<String> = []
     private var lastMutationAt: Date = .distantPast
     private var lastCloudSyncAt: Date = .distantPast
     private var cloudSyncTask: Task<Void, Never>?
@@ -46,15 +49,36 @@ final class FavoritesStore: ObservableObject {
         let target = QQMusicAuth.shared.hasCredentials ? cloudFavoriteSongs : guestFavoriteSongs
         if qqFavoriteSongs != target {
             qqFavoriteSongs = target
+            rebuildLikedIndex(from: target)
+            likedRevision &+= 1
         }
+    }
+
+    private func rebuildLikedIndex(from songs: [Song]) {
+        var mids = Set<String>()
+        var keys = Set<String>()
+        mids.reserveCapacity(songs.count)
+        keys.reserveCapacity(songs.count)
+        for song in songs {
+            if let mid = song.qqMid, !mid.isEmpty {
+                mids.insert(mid)
+            }
+            keys.insert(song.identityKey)
+        }
+        likedMids = mids
+        likedIdentityKeys = keys
     }
 
     func isLiked(_ song: Song?) -> Bool {
         guard let song else { return false }
-        if let mid = song.qqMid, !mid.isEmpty {
-            return qqFavoriteSongs.contains { $0.qqMid == mid || $0.identityKey == song.identityKey }
+        if let mid = song.qqMid, !mid.isEmpty, likedMids.contains(mid) {
+            return true
         }
-        return qqFavoriteSongs.contains { $0.identityKey == song.identityKey }
+        return likedIdentityKeys.contains(song.identityKey)
+    }
+
+    func isInFlight(_ song: Song) -> Bool {
+        inFlightIdentityKeys.contains(song.identityKey)
     }
 
     @discardableResult
@@ -75,12 +99,12 @@ final class FavoritesStore: ObservableObject {
         var seen = Set<String>()
         let uniqueSongs = songs.filter {
             let key = $0.identityKey
-            return !inFlightKeys.contains(key) && seen.insert(key).inserted
+            return !inFlightIdentityKeys.contains(key) && seen.insert(key).inserted
         }
         guard !uniqueSongs.isEmpty else { return false }
         let keys = uniqueSongs.map(\.identityKey)
-        for key in keys { inFlightKeys.insert(key) }
-        defer { for key in keys { inFlightKeys.remove(key) } }
+        for key in keys { inFlightIdentityKeys.insert(key) }
+        defer { for key in keys { inFlightIdentityKeys.remove(key) } }
 
         let qqAuth = QQMusicAuth.shared
         if qqAuth.hasCredentials {

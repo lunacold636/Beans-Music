@@ -25,10 +25,19 @@ extension QQMusicAPI {
             item["strMediaMid"] as? String,
             item["media_mid"] as? String
         ].compactMap { $0 }.first { !$0.isEmpty }
-        let rawSongName = item["songname"] as? String ?? (item["name"] as? String ?? (item["title"] as? String ?? ""))
+        // QQ musicu 接口中 `title` 包含完整版本后缀（如 "(Instrumental)"、"(Live)"、"(伴奏)"），
+        // `name` 仅为主歌名不含后缀；老 fcg 接口使用 `songname`。
+        let songName = [
+            item["title"] as? String,
+            item["songname"] as? String,
+            item["name"] as? String,
+        ]
+            .compactMap { $0 }
+            .map { Self.stripHighlightTags($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
         return Song(
             id: sid,
-            name: Self.stripHighlightTags(rawSongName),
+            name: songName,
             artists: Self.stripHighlightTags(artists),
             album: albumName,
             coverURL: Self.photoURL(coverMid.isEmpty ? nil : coverMid),

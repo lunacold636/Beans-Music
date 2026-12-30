@@ -7,6 +7,8 @@ enum SongContextSheet: Identifiable {
     case info(Song)
     case addToPlaylist(Song)
     case addToPlaylistBatch([Song], onComplete: (() -> Void)? = nil)
+    case viewArtist(Song)
+    case viewAlbum(Song)
 
     var id: String {
         switch self {
@@ -15,12 +17,15 @@ enum SongContextSheet: Identifiable {
         case .addToPlaylistBatch(let songs, _):
             let firstKey = songs.first?.identityKey ?? "empty"
             return "add-batch-\(songs.count)-\(firstKey)"
+        case .viewArtist(let song): return "artist-\(song.identityKey)"
+        case .viewAlbum(let song): return "album-\(song.identityKey)"
         }
     }
 }
 
 /// 统一渲染歌曲上下文弹窗，供各 Feature 页复用，避免重复 switch 分发。
 struct SongContextSheetContent: View {
+    @EnvironmentObject private var player: PlayerManager
     let sheet: SongContextSheet
 
     var body: some View {
@@ -31,22 +36,141 @@ struct SongContextSheetContent: View {
             AddToPlaylistSheet(song: song)
         case .addToPlaylistBatch(let songs, let onComplete):
             AddToPlaylistSheet(songs: songs, onComplete: onComplete)
+        case .viewArtist(let song):
+            SongArtistContextSheet(song: song)
+                .environmentObject(player)
+                .environmentObject(player.highlightState)
+        case .viewAlbum(let song):
+            SongAlbumContextSheet(song: song)
+                .environmentObject(player)
+                .environmentObject(player.highlightState)
         }
     }
 }
 
-/// 全 App 统一歌曲长按菜单：收口下一首播放、下载歌曲、立即播放、添加到歌单、复制与歌曲信息。
+private struct SongArtistContextSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var player: PlayerManager
+    let song: Song
+    @State private var selectedArtist: String?
+
+    private var names: [String] {
+        let normalized = song.artists
+            .replacingOccurrences(of: " / ", with: "/")
+            .replacingOccurrences(of: "、", with: "/")
+            .replacingOccurrences(of: "，", with: "/")
+            .replacingOccurrences(of: ", ", with: "/")
+        var seen = Set<String>()
+        return normalized
+            .split(separator: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        if let chosen = selectedArtist {
+            ArtistHomeSheet(artistName: chosen, artistSource: .qq)
+                .environmentObject(player)
+                .environmentObject(player.highlightState)
+        } else if names.count == 1 {
+            ArtistHomeSheet(artistName: names[0], artistSource: .qq)
+                .environmentObject(player)
+                .environmentObject(player.highlightState)
+        } else if names.count > 1 {
+            ArtistPickerSheet(artists: names) { selected in
+                selectedArtist = selected
+            }
+        } else {
+            NavigationStack {
+                ZStack {
+                    GlassBackdrop()
+                    EmptyStateView(icon: "person.circle", text: "当前歌曲暂无歌手信息")
+                }
+                .navigationTitle("查看歌手")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(AppCopy.Action.done) { dismiss() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct SongAlbumContextSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var player: PlayerManager
+    let song: Song
+    @State private var resolvedAlbum: Album?
+    @State private var isResolving = false
+
+    private var immediateAlbum: Album? {
+        guard let mid = song.qqAlbumMid, !mid.isEmpty else { return nil }
+        let albumName = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Album(
+            id: mid,
+            name: albumName.isEmpty ? song.name : albumName,
+            artistName: song.artists,
+            coverURL: song.coverURL,
+            source: .qq
+        )
+    }
+
+    var body: some View {
+        if let album = immediateAlbum ?? resolvedAlbum {
+            AlbumDetailView(album: album)
+                .environmentObject(player)
+                .environmentObject(player.highlightState)
+        } else {
+            NavigationStack {
+                ZStack {
+                    GlassBackdrop()
+                    if isResolving {
+                        LoadingStateView()
+                    } else {
+                        EmptyStateView(icon: "opticaldisc", text: "当前歌曲暂无专辑信息")
+                    }
+                }
+                .navigationTitle("查看专辑")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(AppCopy.Action.done) { dismiss() }
+                    }
+                }
+            }
+            .task(id: song.identityKey) {
+                guard immediateAlbum == nil, resolvedAlbum == nil else { return }
+                isResolving = true
+                let found = await QQMusicAPI.shared.resolveAlbum(for: song)
+                guard !Task.isCancelled else { return }
+                resolvedAlbum = found
+                isResolving = false
+            }
+        }
+    }
+}
+
+/// 全 App 统一歌曲长按菜单（按语义分组）：
+/// 组 1（歌曲操作）：下一首播放 / 添加到歌单 / 下载歌曲
+/// 组 2（查看与信息）：查看歌手 / 查看专辑 / 歌曲信息 / 复制歌名 - 歌手
 struct SongContextMenuContent: View {
+    @ObservedObject private var downloadedSongs = DownloadedSongsStore.shared
+    @ObservedObject private var downloadManager = DownloadManager.shared
+
     let song: Song
     var showPlayNext: Bool = true
     var showDownload: Bool = true
-    var showPlayNow: Bool = true
-    var onPlayNow: (() -> Void)? = nil
+    var showViewArtist: Bool = true
+    var showViewAlbum: Bool = true
     let onAddToPlaylist: () -> Void
+    let onViewArtist: () -> Void
+    let onViewAlbum: () -> Void
     let onShowInfo: () -> Void
-    var onEnterMultiSelect: (() -> Void)? = nil
 
     var body: some View {
+        // 组 1：歌曲操作
         if showPlayNext {
             Button {
                 PlayerManager.active?.playNext(song)
@@ -54,31 +178,97 @@ struct SongContextMenuContent: View {
                 Label(AppCopy.Action.playNext, systemImage: "text.line.first.and.arrowtriangle.forward")
             }
         }
+        Button {
+            BeansHaptics.tap()
+            onAddToPlaylist()
+        } label: {
+            Label(AppCopy.Action.addToPlaylist, systemImage: "text.badge.plus")
+        }
         if showDownload {
-            Button {
-                Task { await Self.downloadSong(song) }
-            } label: {
-                Label("下载歌曲", systemImage: "arrow.down.circle")
+            if downloadManager.isDownloading(song) {
+                Button {} label: {
+                    Label("正在下载...", systemImage: "arrow.down.circle")
+                }
+                .disabled(true)
+            } else if let record = downloadedSongs.match(song) {
+                Menu {
+                    Menu("切换音质重新下载") {
+                        ForEach(BeansAudioQuality.allCases) { quality in
+                            Button(quality.displayName) {
+                                Task { await Self.downloadSong(song, quality: quality, persistQuality: true) }
+                            }
+                        }
+                    }
+                    Button("删除本地文件", role: .destructive) {
+                        DownloadedSongsStore.shared.delete(record)
+                        BeansHaptics.tap()
+                        ToastCenter.shared.show("已删除本地文件「\(song.name)」")
+                    }
+                } label: {
+                    Label("已下载（\(record.qualityBadge)）", systemImage: "checkmark.circle.fill")
+                }
+            } else {
+                Button {
+                    Task { await Self.downloadSong(song) }
+                } label: {
+                    Label("下载歌曲", systemImage: "arrow.down.circle")
+                }
             }
         }
-        if showPlayNow, let onPlayNow {
-            Button(action: onPlayNow) {
-                Label(AppCopy.Action.playNow, systemImage: "play.fill")
-            }
-        }
-        if let onEnterMultiSelect {
+
+        Divider()
+
+        // 组 2：查看与信息
+        if showViewArtist {
             Button {
                 BeansHaptics.tap()
-                onEnterMultiSelect()
+                onViewArtist()
             } label: {
-                Label(AppCopy.Action.multiSelect, systemImage: "checkmark.circle")
+                Label("查看歌手", systemImage: "person.circle")
             }
         }
-        SongCommonMenuActions(
-            song: song,
-            onAddToPlaylist: onAddToPlaylist,
-            onShowInfo: onShowInfo
-        )
+        if showViewAlbum {
+            Button {
+                BeansHaptics.tap()
+                onViewAlbum()
+            } label: {
+                Label("查看专辑", systemImage: "opticaldisc")
+            }
+        }
+        Button {
+            BeansHaptics.tap()
+            onShowInfo()
+        } label: {
+            Label("歌曲信息", systemImage: "info.circle")
+        }
+        Button {
+            let text = song.copyTitleAndArtistText
+            UIPasteboard.general.string = text
+            BeansHaptics.tap()
+            ToastCenter.shared.show("已复制：\(text)")
+        } label: {
+            Label("复制歌名 - 歌手", systemImage: "doc.on.doc")
+        }
+    }
+
+    @MainActor
+    static func toggleFavorite(_ song: Song) {
+        let store = FavoritesStore.shared
+        guard !store.isInFlight(song) else { return }
+        let targetLiked = !store.isLiked(song)
+        Task { @MainActor in
+            let ok = await store.setLiked(song, liked: targetLiked)
+            if ok {
+                BeansHaptics.select()
+                if QQMusicAuth.shared.isLoggedIn {
+                    ToastCenter.shared.show(targetLiked ? "已添加到 QQ 音乐「我的喜欢」" : "已从「我的喜欢」取消喜欢")
+                } else {
+                    ToastCenter.shared.show(targetLiked ? "已添加到本地「我的喜欢」" : "已取消喜欢")
+                }
+            } else {
+                ToastCenter.shared.show("同步到 QQ 音乐「我的喜欢」失败，请检查登录状态")
+            }
+        }
     }
 
     @MainActor
@@ -117,33 +307,87 @@ struct SongContextMenuContent: View {
     }
 }
 
-struct SongCommonMenuActions: View {
-    let song: Song
-    let onAddToPlaylist: () -> Void
-    let onShowInfo: () -> Void
+/// 统一红心收藏按钮（复用在歌单 / 搜索 / 歌手 / 专辑列表右侧，`...` 菜单左侧）。
+struct SongFavoriteButton: View {
+    let isLiked: Bool
+    var isInFlight: Bool = false
+    let action: () -> Void
 
     var body: some View {
-        Button {
-            BeansHaptics.tap()
-            onAddToPlaylist()
-        } label: {
-            Label(AppCopy.Action.addToPlaylist, systemImage: "text.badge.plus")
+        Button(action: action) {
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isLiked ? Color.beansFavorite : Color.beansComment)
+                .frame(width: 34, height: 36)
+                .contentShape(Rectangle())
         }
-        Divider()
-        Button {
-            let text = song.copyTitleAndArtistText
-            UIPasteboard.general.string = text
-            BeansHaptics.tap()
-            ToastCenter.shared.show("已复制：\(text)")
+        .buttonStyle(.plain)
+        .disabled(isInFlight)
+        .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢")
+    }
+}
+
+/// 统一右侧「...」菜单按钮，代替列表行长按操作（主页推荐方块仍保留长按）。
+struct SongMoreMenuButton<ExtraContent: View>: View {
+    let song: Song
+    var showPlayNext: Bool = true
+    var showDownload: Bool = true
+    var showViewArtist: Bool = true
+    var showViewAlbum: Bool = true
+    let onAddToPlaylist: () -> Void
+    let onViewArtist: () -> Void
+    let onViewAlbum: () -> Void
+    let onShowInfo: () -> Void
+    @ViewBuilder var extraContent: () -> ExtraContent
+
+    var body: some View {
+        Menu {
+            SongContextMenuContent(
+                song: song,
+                showPlayNext: showPlayNext,
+                showDownload: showDownload,
+                showViewArtist: showViewArtist,
+                showViewAlbum: showViewAlbum,
+                onAddToPlaylist: onAddToPlaylist,
+                onViewArtist: onViewArtist,
+                onViewAlbum: onViewAlbum,
+                onShowInfo: onShowInfo
+            )
+            extraContent()
         } label: {
-            Label("复制歌名 - 歌手", systemImage: "doc.on.doc")
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.beansComment)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
         }
-        Button {
-            BeansHaptics.tap()
-            onShowInfo()
-        } label: {
-            Label("歌曲信息", systemImage: "info.circle")
-        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("更多操作：\(song.name)")
+    }
+}
+
+extension SongMoreMenuButton where ExtraContent == EmptyView {
+    init(
+        song: Song,
+        showPlayNext: Bool = true,
+        showDownload: Bool = true,
+        showViewArtist: Bool = true,
+        showViewAlbum: Bool = true,
+        onAddToPlaylist: @escaping () -> Void,
+        onViewArtist: @escaping () -> Void,
+        onViewAlbum: @escaping () -> Void,
+        onShowInfo: @escaping () -> Void
+    ) {
+        self.song = song
+        self.showPlayNext = showPlayNext
+        self.showDownload = showDownload
+        self.showViewArtist = showViewArtist
+        self.showViewAlbum = showViewAlbum
+        self.onAddToPlaylist = onAddToPlaylist
+        self.onViewArtist = onViewArtist
+        self.onViewAlbum = onViewAlbum
+        self.onShowInfo = onShowInfo
+        self.extraContent = { EmptyView() }
     }
 }
 
@@ -265,6 +509,16 @@ struct SongInfoSheet: View {
                 value: song.formattedDuration,
                 copyable: false
             )
+            if let downloaded = DownloadedSongsStore.shared.match(song),
+               DownloadedSongsStore.shared.fileURL(for: downloaded) != nil {
+                Divider().overlay(Color.beansComment.opacity(0.15))
+                infoRow(
+                    id: "localFileSize",
+                    title: "文件大小",
+                    value: "\(downloaded.formattedSize)（\(downloaded.quality.displayName)）",
+                    copyable: false
+                )
+            }
             Divider().overlay(Color.beansComment.opacity(0.15))
             infoRow(
                 id: "rights",

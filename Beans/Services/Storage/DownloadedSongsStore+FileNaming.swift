@@ -1,50 +1,7 @@
 import Foundation
 
 extension DownloadedSongsStore {
-    // MARK: - 导出与可读文件名规范化
-
-    /// 异步生成一份适合导出到 iOS「文件」App 的可读临时副本（独立队列 + 独立子目录，支持并发导出不互相覆盖）。
-    func makeExportCopyAsync(for item: DownloadedSong) async -> URL? {
-        guard let source = fileURL(for: item) else { return nil }
-        let ext = Self.sanitizedExtension(source.pathExtension, fallback: item.quality.defaultFileExtension)
-        let safeBase = Self.sanitizedExportName(song: item.song)
-        return await withCheckedContinuation { continuation in
-            exportQueue.async {
-                let fm = FileManager.default
-                let rootDir = fm.temporaryDirectory.appendingPathComponent("BeansExport", isDirectory: true)
-                try? fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
-                // 仅清理超过 1 小时的过期导出子目录/文件，避免并发导出相互误删
-                let cutoff = Date().addingTimeInterval(-Self.exportRetentionSeconds)
-                if let entries = try? fm.contentsOfDirectory(
-                    at: rootDir,
-                    includingPropertiesForKeys: [.contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
-                ) {
-                    for entry in entries {
-                        let vals = try? entry.resourceValues(forKeys: [.contentModificationDateKey])
-                        let modified = vals?.contentModificationDate ?? .distantPast
-                        if modified < cutoff {
-                            try? fm.removeItem(at: entry)
-                        }
-                    }
-                }
-                let runDir = rootDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                do {
-                    try fm.createDirectory(at: runDir, withIntermediateDirectories: true)
-                    let dest = runDir.appendingPathComponent("\(safeBase).\(ext)")
-                    try fm.copyItem(at: source, to: dest)
-                    continuation.resume(returning: dest)
-                } catch {
-                    try? fm.removeItem(at: runDir)
-                    continuation.resume(returning: nil)
-                }
-            }
-        }
-    }
-
-    nonisolated static func sanitizedExportName(song: Song) -> String {
-        sanitizedReadableStem(song: song, albumSuffix: nil)
-    }
+    // MARK: - 可读文件名规范化
 
     nonisolated static func sanitizedReadableStem(song: Song, albumSuffix: String? = nil) -> String {
         let trimmedName = song.name.trimmingCharacters(in: .whitespacesAndNewlines)

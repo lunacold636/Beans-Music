@@ -38,7 +38,6 @@ enum BackupService {
         AppSettings.Key.tabLabelsVisible,
         AppSettings.Key.lyricTranslation,
         AppSettings.Key.lyricOffset,
-        AppSettings.Key.librarySectionOrder,
         AppSettings.Key.syncedPlaylistOrder,
         AppSettings.Key.playMode,
         AppSettings.Key.lastLyricsPage,
@@ -145,7 +144,6 @@ enum BackupService {
         BeansEqualizer.shared.reloadFromDefaults()
         PlayerManager.active?.reloadPreferencesFromDefaults()
         AudioCacheManager.shared.enforceLimit()
-        NotificationCenter.default.post(name: .beansLibrarySectionOrderDidUpdate, object: nil)
 
         var credentialRejected = false
         if let rawCookies = json[BackupKey.qqCookie] as? [String: Any] {
