@@ -343,10 +343,11 @@ extension PlayerManager {
         setActivePlaybackURL(url.isFileURL ? url : nil)
         configureEqualizer(for: item)
         playbackConfirmed = false
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak player] item, _ in
             guard let self else { return }
-            self.performOnMain { [weak self] in
+            self.performOnMain { [weak self, weak player] in
                 guard let self,
+                      let player,
                       self.player === player,
                       self.currentSong?.identityKey == loadedSong.identityKey else { return }
                 if item.status == .readyToPlay {
@@ -404,10 +405,10 @@ extension PlayerManager {
                 self.finishUnrecoverablePlaybackFailure(song: loadedSong, reason: "AVPlayerItem 加载失败")
             }
         }
-        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self, weak item] player, _ in
             guard let self else { return }
-            self.performOnMain { [weak self] in
-                guard let self, self.player === player else { return }
+            self.performOnMain { [weak self, weak player, weak item] in
+                guard let self, let player, self.player === player else { return }
                 if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                     if !self.isBuffering {
                         self.isBuffering = true
