@@ -375,7 +375,17 @@ final class QQMusicAuth: ObservableObject {
         }
 
         if let logoutPayload {
-            Task { _ = try? await self.androidMusicu(logoutPayload) }
+            Task {
+                do {
+                    let resp = try await self.androidMusicu(logoutPayload)
+                    let topCode = QQMusicAPI.optionalInt(resp["code"]) ?? -1
+                    let reqCode = QQMusicAPI.optionalInt((resp["req_0"] as? [String: Any])?["code"]) ?? -1
+                    let level: BeansLogLevel = (topCode == 0 && reqCode == 0) ? .info : .warn
+                    BeansLogger.shared.log("QQ 服务端登出响应 topCode=\(topCode) reqCode=\(reqCode)", level: level)
+                } catch {
+                    BeansLogger.shared.log("QQ 服务端登出请求失败 error=\(error.localizedDescription)", level: .warn)
+                }
+            }
         }
     }
 

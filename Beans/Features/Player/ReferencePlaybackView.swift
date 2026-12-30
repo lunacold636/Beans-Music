@@ -228,7 +228,7 @@ struct ReferencePlaybackView: View {
         .padding(.horizontal, 28)
     }
 
-    /// 曲名 / 歌手 + 红心 / 下载 / 更多操作按钮（QQ 音乐式排布）
+    /// 曲名 / 歌手 + 红心 / 下载 / 评论 / 更多操作按钮（QQ 音乐式排布）
     private var trackInfoAndActionRow: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
@@ -259,6 +259,11 @@ struct ReferencePlaybackView: View {
                 ) { onFavorite() }
 
                 downloadActionButton
+
+                compactActionButton(
+                    icon: "bubble.left",
+                    accessibilityLabel: "查看歌曲评论"
+                ) { onComments() }
 
                 moreActionsMenu
             }
@@ -351,7 +356,6 @@ struct ReferencePlaybackView: View {
         .padding(.horizontal, 24)
         .padding(.top, 8)
         .padding(.bottom, max(16, bottomInset + 6))
-        .gesture(commentsGesture)
     }
 
     private var isCurrentSongDownloading: Bool {
@@ -440,20 +444,11 @@ struct ReferencePlaybackView: View {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(active ? (activeColor ?? accentColor) : primaryColor.opacity(0.78))
-                .frame(width: 44, height: 44)
+                .frame(width: 38, height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var commentsGesture: some Gesture {
-        DragGesture(minimumDistance: 25)
-            .onEnded { value in
-                guard value.translation.height < -54, abs(value.translation.height) > abs(value.translation.width) else { return }
-                BeansHaptics.medium()
-                onComments()
-            }
     }
 
     private var primaryColor: Color {

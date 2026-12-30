@@ -261,12 +261,45 @@ extension QQMusicAPI {
         return albums
     }
 
-    /// QQ 音乐热搜词
+    /// QQ 音乐热搜词：优先走新版简洁版（1.2.2）`music.musicsearch.HotkeyService.GetHotkeyAllBusinessForQQMusicMobile`，
+    /// 失败或为空时回退老接口 `gethotkey.fcg`。
     func hotKeys(limit: Int = 10) async throws -> [String] {
+        let safeLimit = max(1, limit)
+        let payload: [String: Any] = [
+            "comm": mobileComm(),
+            "req_0": [
+                "module": "music.musicsearch.HotkeyService",
+                "method": "GetHotkeyAllBusinessForQQMusicMobile",
+                "param": [:] as [String: Any]
+            ]
+        ]
+        if let json = try? await musicu(
+            payload,
+            cookie: QQMusicAuth.shared.cookieHeader,
+            timeout: 8,
+            userAgent: QQMusicConstants.UserAgent.androidWrite
+        ) {
+            let items = nestedArray(json, path: ["req_0", "data", "map_business_hotkey", "hotkey", "vec_hotkey"])
+            var seen = Set<String>()
+            var keys: [String] = []
+            for item in items {
+                let raw = (item["query"] as? String) ?? (item["title"] as? String) ?? ""
+                let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty, seen.insert(cleaned).inserted else { continue }
+                keys.append(cleaned)
+                if keys.count >= safeLimit { break }
+            }
+            if !keys.isEmpty { return keys }
+        }
+
+        try Task.checkCancellation()
         let url = "https://c.y.qq.com/splcloud/fcgi-bin/gethotkey.fcg?format=json&inCharset=utf8&outCharset=utf-8"
         let json = try await get(url)
         let data = json["data"] as? [String: Any] ?? [:]
         let hots = data["hotkey"] as? [[String: Any]] ?? []
-        return hots.compactMap { $0["k"] as? String }.prefix(limit).map { $0 }
+        return hots.compactMap { ($0["k"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(safeLimit)
+            .map { $0 }
     }
 }

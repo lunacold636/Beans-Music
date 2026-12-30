@@ -34,8 +34,19 @@ extension QQMusicAPI {
     }
 
 
-    /// 比旧的 RecommendPlaylist musicu 接口更接近官网实际展示内容。
+    /// 优先走新版官方简洁版（1.2.2）`playlist.HotRecommendServer.get_new_hot_recommend` RPC，
+    /// 失败或为空时回退抓取 QQ 音乐官网 SSR HTML。
     func hotPlaylists(limit: Int = 18) async throws -> [Playlist] {
+        let safeLimit = max(1, limit)
+        if let rpcPlaylists = try? await hotRecommendPlaylistsRPC(limit: safeLimit), !rpcPlaylists.isEmpty {
+            return rpcPlaylists
+        }
+        try Task.checkCancellation()
+        return try await hotPlaylistsFromWebHTML(limit: safeLimit)
+    }
+
+    /// 官网 SSR HTML 兜底解析（旧主路径保留作回退）
+    private func hotPlaylistsFromWebHTML(limit: Int) async throws -> [Playlist] {
         guard let url = URL(string: "https://y.qq.com/") else {
             throw BeansAPIError.unknown("QQ 音乐官网地址无效")
         }
@@ -43,7 +54,7 @@ extension QQMusicAPI {
         request.setValue(QQMusicConstants.UserAgent.iosWeb, forHTTPHeaderField: "User-Agent")
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         let startedAt = Date()
-        BeansLogger.shared.log("QQ 官网热门歌单加载开始 limit=\(limit)", level: .info)
+        BeansLogger.shared.log("QQ 官网热门歌单 HTML 兜底加载开始 limit=\(limit)", level: .info)
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard status == 200, let html = String(data: data, encoding: .utf8) else {
@@ -95,8 +106,7 @@ extension QQMusicAPI {
         }
         BeansLogger.shared.log("QQ 官网热门歌单加载完成 count=\(playlists.count) elapsed=\(Self.elapsed(startedAt))", level: playlists.isEmpty ? .warn : .info)
         if !playlists.isEmpty { return await enrichHotPlaylistCovers(playlists) }
-        try Task.checkCancellation()
-        return try await recommendPlaylistsFallback(limit: limit)
+        return []
     }
 
     /// 官网 SSR 为了懒加载通常只返回占位 data URI，使用歌单详情接口一次性补齐真实 logo。
@@ -131,28 +141,59 @@ extension QQMusicAPI {
         return result
     }
 
-    /// QQ 推荐歌单 musicu 兜底接口
-    func recommendPlaylistsFallback(limit: Int = 12) async throws -> [Playlist] {
+    /// 新版官方简洁版（1.2.2）热门推荐歌单 RPC：`playlist.HotRecommendServer.get_new_hot_recommend`
+    /// 单次批量请求 `cmd=0` + `cmd=1` 可直接拿到 12 个带封面的精选歌单，无需抓官网 HTML 或二次补封面。
+    func hotRecommendPlaylistsRPC(limit: Int = 18) async throws -> [Playlist] {
         let safeLimit = max(1, limit)
+        let startedAt = Date()
         let payload: [String: Any] = [
-            "comm": ["ct": 24, "cv": 0],
+            "comm": mobileComm(),
+            "req_0": [
+                "module": "playlist.HotRecommendServer",
+                "method": "get_new_hot_recommend",
+                "param": ["cmd": 0, "page": 0, "daily_page": 0, "size": safeLimit]
+            ],
             "req_1": [
-                "module": "music.srfDissInfo.RecommendPlaylist",
-                "method": "GetRecommendPlaylist",
-                "param": ["uin": 0, "lastDissid": 0, "songtype": 1, "scene": 0]
+                "module": "playlist.HotRecommendServer",
+                "method": "get_new_hot_recommend",
+                "param": ["cmd": 1, "page": 0, "daily_page": 0, "size": safeLimit]
             ]
         ]
-        let json = try await musicu(payload)
-        let list = nestedArray(json, path: ["req_1", "data", "v_playlist"])
+        let json = try await musicu(
+            payload,
+            cookie: QQMusicAuth.shared.cookieHeader,
+            timeout: 10,
+            userAgent: QQMusicConstants.UserAgent.androidWrite
+        )
+        var seen = Set<Int>()
         var playlists: [Playlist] = []
-        for item in list {
-            guard let id = Self.optionalInt(item["tid"]) ?? Self.optionalInt(item["id"]), id > 0 else { continue }
-            let name = item["title"] as? String ?? ""
-            let pic = Self.normalizedQQImageURL(item["cover"]) ?? Self.normalizedQQImageURL(item["pic_url"])
-            let songNum = Self.optionalInt(item["songnum"]) ?? 0
-            playlists.append(Playlist(id: id, name: name, coverURL: pic, trackCount: songNum, source: .qq))
+        for reqKey in ["req_0", "req_1"] {
+            let data = ((json[reqKey] as? [String: Any])?["data"] as? [String: Any]) ?? [:]
+            var grids = (data["grids"] as? [[String: Any]]) ?? []
+            if let modules = data["modules"] as? [[String: Any]] {
+                for mod in modules {
+                    if let modGrids = mod["grids"] as? [[String: Any]] {
+                        grids.append(contentsOf: modGrids)
+                    }
+                }
+            }
+            for item in grids {
+                guard let id = Self.optionalInt(item["id"]), id > 0, seen.insert(id).inserted else { continue }
+                let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !title.isEmpty else { continue }
+                let cover = Self.normalizedQQImageURL(item["picurl"])
+                playlists.append(Playlist(
+                    id: id,
+                    name: title,
+                    coverURL: cover,
+                    trackCount: 0,
+                    source: .qq
+                ))
+                if playlists.count >= safeLimit { break }
+            }
             if playlists.count >= safeLimit { break }
         }
+        BeansLogger.shared.log("QQ 热门推荐歌单 RPC 加载完成 count=\(playlists.count) elapsed=\(Self.elapsed(startedAt))", level: playlists.isEmpty ? .warn : .info)
         return playlists
     }
 

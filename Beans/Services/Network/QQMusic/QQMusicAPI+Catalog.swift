@@ -3,14 +3,159 @@ import Foundation
 extension QQMusicAPI {
     // MARK: - 评论区 / 排行榜 / 推荐 / 歌单
 
-    /// QQ 音乐评论分页（fcg_global_comment_h5；topid 必须用数字 songid 并带 cid/reqtype，用 songmid 会返回空）
-    /// pagenum 从 0 开始；热评只在第一页返回，翻页只取普通评论
+    enum QQCommentSort: String, CaseIterable, Identifiable {
+        case hot
+        case newest
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .hot: return "最热"
+            case .newest: return "最新"
+            }
+        }
+    }
+
+    /// QQ 音乐评论分页：优先走新版简洁版（1.2.2）`music.globalComment.CommentRead`
+    /// - `.hot`：`GetHotCommentList`（`HotType=1`，按 `PageNum` 翻页）
+    /// - `.newest`：`GetNewCommentList`（按 `LastCommentSeqNo` 游标翻页）
+    /// 失败时回退老接口 `fcg_global_comment_h5.fcg`。
     struct QQCommentPage {
         let comments: [SongComment]
         let total: Int
+        let hasMore: Bool
+        let nextCursor: String?
     }
 
-    func comments(songID: Int, limit: Int = 25, pagenum: Int = 0) async throws -> QQCommentPage {
+    func comments(
+        songID: Int,
+        limit: Int = 25,
+        pagenum: Int = 0,
+        sort: QQCommentSort = .hot,
+        cursor: String? = nil
+    ) async throws -> QQCommentPage {
+        let safePage = max(pagenum, 0)
+        let safeSize = min(max(limit, 1), 25)
+        if let rpcPage = try? await commentsViaGlobalCommentRPC(
+            songID: songID,
+            limit: safeSize,
+            pagenum: safePage,
+            sort: sort,
+            cursor: cursor
+        ), !rpcPage.comments.isEmpty || rpcPage.total > 0 {
+            return rpcPage
+        }
+        try Task.checkCancellation()
+        return try await commentsViaLegacyH5(songID: songID, limit: safeSize, pagenum: safePage, sort: sort)
+    }
+
+    private func commentsViaGlobalCommentRPC(
+        songID: Int,
+        limit: Int,
+        pagenum: Int,
+        sort: QQCommentSort,
+        cursor: String?
+    ) async throws -> QQCommentPage {
+        let bizID = "\(songID)"
+        let req0: [String: Any]
+        switch sort {
+        case .hot:
+            req0 = [
+                "module": "music.globalComment.CommentRead",
+                "method": "GetHotCommentList",
+                "param": [
+                    "BizType": 1,
+                    "BizId": bizID,
+                    "LastCommentSeqNo": "",
+                    "PageSize": limit,
+                    "PageNum": pagenum,
+                    "HotType": 1,
+                    "WithAirborne": 1,
+                    "PicEnable": 1
+                ]
+            ]
+        case .newest:
+            req0 = [
+                "module": "music.globalComment.CommentRead",
+                "method": "GetNewCommentList",
+                "param": [
+                    "BizType": 1,
+                    "BizId": bizID,
+                    "LastCommentSeqNo": cursor ?? "",
+                    "PageSize": limit,
+                    "PageNum": pagenum,
+                    "FromCommentId": "",
+                    "WithAirborne": 1,
+                    "PicEnable": 1
+                ]
+            ]
+        }
+
+        let payload: [String: Any] = [
+            "comm": mobileComm(),
+            "req_0": req0
+        ]
+        let json = try await musicu(
+            payload,
+            cookie: QQMusicAuth.shared.cookieHeader,
+            timeout: 10,
+            userAgent: QQMusicConstants.UserAgent.androidWrite
+        )
+        let data = ((json["req_0"] as? [String: Any])?["data"] as? [String: Any]) ?? [:]
+        let commentList = (data["CommentList"] as? [String: Any]) ?? [:]
+        let rawItems = (commentList["Comments"] as? [[String: Any]]) ?? []
+        let total = Self.optionalInt(commentList["Total"]) ?? 0
+        let hasMoreFlag = (Self.optionalInt(commentList["HasMore"]) ?? 0) != 0
+
+        var seen = Set<String>()
+        var result: [SongComment] = []
+        var lastSeqNo: String?
+        let isHotMode = (sort == .hot)
+
+        for item in rawItems {
+            let seqNo = (item["SeqNo"] as? String) ?? ""
+            if !seqNo.isEmpty { lastSeqNo = seqNo }
+            var content = Self.decodeCommentEmoji(item["Content"] as? String ?? "")
+            content = content.replacingOccurrences(of: "\\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { continue }
+            var nick = item["Nick"] as? String ?? ""
+            if nick.hasPrefix("@") { nick = String(nick.dropFirst()) }
+            if nick.isEmpty { nick = "QQ音乐用户" }
+            let cmID = (item["CmId"] as? String) ?? ""
+            let time = Double(Self.optionalInt(item["PubTime"]) ?? 0)
+            let key: String
+            if !cmID.isEmpty {
+                key = cmID
+            } else if !seqNo.isEmpty {
+                key = seqNo
+            } else {
+                key = "\(nick)_\(Int(time))_\(content.prefix(40))"
+            }
+            guard seen.insert(key).inserted else { continue }
+            result.append(SongComment(
+                id: Self.stableHashID(key),
+                content: content,
+                nickname: nick,
+                avatarURL: Self.normalizedQQImageURL(item["Avatar"]),
+                time: time > 0 ? Date(timeIntervalSince1970: time) : Date(),
+                likedCount: Self.integerValue(item["PraiseNum"]),
+                isHot: isHotMode
+            ))
+        }
+        return QQCommentPage(
+            comments: result,
+            total: total,
+            hasMore: hasMoreFlag && !result.isEmpty,
+            nextCursor: lastSeqNo
+        )
+    }
+
+    private func commentsViaLegacyH5(
+        songID: Int,
+        limit: Int,
+        pagenum: Int,
+        sort: QQCommentSort
+    ) async throws -> QQCommentPage {
         let json = try await postForm("https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2", body: [
             "biztype": 1,
             "topid": songID,
@@ -19,22 +164,34 @@ extension QQMusicAPI {
             "pagenum": max(pagenum, 0),
             "pagesize": min(max(limit, 1), 25)
         ])
-        let hot = pagenum == 0 ? (((json["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []) : []
-        let normal = ((json["comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []
-        let commentTotal = Self.optionalInt((json["comment"] as? [String: Any])?["commenttotal"]) ?? 0
+        let hotList = ((json["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []
+        let normalList = ((json["comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) ?? []
+        let hotTotal = Self.optionalInt((json["hot_comment"] as? [String: Any])?["commenttotal"]) ?? hotList.count
+        let normalTotal = Self.optionalInt((json["comment"] as? [String: Any])?["commenttotal"]) ?? 0
+
+        let chosenItems: [(item: [String: Any], isHot: Bool)]
+        let total: Int
+        switch sort {
+        case .hot:
+            chosenItems = (pagenum == 0 ? hotList : []).map { ($0, true) }
+            total = hotTotal
+        case .newest:
+            chosenItems = normalList.map { ($0, false) }
+            total = normalTotal
+        }
+
         var seen = Set<String>()
         var result: [SongComment] = []
-        let taggedItems: [(item: [String: Any], isHot: Bool)] =
-            hot.map { ($0, true) } + normal.map { ($0, false) }
-        for (item, isHotItem) in taggedItems {
+        for (item, isHotItem) in chosenItems {
             let rootID = (item["rootcommentid"] as? String) ?? (item["rootcommentid"] as? NSNumber)?.stringValue ?? ""
             let commentID = (item["commentid"] as? String) ?? (item["commentid"] as? NSNumber)?.stringValue ?? ""
             var content = Self.decodeCommentEmoji(item["rootcommentcontent"] as? String ?? "")
-            content = content.replacingOccurrences(of: "\\n", with: "\n")
+            content = content.replacingOccurrences(of: "\\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
             var nick = item["nick"] as? String ?? ""
             if nick.isEmpty { nick = item["rootcommentnick"] as? String ?? "" }
             if nick.hasPrefix("@") { nick = String(nick.dropFirst()) }
+            if nick.isEmpty { nick = "QQ音乐用户" }
             let time = item["time"] as? TimeInterval ?? 0
             let key: String
             if !rootID.isEmpty || !commentID.isEmpty {
@@ -53,7 +210,8 @@ extension QQMusicAPI {
                 isHot: isHotItem
             ))
         }
-        return QQCommentPage(comments: result, total: commentTotal)
+        let hasMore = (sort == .newest) && !result.isEmpty && (total == 0 ? result.count >= limit : (pagenum + 1) * limit < total)
+        return QQCommentPage(comments: result, total: total, hasMore: hasMore, nextCursor: nil)
     }
 
     /// QQ 评论表情解码（[em]eXXXXXX[/em] → 对应 Unicode 表情）
