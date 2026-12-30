@@ -413,10 +413,10 @@ struct PlaylistView: View {
                 selectedRowIDs.removeAll()
             }
         }
-        .onChange(of: searchText) { newValue in
+        .onChange(of: searchText) { _, newValue in
             rebuildDisplayedTracks(searchText: newValue)
         }
-        .onChange(of: sortMode) { newMode in
+        .onChange(of: sortMode) { _, newMode in
             rebuildDisplayedTracks(sortMode: newMode)
         }
         .task {

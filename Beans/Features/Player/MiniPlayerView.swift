@@ -17,7 +17,7 @@ struct MiniPlayerView: View {
     @AppStorage(AppSettings.Key.showSongVIPBadge) private var showSongVIPBadge = true
 
     private var coverSize: CGFloat { 46 }
-    private var controlSize: CGFloat { 42 }
+    private var controlSize: CGFloat { 44 }
     private var containerRadius: CGFloat { 22 }
     private var verticalPadding: CGFloat { 10 }
 
@@ -99,13 +99,13 @@ struct MiniPlayerView: View {
                 PlayPauseMorphIcon(isPlaying: player.isPlaying, size: 20)
                     .foregroundStyle(Color.beansLabel)
                     .frame(width: controlSize, height: controlSize)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(GlassPressButtonStyle())
             .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
         }
         .padding(.leading, 10)
-        .padding(.trailing, 8)
+        .padding(.trailing, 19)
         .padding(.vertical, verticalPadding)
         .frame(minHeight: 72)
         .background {

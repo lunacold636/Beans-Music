@@ -129,7 +129,7 @@ struct PlayerView: View {
             albumLookupTask?.cancel()
             albumLookupTask = nil
         }
-        .onChange(of: showLyrics) { newValue in
+        .onChange(of: showLyrics) { _, newValue in
             lastLyricsPage = newValue
         }
         .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in

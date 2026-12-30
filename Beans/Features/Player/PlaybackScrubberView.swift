@@ -89,7 +89,7 @@ struct ReferenceScrubber: View {
             player.seek(to: target)
         }
         .animation(.spring(response: 0.24, dampingFraction: 0.82), value: scrubbing)
-        .onChange(of: player.currentSong?.identityKey) { _ in
+        .onChange(of: player.currentSong?.identityKey) {
             scrubbing = false
         }
     }

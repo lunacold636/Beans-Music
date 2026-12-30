@@ -211,7 +211,7 @@ struct LibraryView: View {
             .onAppear {
                 isPushed = !navigationPath.isEmpty
             }
-            .onChange(of: navigationPath.isEmpty) { isEmpty in
+            .onChange(of: navigationPath.isEmpty) { _, isEmpty in
                 isPushed = !isEmpty
             }
         }

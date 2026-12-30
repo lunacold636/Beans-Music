@@ -175,7 +175,7 @@ struct PlayerSettingsSheet: View {
             Toggle("与其他音频同时播放", isOn: $mixesWithOthers)
                 .font(BeansFont.appFont(15))
                 .tint(Color.beansAmber)
-                .onChange(of: mixesWithOthers) { value in
+                .onChange(of: mixesWithOthers) { _, value in
                     PlayerManager.applyAudioMixPreference(value)
                 }
         }

@@ -350,7 +350,7 @@ private struct CollectionSearchBarOverlay: View {
                                 barHeight = height
                             }
                         }
-                        .onChange(of: proxy.size.height) { height in
+                        .onChange(of: proxy.size.height) { _, height in
                             if height > 1, abs(height - barHeight) > 0.5 {
                                 barHeight = height
                             }
@@ -365,7 +365,7 @@ private struct CollectionSearchBarOverlay: View {
             .accessibilityHidden(!isVisible)
         }
         .animation(.easeOut(duration: 0.2), value: isVisible)
-        .onChange(of: isFocused) { focused in
+        .onChange(of: isFocused) { _, focused in
             if focused {
                 hasEverFocused = true
                 return
@@ -377,7 +377,7 @@ private struct CollectionSearchBarOverlay: View {
                 collapseOverlay(clearText: false)
             }
         }
-        .onChange(of: isPresented) { presented in
+        .onChange(of: isPresented) { _, presented in
             focusTask?.cancel()
             focusTask = nil
             if presented {

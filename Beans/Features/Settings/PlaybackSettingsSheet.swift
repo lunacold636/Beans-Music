@@ -33,7 +33,7 @@ struct PlaybackSettingsSheet: View {
                             }
                             .toggleStyle(.switch)
                             .tint(Color.beansAmber)
-                            .onChange(of: mixesWithOthers) { value in
+                            .onChange(of: mixesWithOthers) { _, value in
                                 PlayerManager.applyAudioMixPreference(value)
                             }
 

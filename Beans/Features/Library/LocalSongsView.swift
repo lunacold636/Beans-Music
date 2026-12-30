@@ -257,7 +257,7 @@ struct LocalSongsView: View {
         .onAppear {
             rebuildDisplayedItems()
         }
-        .onChange(of: searchText) { newValue in
+        .onChange(of: searchText) { _, newValue in
             rebuildDisplayedItems(searchText: newValue)
         }
         .onReceive(downloads.$items) { newItems in

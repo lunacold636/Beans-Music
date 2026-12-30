@@ -107,7 +107,7 @@ struct SearchView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .onChange(of: keyword) { newValue in
+        .onChange(of: keyword) { _, newValue in
             debounceTask?.cancel()
             if suppressNextDebounce {
                 suppressNextDebounce = false
@@ -124,7 +124,7 @@ struct SearchView: View {
                 await startSearch(trimmed)
             }
         }
-        .onChange(of: resultType) { _ in
+        .onChange(of: resultType) {
             debounceTask?.cancel()
             let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }

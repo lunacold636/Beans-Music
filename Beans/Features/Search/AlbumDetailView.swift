@@ -143,7 +143,7 @@ struct AlbumDetailView: View {
             .beansSongContextSheet($activeContextSheet)
             .beansToastOverlay()
         }
-        .onChange(of: searchText) { newValue in
+        .onChange(of: searchText) { _, newValue in
             rebuildDisplayedTracks(searchText: newValue)
         }
         .task { await load() }

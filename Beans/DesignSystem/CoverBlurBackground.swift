@@ -189,7 +189,7 @@ final class CoverBlurView: UIView {
                 }
                 return
             }
-            Self.blurQueue.async {
+            Self.blurQueue.async { [weak self] in
                 let blurred = Self.makeBlurredImage(source)
                 let colors = Self.extractGradientColors(from: source)
                 if let blurred {

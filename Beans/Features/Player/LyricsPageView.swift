@@ -107,7 +107,7 @@ struct ReferenceLyricsPageView: View {
                         GeometryReader { viewport in
                             Color.clear
                                 .onAppear { lyricsViewportHeight = viewport.size.height }
-                                .onChange(of: viewport.size.height) { lyricsViewportHeight = $0 }
+                                .onChange(of: viewport.size.height) { _, newHeight in lyricsViewportHeight = newHeight }
                         }
                     }
                     .onPreferenceChange(ReferenceLyricCenterKey.self) { centers in
@@ -130,7 +130,7 @@ struct ReferenceLyricsPageView: View {
                             scrollToPlaybackLyric(proxy: proxy, animated: false)
                         }
                     }
-                    .onChange(of: lyrics) { _ in
+                    .onChange(of: lyrics) {
                         resumeTask?.cancel()
                         scrollSettleTask?.cancel()
                         previewLyricID = nil
@@ -139,7 +139,7 @@ struct ReferenceLyricsPageView: View {
                         centersBox.centers = [:]
                         scrollToPlaybackLyric(proxy: proxy, animated: false)
                     }
-                    .onChange(of: currentPlaybackLyricID) { _ in
+                    .onChange(of: currentPlaybackLyricID) {
                         guard !isDraggingLyrics, previewLyricID == nil else { return }
                         scrollToPlaybackLyric(proxy: proxy, animated: true)
                     }

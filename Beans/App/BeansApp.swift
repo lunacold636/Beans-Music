@@ -44,7 +44,7 @@ struct BeansApp: App {
                 player.resumePersistedPlaybackIfEnabled()
                 await QQMusicAuth.shared.refreshTokenIfNeeded()
             }
-            .onChange(of: scenePhase) { phase in
+            .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task { await QQMusicAuth.shared.refreshTokenIfNeeded() }
             }
