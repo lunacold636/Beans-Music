@@ -260,6 +260,23 @@ struct QQAccountDetailSheet: View {
             }
             .buttonStyle(GlassPressButtonStyle(scale: 0.97))
 
+            NavigationLink {
+                QQDeviceManageView()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "laptopcomputer.and.iphone")
+                    Text("管理登录设备")
+                }
+                .font(BeansFont.appFont(14, .semibold))
+                .foregroundStyle(Color.beansLabel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background {
+                    BeansGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+            }
+            .buttonStyle(GlassPressButtonStyle(scale: 0.97))
+
             Button(role: .destructive) {
                 BeansHaptics.tap()
                 confirmLogout = true

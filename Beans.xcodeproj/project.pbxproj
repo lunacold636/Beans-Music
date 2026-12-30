@@ -43,6 +43,7 @@
 		48BE936FFEF743A02853737F /* QQMusicAPI+Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101136932D3A88A751C3C4AB /* QQMusicAPI+Catalog.swift */; };
 		4B0381511C1792A5912630A7 /* SyncedPlaylistCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A1AF780EAC7A149B83ADD68 /* SyncedPlaylistCache.swift */; };
 		4D0295394EC4E9D4217CA9D4 /* QQAccountDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176E5E9352EDEA91626095BA /* QQAccountDetailSheet.swift */; };
+		4D0295394EC4E9D4217CA9D5 /* QQDeviceManageSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176E5E9352EDEA91626095BB /* QQDeviceManageSheet.swift */; };
 		4EE1D3B77D80F7B0DD815555 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08B37B8BCC030781A75EF326 /* ShareSheet.swift */; };
 		50343B49CAEE892F30FB9232 /* AudioFileSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE71435D7FDF4702733145F2 /* AudioFileSupport.swift */; };
 		5556EBE65EEE9AABBDEFC919 /* AppEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE2A3DE45888C0A39A18596 /* AppEvents.swift */; };
@@ -50,6 +51,7 @@
 		5FCEE17D83A0235DDEB45B22 /* SurfaceStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A639E5DF00D88C22C32067C8 /* SurfaceStyles.swift */; };
 		699BA9FCCC7BDEDF281A1CE7 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 618EE7464692C663068FABBE /* AppSettings.swift */; };
 		6B44554F107834CBDB885BF9 /* QQMusicAuth+PhoneLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B547E891789EC392B82AB851 /* QQMusicAuth+PhoneLogin.swift */; };
+		6B44554F107834CBDB885BFA /* QQMusicAuth+DeviceManage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B547E891789EC392B82AB852 /* QQMusicAuth+DeviceManage.swift */; };
 		6BE9F3739079D5B9A7A1959D /* QueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B18CBC8B4185DA7C74A24A0C /* QueueView.swift */; };
 		6D4BC5A52295902F4BA2DCC9 /* BeansEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E837FA5EF16125D9AE80356D /* BeansEqualizer.swift */; };
 		76B8217F77897F1D87E2E43E /* SigningInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8674628796B1F8880B134F29 /* SigningInfo.swift */; };
@@ -114,6 +116,7 @@
 		124A2DAF987BB750A6A70C31 /* FavoritesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesStore.swift; sourceTree = "<group>"; };
 		157B56F6C1F338261B3F479B /* QQMusicAPI+Parsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAPI+Parsing.swift"; sourceTree = "<group>"; };
 		176E5E9352EDEA91626095BA /* QQAccountDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQAccountDetailSheet.swift; sourceTree = "<group>"; };
+		176E5E9352EDEA91626095BB /* QQDeviceManageSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQDeviceManageSheet.swift; sourceTree = "<group>"; };
 		19478EF1EA737C1AE32F6666 /* QQLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQLoginSheet.swift; sourceTree = "<group>"; };
 		19E557D83C34D40A1C0993BB /* DiscoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoverView.swift; sourceTree = "<group>"; };
 		23D15BFAF8B7858EBFBD4567 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -177,6 +180,7 @@
 		B18CBC8B4185DA7C74A24A0C /* QueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueView.swift; sourceTree = "<group>"; };
 		B42068D5AFEA34F2FFEBE186 /* QQMusicConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQMusicConstants.swift; sourceTree = "<group>"; };
 		B547E891789EC392B82AB851 /* QQMusicAuth+PhoneLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAuth+PhoneLogin.swift"; sourceTree = "<group>"; };
+		B547E891789EC392B82AB852 /* QQMusicAuth+DeviceManage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAuth+DeviceManage.swift"; sourceTree = "<group>"; };
 		B7F1781595C1B89DBC6D2CDC /* QQMusicAuth+Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QQMusicAuth+Profile.swift"; sourceTree = "<group>"; };
 		C0080B7598EEB8450E8CE740 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C3D85E99CB95405B69EC041D /* PlaybackSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSettingsSheet.swift; sourceTree = "<group>"; };
@@ -302,6 +306,7 @@
 			isa = PBXGroup;
 			children = (
 				B547E891789EC392B82AB851 /* QQMusicAuth+PhoneLogin.swift */,
+				B547E891789EC392B82AB852 /* QQMusicAuth+DeviceManage.swift */,
 				E723B01BEB070DACAF42A1E4 /* QQMusicAuth+Refresh.swift */,
 				2B7646595EB9CC6392B5768F /* QQMusicAuth.swift */,
 				6CB307EDE39AD6DB051FF98D /* AccountLifecycleCoordinator.swift */,
@@ -424,6 +429,7 @@
 				6BD12D74C164468F6AD472F5 /* LogViewer.swift */,
 				C3D85E99CB95405B69EC041D /* PlaybackSettingsSheet.swift */,
 				176E5E9352EDEA91626095BA /* QQAccountDetailSheet.swift */,
+				176E5E9352EDEA91626095BB /* QQDeviceManageSheet.swift */,
 				19478EF1EA737C1AE32F6666 /* QQLoginSheet.swift */,
 				E4597D1BFF8197AD41DD29E5 /* QQWebLoginSheet.swift */,
 				66BECB6358075C6FB5CA7F48 /* SettingsView.swift */,
@@ -553,10 +559,12 @@
 				225E38433F52282D1DEF990D /* LogViewer.swift in Sources */,
 				28B60AF5D37FAB0093F01A1B /* PlaybackSettingsSheet.swift in Sources */,
 				4D0295394EC4E9D4217CA9D4 /* QQAccountDetailSheet.swift in Sources */,
+				4D0295394EC4E9D4217CA9D5 /* QQDeviceManageSheet.swift in Sources */,
 				E4423CD73FF25325B9DBF161 /* QQLoginSheet.swift in Sources */,
 				BAA1AD9BC1ED937C21977171 /* QQWebLoginSheet.swift in Sources */,
 				2CB49AEF864D93D0D445BC7A /* SettingsView.swift in Sources */,
 				6B44554F107834CBDB885BF9 /* QQMusicAuth+PhoneLogin.swift in Sources */,
+				6B44554F107834CBDB885BFA /* QQMusicAuth+DeviceManage.swift in Sources */,
 				1A02ECC7E916968DA5EE0040 /* QQMusicAuth+Refresh.swift in Sources */,
 				13218713DE7CC543F28EE2E8 /* QQMusicAuth.swift in Sources */,
 				17ABB6E740C9D7D3163B67BD /* BeansLogger.swift in Sources */,

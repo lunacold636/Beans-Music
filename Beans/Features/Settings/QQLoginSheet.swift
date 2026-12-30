@@ -249,7 +249,7 @@ private struct QQPhoneLoginPanel: View {
     }
 }
 
-private struct SecurityCaptchaSheet: View {
+struct SecurityCaptchaSheet: View {
     let url: URL
     let onDismissComplete: () -> Void
     @Environment(\.dismiss) private var dismiss
