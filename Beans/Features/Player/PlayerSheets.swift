@@ -3,6 +3,7 @@ import SwiftUI
 struct ArtistPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     let artists: [String]
+    var managesPresentationDetents: Bool = true
     let onSelect: (String) -> Void
 
     var body: some View {
@@ -51,8 +52,25 @@ struct ArtistPickerSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(min(CGFloat(120 + artists.count * 64), 380))])
-        .presentationDragIndicator(.visible)
+        .modifier(OptionalDetentModifier(
+            enabled: managesPresentationDetents,
+            detents: [.height(min(CGFloat(120 + artists.count * 64), 380))]
+        ))
+    }
+}
+
+private struct OptionalDetentModifier: ViewModifier {
+    let enabled: Bool
+    let detents: Set<PresentationDetent>
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .presentationDetents(detents)
+                .presentationDragIndicator(.visible)
+        } else {
+            content
+        }
     }
 }
 

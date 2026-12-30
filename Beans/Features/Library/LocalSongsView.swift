@@ -141,15 +141,9 @@ private struct LocalSongsListView: View, Equatable {
                 onAddToPlaylist: { onAddToPlaylist(item.song) },
                 onViewArtist: { onViewArtist(item.song) },
                 onViewAlbum: { onViewAlbum(item.song) },
-                onShowInfo: { onShowInfo(item.song) }
-            ) {
-                Divider()
-                Button(role: .destructive) {
-                    onDelete(item)
-                } label: {
-                    Label("删除本地文件", systemImage: "trash")
-                }
-            }
+                onShowInfo: { onShowInfo(item.song) },
+                onDeleteLocal: { onDelete(item) }
+            )
         }
         .padding(.leading, 12)
         .padding(.trailing, 4)

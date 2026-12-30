@@ -166,7 +166,7 @@ struct CommentsSheet: View {
                 .padding(.vertical, 12)
             }
             .refreshable {
-                await load(reset: true)
+                await load(reset: true, preserveList: true)
             }
         }
     }
@@ -212,18 +212,21 @@ struct CommentsSheet: View {
     }
 
     @MainActor
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, preserveList: Bool = false) async {
         let generation: Int
         let activeSort = sort
+        let clearsVisibleList = reset && !preserveList
         if reset {
             loadGeneration += 1
             generation = loadGeneration
-            comments = []
-            total = 0
-            pageNum = 0
-            nextCursor = nil
-            hasMore = true
-            loading = true
+            if clearsVisibleList {
+                comments = []
+                total = 0
+                pageNum = 0
+                nextCursor = nil
+                hasMore = true
+                loading = true
+            }
             isLoadingMore = false
             errorMessage = nil
             loadMoreError = nil
@@ -238,9 +241,9 @@ struct CommentsSheet: View {
         let targetCursor = reset ? nil : nextCursor
         defer {
             if generation == loadGeneration {
-                if reset {
+                if clearsVisibleList {
                     loading = false
-                } else {
+                } else if !reset {
                     isLoadingMore = false
                 }
             }
@@ -286,7 +289,11 @@ struct CommentsSheet: View {
         } catch {
             guard !Task.isCancelled, generation == loadGeneration, song.identityKey == expectedIdentity, sort == activeSort else { return }
             if reset {
-                errorMessage = error.localizedDescription
+                if preserveList {
+                    ToastCenter.shared.show("刷新失败：\(error.localizedDescription)")
+                } else {
+                    errorMessage = error.localizedDescription
+                }
             } else {
                 loadMoreError = error.localizedDescription
             }

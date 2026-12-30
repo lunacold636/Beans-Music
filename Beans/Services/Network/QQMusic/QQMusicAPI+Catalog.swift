@@ -36,17 +36,20 @@ extension QQMusicAPI {
     ) async throws -> QQCommentPage {
         let safePage = max(pagenum, 0)
         let safeSize = min(max(limit, 1), 25)
-        if let rpcPage = try? await commentsViaGlobalCommentRPC(
-            songID: songID,
-            limit: safeSize,
-            pagenum: safePage,
-            sort: sort,
-            cursor: cursor
-        ), !rpcPage.comments.isEmpty || rpcPage.total > 0 {
-            return rpcPage
+        do {
+            return try await commentsViaGlobalCommentRPC(
+                songID: songID,
+                limit: safeSize,
+                pagenum: safePage,
+                sort: sort,
+                cursor: cursor
+            )
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled { throw error }
+            guard safePage == 0 else { throw error }
+            try Task.checkCancellation()
+            return try await commentsViaLegacyH5(songID: songID, limit: safeSize, pagenum: safePage, sort: sort)
         }
-        try Task.checkCancellation()
-        return try await commentsViaLegacyH5(songID: songID, limit: safeSize, pagenum: safePage, sort: sort)
     }
 
     private func commentsViaGlobalCommentRPC(
@@ -101,8 +104,19 @@ extension QQMusicAPI {
             timeout: 10,
             userAgent: QQMusicConstants.UserAgent.androidWrite
         )
-        let data = ((json["req_0"] as? [String: Any])?["data"] as? [String: Any]) ?? [:]
-        let commentList = (data["CommentList"] as? [String: Any]) ?? [:]
+        if let topCode = Self.optionalInt(json["code"]), topCode != 0 {
+            throw BeansAPIError.unknown("评论接口返回异常（code=\(topCode)）")
+        }
+        guard let req0Dict = json["req_0"] as? [String: Any] else {
+            throw BeansAPIError.decoding("评论响应缺少 req_0")
+        }
+        if let reqCode = Self.optionalInt(req0Dict["code"]), reqCode != 0 {
+            throw BeansAPIError.unknown("评论业务返回异常（code=\(reqCode)）")
+        }
+        guard let data = req0Dict["data"] as? [String: Any],
+              let commentList = data["CommentList"] as? [String: Any] else {
+            throw BeansAPIError.decoding("评论响应缺少 CommentList")
+        }
         let rawItems = (commentList["Comments"] as? [[String: Any]]) ?? []
         let total = Self.optionalInt(commentList["Total"]) ?? 0
         let hasMoreFlag = (Self.optionalInt(commentList["HasMore"]) ?? 0) != 0

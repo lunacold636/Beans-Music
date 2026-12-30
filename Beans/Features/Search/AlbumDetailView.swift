@@ -61,9 +61,7 @@ private struct AlbumSongsListView: View, Equatable {
                         showFavoriteButton: true,
                         isLiked: isSongLiked(row.song),
                         isFavoriteInFlight: favoriteInFlightKeys.contains(row.song.identityKey),
-                        onToggleFavorite: { onToggleFavorite(row.song) },
-                        playbackContext: displayedSongs,
-                        playbackIndex: row.index
+                        onToggleFavorite: { onToggleFavorite(row.song) }
                     ) {
                         onPlayAt(row.index)
                     }

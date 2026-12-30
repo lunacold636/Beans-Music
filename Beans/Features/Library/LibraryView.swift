@@ -294,7 +294,14 @@ struct LibraryView: View {
         .buttonStyle(GlassPressButtonStyle(scale: 0.97))
     }
 
+    private func exitDeletePlaylistsMode() {
+        guard isDeletingPlaylists else { return }
+        isDeletingPlaylists = false
+        selectedPlaylistIDs.removeAll()
+    }
+
     private func openRoute(_ route: LibraryRoute) {
+        exitDeletePlaylistsMode()
         navigationPath.append(route)
     }
 
@@ -306,6 +313,7 @@ struct LibraryView: View {
             Spacer(minLength: 0)
             GlassIconButton(systemName: "magnifyingglass", forceLiquid: true, accessibilityLabel: "搜索") {
                 BeansHaptics.tap()
+                exitDeletePlaylistsMode()
                 isSearchExpanded = true
             }
             GlassIconButton(systemName: "gearshape", forceLiquid: true, accessibilityLabel: "设置") {
@@ -330,11 +338,10 @@ struct LibraryView: View {
                         SongCell(
                             song: song,
                             suppressNativeCleanRowGlass: true,
-                            playbackContext: player.history,
-                            playbackIndex: index
-                        ) {
-                            playFromHistory(song)
-                        }
+                            onTap: {
+                                playFromHistory(song)
+                            }
+                        )
                         if index < recentHistory.count - 1 {
                             Divider().overlay(Color.beansComment.opacity(0.15))
                         }
@@ -743,12 +750,17 @@ struct LibraryView: View {
     private func confirmDeleteSelectedPlaylists() {
         let targets = selectedDeletablePlaylists
         guard !playlistActionInFlight, !targets.isEmpty else { return }
+        let expectedSessionGeneration = qqAuth.currentSessionGeneration
+        let expectedAccountID = qqCacheAccountID
+        let expectedUin = qqAuth.uin
         playlistActionInFlight = true
         Task { @MainActor in
             defer { playlistActionInFlight = false }
             var dirIDMap: [Int: Int] = [:]
             if targets.contains(where: { $0.qqKind == .created && ($0.qqDirID ?? 0) <= 0 }) {
-                let refreshed = (try? await QQMusicAPI.shared.userPlaylists(uin: qqAuth.uin)) ?? []
+                let refreshed = (try? await QQMusicAPI.shared.userPlaylists(uin: expectedUin)) ?? []
+                guard qqAuth.currentSessionGeneration == expectedSessionGeneration,
+                      qqCacheAccountID == expectedAccountID else { return }
                 for item in refreshed {
                     if let dir = item.qqDirID, dir > 0 {
                         dirIDMap[item.id] = dir
@@ -759,6 +771,8 @@ struct LibraryView: View {
             var succeededIDs: [Int] = []
             var failedNames: [String] = []
             for target in targets {
+                guard qqAuth.currentSessionGeneration == expectedSessionGeneration,
+                      qqCacheAccountID == expectedAccountID else { return }
                 do {
                     let ok: Bool
                     if target.qqKind == .collected {
@@ -781,6 +795,9 @@ struct LibraryView: View {
                 }
             }
 
+            guard qqAuth.currentSessionGeneration == expectedSessionGeneration,
+                  qqCacheAccountID == expectedAccountID else { return }
+
             if !succeededIDs.isEmpty {
                 let removedSet = Set(succeededIDs)
                 qqPlaylists.removeAll { removedSet.contains($0.id) }
@@ -788,10 +805,10 @@ struct LibraryView: View {
                     SyncedPlaylistCache.shared.invalidateSongs(
                         playlistID: id,
                         source: .qq,
-                        accountID: qqCacheAccountID
+                        accountID: expectedAccountID
                     )
                 }
-                SyncedPlaylistCache.shared.savePlaylists(qqPlaylists, source: .qq, accountID: qqCacheAccountID)
+                SyncedPlaylistCache.shared.savePlaylists(qqPlaylists, source: .qq, accountID: expectedAccountID)
                 qqSavedAt = Date()
             }
             selectedPlaylistIDs.removeAll()
@@ -811,7 +828,9 @@ struct LibraryView: View {
                 // QQ 音乐歌单删除/取消收藏存在 1~3 秒最终一致性延迟，延迟后台校准避免立刻拉回旧数据。
                 Task {
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled,
+                          qqAuth.currentSessionGeneration == expectedSessionGeneration,
+                          qqCacheAccountID == expectedAccountID else { return }
                     await loadQQPlaylists(force: true)
                 }
             } else if succeededIDs.isEmpty {
@@ -820,7 +839,9 @@ struct LibraryView: View {
                 ToastCenter.shared.show("成功 \(succeededIDs.count) 个，失败 \(failedNames.count) 个")
                 Task {
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled,
+                          qqAuth.currentSessionGeneration == expectedSessionGeneration,
+                          qqCacheAccountID == expectedAccountID else { return }
                     await loadQQPlaylists(force: true)
                 }
             }

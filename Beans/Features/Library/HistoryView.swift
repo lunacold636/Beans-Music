@@ -14,9 +14,9 @@ struct HistoryView: View {
                 } else {
                     List {
                         ForEach(Array(player.history.enumerated()), id: \.element.identityKey) { index, song in
-                            SongCell(song: song, playbackContext: player.history, playbackIndex: index) {
+                            SongCell(song: song, onTap: {
                                 player.play(songs: player.history, startAt: index)
-                            }
+                            })
                             .listRowInsets(EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)

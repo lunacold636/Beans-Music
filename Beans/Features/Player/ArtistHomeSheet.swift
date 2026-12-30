@@ -9,18 +9,21 @@ struct ArtistHomeSheet: View {
     let artistName: String
     var artistSource: SongSource = .qq
     var artistID: String?
+    var managesPresentationDetents: Bool = true
 
-    init(artist: Artist) {
+    init(artist: Artist, managesPresentationDetents: Bool = true) {
         self.artistName = artist.name
         self.artistSource = artist.source
         self.artistID = artist.id
+        self.managesPresentationDetents = managesPresentationDetents
         _artist = State(initialValue: artist)
     }
 
-    init(artistName: String, artistSource: SongSource = .qq) {
+    init(artistName: String, artistSource: SongSource = .qq, managesPresentationDetents: Bool = true) {
         self.artistName = artistName
         self.artistSource = artistSource
         self.artistID = nil
+        self.managesPresentationDetents = managesPresentationDetents
         _artist = State(initialValue: nil)
     }
 
@@ -108,8 +111,7 @@ struct ArtistHomeSheet: View {
             loadLatestSongsTask?.cancel()
             loadLatestSongsTask = nil
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
+        .modifier(ArtistHomeOptionalDetentModifier(enabled: managesPresentationDetents))
     }
 
     private var artistHeader: some View {
@@ -543,6 +545,20 @@ struct ArtistHomeSheet: View {
             if !Task.isCancelled {
                 albumsError = "加载专辑列表失败，请重试"
             }
+        }
+    }
+}
+
+private struct ArtistHomeOptionalDetentModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        } else {
+            content
         }
     }
 }

@@ -146,7 +146,6 @@ struct SearchView: View {
             didRunInitialSearch = true
             let trimmed = initialKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            suppressNextDebounce = true
             debounceTask?.cancel()
             historyStore.record(trimmed)
             await startSearch(trimmed)
@@ -356,9 +355,7 @@ struct SearchView: View {
                         showFavoriteButton: true,
                         isLiked: favorites.isLiked(song),
                         isFavoriteInFlight: favorites.isInFlight(song),
-                        onToggleFavorite: { SongContextMenuContent.toggleFavorite(song) },
-                        playbackContext: songsState.items,
-                        playbackIndex: index
+                        onToggleFavorite: { SongContextMenuContent.toggleFavorite(song) }
                     ) {
                         BeansHaptics.tap()
                         player.play(songs: songsState.items, startAt: index)

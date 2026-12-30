@@ -23,6 +23,7 @@ private struct PlaylistSongsListView: View, Equatable {
     let totalTrackCount: Int
     let trimmedSearchText: String
     let isSelecting: Bool
+    let multiSelectSearchTopMargin: Bool
     let selectedRowIDs: Set<String>
     let rows: [PlaylistSongRow]
     let displayedSongs: [Song]
@@ -47,6 +48,7 @@ private struct PlaylistSongsListView: View, Equatable {
             && lhs.totalTrackCount == rhs.totalTrackCount
             && lhs.trimmedSearchText == rhs.trimmedSearchText
             && lhs.isSelecting == rhs.isSelecting
+            && lhs.multiSelectSearchTopMargin == rhs.multiSelectSearchTopMargin
             && lhs.selectedRowIDs == rhs.selectedRowIDs
             && lhs.canRemoveCloudSongs == rhs.canRemoveCloudSongs
             && lhs.canToggleCollect == rhs.canToggleCollect
@@ -89,9 +91,7 @@ private struct PlaylistSongsListView: View, Equatable {
                                 showFavoriteButton: showFavoriteHeart,
                                 isLiked: showFavoriteHeart && isSongLiked(row.song),
                                 isFavoriteInFlight: favoriteInFlightKeys.contains(row.song.identityKey),
-                                onToggleFavorite: showFavoriteHeart ? { onToggleFavorite(row.song) } : nil,
-                                playbackContext: displayedSongs,
-                                playbackIndex: row.index
+                                onToggleFavorite: showFavoriteHeart ? { onToggleFavorite(row.song) } : nil
                             ) {
                                 onPlayAt(row.index)
                             }
@@ -122,6 +122,7 @@ private struct PlaylistSongsListView: View, Equatable {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .listStyle(.plain)
+        .contentMargins(.top, multiSelectSearchTopMargin ? 64 : 0, for: .scrollContent)
         .refreshable {
             guard !isSelecting else { return }
             await onRefresh()
@@ -263,6 +264,7 @@ struct PlaylistView: View {
                             totalTrackCount: tracks.count,
                             trimmedSearchText: trimmedSearch,
                             isSelecting: isSelecting,
+                            multiSelectSearchTopMargin: isSelecting && (isSearchExpanded || !trimmedSearch.isEmpty),
                             selectedRowIDs: selectedRowIDs,
                             rows: displayedRows,
                             displayedSongs: displayedSongs,

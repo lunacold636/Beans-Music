@@ -29,8 +29,6 @@ struct SongCell: View {
     var isLiked = false
     var isFavoriteInFlight = false
     var onToggleFavorite: (() -> Void)? = nil
-    var playbackContext: [Song] = []
-    var playbackIndex: Int?
     var onTap: (() -> Void)?
 
     private var isCurrent: Bool {
